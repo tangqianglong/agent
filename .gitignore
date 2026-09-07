@@ -9,8 +9,6 @@
 .agent-workspaces/
 coding-agent-workspaces/
 
-**/App_Data/
-
 # Local credentials and environment overrides; examples remain reviewable.
 .env.*
 !.env.example
@@ -42,3 +40,6 @@ artifacts/
 *.tar.gz
 .tmp-*
 .coding-agent-nuget-*
+
+# Runtime-state exclusion must stay last; later negations must not re-include it.
+**/App_Data/

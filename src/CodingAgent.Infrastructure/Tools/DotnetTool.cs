@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml;
 using System.Xml.Linq;
 using System.Security.Cryptography;
 using System.Text;
@@ -9,6 +10,7 @@ using CodingAgent.Application.Configuration;
 using CodingAgent.Application.Utilities;
 using CodingAgent.Domain.Models;
 using CodingAgent.Infrastructure.Execution;
+using CodingAgent.Infrastructure.Projects;
 
 namespace CodingAgent.Infrastructure.Tools;
 
@@ -19,6 +21,12 @@ public sealed class DotnetTool : IDotnetTool
     private readonly IDurableCommandExecutor? _durableCommandExecutor;
     private readonly IWorkspaceFingerprintProvider? _workspaceFingerprintProvider;
     private readonly int _maxCommandOutputLength;
+    private readonly int _maxTestProjectBytes;
+    private readonly int _maxTestDiscoveryEntries;
+    private static readonly HashSet<string> IgnoredTestDiscoveryDirectories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "bin", "obj"
+    };
 
     public DotnetTool(IShellTool shell)
         : this(shell, new AgentOptions())
@@ -31,6 +39,10 @@ public sealed class DotnetTool : IDotnetTool
         options.ValidateCommandExecutionPolicy();
         _shell = shell;
         _maxCommandOutputLength = options.MaxCommandOutputLength;
+        _maxTestProjectBytes = options.MaxIndexFileBytes;
+        _maxTestDiscoveryEntries = options.MaxProjectTreeEntries;
+        ArgumentOutOfRangeException.ThrowIfLessThan(_maxTestProjectBytes, 1, nameof(options.MaxIndexFileBytes));
+        ArgumentOutOfRangeException.ThrowIfLessThan(_maxTestDiscoveryEntries, 1, nameof(options.MaxProjectTreeEntries));
     }
 
     public DotnetTool(
@@ -147,6 +159,7 @@ public sealed class DotnetTool : IDotnetTool
         DurableOperationContext? operation,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var configured = LoadConfiguration(projectPath)?.Test;
         if (configured is { Count: > 0 })
         {
@@ -164,11 +177,12 @@ public sealed class DotnetTool : IDotnetTool
 
         // Do not rely on project names. Explicitly discover test projects and execute each physical
         // process under a stable action key so a takeover never repeats an already verified project.
-        var testProjects = DiscoverTestProjects(projectPath)
+        var testProjects = (await DiscoverTestProjectsAsync(projectPath, cancellationToken))
             .Select(Path.GetFullPath)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(path => path, StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        cancellationToken.ThrowIfCancellationRequested();
         if (testProjects.Length == 0)
         {
             var fallback = await ExecuteCommandAsync(
@@ -310,21 +324,57 @@ public sealed class DotnetTool : IDotnetTool
         }
     }
 
-    internal static IEnumerable<string> DiscoverTestProjects(string projectPath)
+    private async Task<IReadOnlyList<string>> DiscoverTestProjectsAsync(
+        string projectPath,
+        CancellationToken cancellationToken)
     {
-        foreach (var file in Directory.EnumerateFiles(projectPath, "*.csproj", SearchOption.AllDirectories))
+        cancellationToken.ThrowIfCancellationRequested();
+        var projects = new List<string>();
+        try
         {
-            if (file.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
-                .Any(segment => segment.Equals("bin", StringComparison.OrdinalIgnoreCase) || segment.Equals("obj", StringComparison.OrdinalIgnoreCase)))
-                continue;
-            XDocument document;
-            try { document = XDocument.Load(file, LoadOptions.None); } catch { continue; }
-            var values = document.Descendants().Where(x => x.Name.LocalName == "IsTestProject").Select(x => x.Value.Trim());
-            var hasFlag = values.Any(x => x.Equals("true", StringComparison.OrdinalIgnoreCase));
-            var hasSdk = document.Descendants().Where(x => x.Name.LocalName == "PackageReference")
-                .Any(x => ((string?)x.Attribute("Include") ?? (string?)x.Attribute("Update") ?? string.Empty)
-                    .Equals("Microsoft.NET.Test.Sdk", StringComparison.OrdinalIgnoreCase));
-            if (hasFlag || hasSdk) yield return file;
+            // Finish the entire admitted tree before allowing any shell/durable dispatch.
+            foreach (var file in SafeFileTree.EnumerateFiles(
+                         projectPath,
+                         IgnoredTestDiscoveryDirectories,
+                         _maxTestDiscoveryEntries,
+                         cancellationToken,
+                         rejectLinks: true))
+            {
+                if (!Path.GetExtension(file).Equals(".csproj", StringComparison.OrdinalIgnoreCase)) continue;
+                var source = await SafeFileAccess.ReadAllBytesAsync(
+                    projectPath, file, _maxTestProjectBytes, cancellationToken);
+                if (source is null) throw new IOException("Test project discovery exceeded the file byte limit.");
+                cancellationToken.ThrowIfCancellationRequested();
+
+                // Parse the same bounded, no-follow read; preserve XML encoding declarations.
+                using var stream = new MemoryStream(source.Content, writable: false);
+                using var reader = XmlReader.Create(stream, new XmlReaderSettings
+                {
+                    DtdProcessing = DtdProcessing.Prohibit,
+                    XmlResolver = null,
+                    MaxCharactersInDocument = _maxTestProjectBytes,
+                    MaxCharactersFromEntities = _maxTestProjectBytes
+                });
+                var document = XDocument.Load(reader, LoadOptions.None);
+                cancellationToken.ThrowIfCancellationRequested();
+                var values = document.Descendants().Where(x => x.Name.LocalName == "IsTestProject").Select(x => x.Value.Trim());
+                var hasFlag = values.Any(x => x.Equals("true", StringComparison.OrdinalIgnoreCase));
+                var hasSdk = document.Descendants().Where(x => x.Name.LocalName == "PackageReference")
+                    .Any(x => ((string?)x.Attribute("Include") ?? (string?)x.Attribute("Update") ?? string.Empty)
+                        .Equals("Microsoft.NET.Test.Sdk", StringComparison.OrdinalIgnoreCase));
+                if (hasFlag || hasSdk) projects.Add(file);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return projects;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            throw new UnauthorizedAccessException("Test project discovery rejected a link or inaccessible path.");
+        }
+        catch (Exception exception) when (exception is IOException or XmlException or DecoderFallbackException)
+        {
+            // Do not expose paths, project content, decoder input or nested OS/XML errors.
+            throw new IOException("Test project discovery could not safely inspect every project file.");
         }
     }
 

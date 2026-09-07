@@ -25,9 +25,10 @@ Updated: 2026-09-07.
 The initial import contains the round466 source state, plus this status, a README
 notice, and repository ignore rules. Existing production source, tests, workflows,
 23 dependency lockfiles, and Replay identities are unchanged from round466.
-The unfinished round467 `DotnetTestDiscoveryAdmissionTests.cs` is not part of
-this imported revision: it compiled locally, but has not yet been executed and
-its production fix has not been implemented. It must not be presented as passed.
+At initial import, the unfinished round467 `DotnetTestDiscoveryAdmissionTests.cs` was not part of
+that imported revision: it had compiled locally but had not been executed and
+its production fix was not implemented. The round467 results below supersede
+that historical unfinished-work notice, not the recorded import evidence.
 
 The initial import commit uses `[skip ci]` only for this archival transfer. The
 existing default-branch workflow can automatically attest artifacts after its
@@ -37,7 +38,47 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Last completed local verification: round466
+## Latest local verification: round467
+
+This development revision hardens automatic `DotnetTool.TestAsync` project
+admission: bounded no-follow reads, complete discovery before any dispatch,
+DTD/external-resolver rejection, captured byte/tree limits, and sanitized errors.
+Valid XML encodings, commands, durable identities and Replay remain unchanged.
+See `TEST_PROJECT_DISCOVERY_ADMISSION.md` for scope and remaining limits.
+
+- Original unfixed baseline: 100 tests, 60 passed and 40 intended failures.
+  All 30 inherited scoped cases passed. Eight additional encoding controls were
+  then added; all 32 positive encoding/marker cases passed before runtime edits.
+- Targeted verification: 108 passed, including all 78 new cases; 38 recorded
+  command/durable identities match the unfixed baseline.
+- Strict restore used `--locked-mode --force`; build: 0 warnings, 0 errors.
+  Direct/transitive NuGet vulnerability audit covered 23 projects and returned
+  no vulnerable rows. All 23 lockfiles remain unchanged.
+- The first full Unit run recorded 5,361 total: 5,342 passed, 15 failed and
+  4 individually NotExecuted. It exposed an import-time `.gitignore` regression:
+  runtime-state exclusion was no longer the final rule. Its original evidence
+  is retained. The rule was moved back to the end; no test was weakened.
+- Post-fix full Unit: 5,361 total; 5,343 passed, 14 failed and 4 individually
+  NotExecuted. The multiset of all 5,283 inherited test names, outcomes and error
+  messages matches round466 exactly. All 78 new cases pass. Protected catalog
+  tests retain 26 cases / 14 failures and the protected source is unchanged.
+- Runtime-state validation and both C# contract tests passed. The Python mutation
+  suite ran 13 cases: 12 passed and 1 retained skip for unavailable symbolic-link
+  creation. That skip is not counted as passed.
+- The same 68 scoped Integration cases passed unchanged. The 24 inherited
+  Windows TLS Integration failures remain unresolved and were not retried.
+- Local NuGet boundary, Replay, text hygiene and Windows Kubernetes render/schema/
+  security checks passed. Schema results: 56 valid, 0 invalid/errors/skipped;
+  kube-linter reported no findings. These are not live cluster results.
+
+The revision belongs on a non-default development branch without CI skip
+instructions. A commit or push is not GitHub Actions acceptance; record actual
+remote CI status separately. No release tag, force-push, artifact attestation,
+production deployment, CRM integration, or local source-version copy is requested
+by this version-storage change. Node-to-main-API and live production acceptance
+remain pending.
+
+## Previous local verification: round466
 
 - Strict locked restore and build completed; build: 0 warnings, 0 errors.
 - NuGet direct/transitive vulnerability audit covered 23 projects and returned

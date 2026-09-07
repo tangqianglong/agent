@@ -10,7 +10,8 @@ internal static class SafeFileTree
         string root,
         IReadOnlySet<string> ignoredDirectories,
         int maxEntries,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool rejectLinks = false)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(maxEntries, 1);
         var normalizedRoot = SafePathGuard.ValidateExistingDirectory(root);
@@ -76,8 +77,13 @@ internal static class SafeFileTree
                     throw CreateEnumerationException(exception);
                 }
 
-                // 链接本身和链接目标都不进入结果，也不继续向下遍历。
-                if ((attributes & FileAttributes.ReparsePoint) != 0) continue;
+                // 默认仍跳过链接；要求完整发现的调用方必须拒绝，而不能把链接当成空子树。
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                {
+                    if (rejectLinks)
+                        throw new UnauthorizedAccessException("目录枚举遇到链接条目，已拒绝继续。");
+                    continue;
+                }
                 if ((attributes & FileAttributes.Directory) != 0)
                 {
                     if (!ignoredDirectories.Contains(Path.GetFileName(normalizedEntry))) pending.Push(normalizedEntry);
