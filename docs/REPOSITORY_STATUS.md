@@ -38,7 +38,52 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round469
+## Latest local verification: round470
+
+Actual hosted round469 production-ci run 34109279294 passed whole-solution
+formatting and Release build, then rejected the isolated LLM token reservation
+recovery dependency graph. Its retained artifact did not contain the failed deps
+manifest; the local actual build still equals the reviewed fixture. CodeQL also
+failed because Code scanning is not enabled. Neither failure is a passed Gate.
+
+This revision adds bounded, deterministic fingerprints to the existing final
+graph-hash rejection, without changing graph admission or reviewed hashes.
+Only fixed reviewed library/output-file labels and hashes are emitted, never raw
+metadata values, unknown keys or input paths. Output over 32 KiB falls back to a
+summary and still fails closed. The valid fixture report remains byte-equivalent
+under canonical hashing. This is diagnostic progress, not a repaired hosted
+artifact or new acceptance checker. See `RECOVERY_DEPENDENCY_DIAGNOSTICS.md`.
+
+- New diagnostic tests: 27 passed; retained red baseline had exactly 22 failures
+  and 5 passes. Combined recovery artifact/publication: 79 total, 78 passed,
+  one existing symbolic-link skip. Python workflow contracts: 188 total,
+  184 passed and four existing symbolic-link skips, not passed.
+- Strict `--locked-mode --force` restore, Release build and unrestricted
+  whole-solution formatting passed. Build: 0 warnings, 0 errors. Direct/transitive
+  NuGet vulnerability audit covered 23 projects with no vulnerable package rows;
+  all 23 lockfile hashes are unchanged.
+- Full Unit: 5,415 total, 5,397 passed, 14 failed and 4 NotExecuted. Every inherited
+  (test name, outcome, error message) tuple matches round469 as a multiset.
+  Protected SoftDeadlineContext tests remain 26 cases / 14 failures and the
+  protected catalog source hash is unchanged. No .NET runtime source was edited.
+- The same 68 scoped Integration cases passed with identical inherited tuples.
+  The 24 unresolved Windows TLS Integration failures were not retried; this is
+  not a full Integration pass.
+- Actual NuGet boundary, Replay, text hygiene, runtime-state and both shell Gates
+  passed. Windows Kubernetes Gate: 56 valid resources, 0 invalid/errors/skipped,
+  no kube-linter findings. Seven evidence file lengths/hashes remain unchanged.
+  Source inventories show no drift during recorded execution.
+
+The real hosted graph fingerprints must be inspected after source push before
+selecting a reproducibility fix. No signing, binary publication, deployment,
+release dispatch, visibility/permission change, TLS workaround or CI skip was
+performed. Replay is unchanged. Node/main-API connection and live production
+acceptance remain pending. Only CRM integration is paused. Version storage policy
+above is unchanged: one checkout, no per-round source/binary backup copies.
+
+**repository/local contract NOT passed; live production acceptance pending**
+
+## Previous local verification: round469
 
 The previous hosted round468 production-ci run 34106134572 reached container
 initialization, SQL Server readiness, local-registry readiness and strict restore

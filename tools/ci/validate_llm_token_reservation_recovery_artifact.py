@@ -21,6 +21,7 @@ MAX_FILES = 64
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_HELP_BYTES = 64 * 1024
 MAX_DEPS_BYTES = 4 * 1024 * 1024
+MAX_DEPENDENCY_DIAGNOSTIC_BYTES = 32 * 1024
 
 REVIEWED_FILES = frozenset(
     {
@@ -522,6 +523,48 @@ def canonical_json_sha256(value: Any) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _dependency_graph_drift_diagnostic(
+    target_graph: dict[str, Any], observed_graph_sha256: str
+) -> str:
+    """Fingerprint rejected input after closure, shape and file mapping checks.
+
+    Emit only reviewed labels and digests, never input metadata values, unknown
+    member names or raw asset paths. This helper cannot authorize a new graph.
+    """
+    summary = {
+        "schema": "coding-agent-recovery-dependency-drift/v1",
+        "expectedGraphSha256": EXPECTED_TARGET_GRAPH_SHA256,
+        "observedGraphSha256": observed_graph_sha256,
+        "detail": "summary",
+    }
+    libraries: list[dict[str, str]] = []
+    asset_metadata_by_output: dict[str, dict[str, Any]] = {}
+    for identity in sorted(EXPECTED_LIBRARY_TYPES):
+        node = target_graph[identity]
+        libraries.append({"identity": identity, "sha256": canonical_json_sha256(node)})
+        for member in ("runtime", "resources", "runtimeTargets"):
+            for asset_path, metadata in node.get(member, {}).items():
+                asset_metadata_by_output[published_asset_path(member, asset_path)] = metadata
+
+    assets: list[dict[str, Any]] = []
+    for output_path in sorted(path for path in REVIEWED_FILES if path.endswith(".dll")):
+        metadata = asset_metadata_by_output[output_path]
+        assets.append({
+            "publishedPath": output_path,
+            "sha256": canonical_json_sha256(metadata),
+            "fields": {
+                field: canonical_json_sha256(metadata[field])
+                for field in ("assemblyVersion", "fileVersion", "locale", "rid", "assetType")
+                if field in metadata
+            },
+        })
+    detailed = dict(summary, detail="assets", libraries=libraries, assets=assets)
+    payload = json.dumps(detailed, separators=(",", ":"), sort_keys=True)
+    if len(payload.encode("utf-8")) > MAX_DEPENDENCY_DIAGNOSTIC_BYTES:
+        return json.dumps(summary, separators=(",", ":"), sort_keys=True)
+    return payload
+
+
 def validate_package_sha512(value: Any, identity: str) -> None:
     if not isinstance(value, str) or not value.startswith("sha512-"):
         fail(f"Recovery dependency package hash metadata drifted: {identity}.")
@@ -727,8 +770,12 @@ def validate_dependency_manifest(
             f"missing={sorted(expected_dll_files - set(published_assets))}, "
             f"unexpected={sorted(set(published_assets) - expected_dll_files)}."
         )
-    if canonical_json_sha256(target_graph) != EXPECTED_TARGET_GRAPH_SHA256:
-        fail("Recovery dependency edge, asset, or asset metadata graph drifted from review.")
+    observed_graph_sha256 = canonical_json_sha256(target_graph)
+    if observed_graph_sha256 != EXPECTED_TARGET_GRAPH_SHA256:
+        fail(
+            "Recovery dependency edge, asset, or asset metadata graph drifted from review."
+            " diagnostic=" + _dependency_graph_drift_diagnostic(target_graph, observed_graph_sha256)
+        )
     if canonical_json_sha256(libraries) != EXPECTED_LIBRARY_METADATA_SHA256:
         fail("Recovery dependency package metadata closure drifted from review.")
 
