@@ -1,0 +1,37 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coding-agent-worker
+spec:
+  template:
+    metadata:
+      annotations:
+        coding-agent.openai.com/developer-receipt-signing-provider: azure-key-vault
+    spec:
+      initContainers:
+        # Never leave the local private-key materializer in an Azure rollout.
+        - name: materialize-developer-receipt-signing
+          $patch: delete
+      containers:
+        - name: coding-agent
+          volumeMounts:
+            # volumeMounts uses mountPath as its strategic-merge key. Deleting by name would
+            # replace the complete application mount list and silently remove required mounts.
+            - mountPath: /opt/coding-agent/developer-receipt-signing
+              $patch: delete
+            - mountPath: /var/run/secrets/azure/tokens
+              name: azure-workload-identity-token
+              readOnly: true
+      volumes:
+        - name: developer-receipt-signing-source
+          $patch: delete
+        - name: developer-receipt-signing-material
+          $patch: delete
+        - name: azure-workload-identity-token
+          projected:
+            defaultMode: 292
+            sources:
+              - serviceAccountToken:
+                  audience: api://AzureADTokenExchange
+                  expirationSeconds: 3600
+                  path: azure-identity-token

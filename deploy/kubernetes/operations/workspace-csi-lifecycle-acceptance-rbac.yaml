@@ -1,0 +1,87 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: coding-agent-storage-acceptance
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: v1.36
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/audit-version: v1.36
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/warn-version: v1.36
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: coding-agent-workspace-csi-lifecycle-acceptance
+  namespace: coding-agent-storage-acceptance
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: coding-agent-workspace-csi-lifecycle-acceptance
+rules:
+  - apiGroups: [""]
+    resources: ["namespaces"]
+    resourceNames: ["coding-agent-storage-acceptance"]
+    verbs: ["get"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses"]
+    resourceNames: ["coding-agent-workspace-rwop"]
+    verbs: ["get"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["csidrivers"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list"]
+  - apiGroups: [""]
+    resources: ["persistentvolumes"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["volumeattachments"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: coding-agent-workspace-csi-lifecycle-acceptance
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: coding-agent-workspace-csi-lifecycle-acceptance
+subjects:
+  - kind: ServiceAccount
+    name: coding-agent-workspace-csi-lifecycle-acceptance
+    namespace: coding-agent-storage-acceptance
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: coding-agent-workspace-csi-lifecycle-acceptance
+  namespace: coding-agent-storage-acceptance
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "persistentvolumeclaims"]
+    verbs: ["create", "get", "list", "watch", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/log"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: coding-agent-workspace-csi-lifecycle-acceptance
+  namespace: coding-agent-storage-acceptance
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: coding-agent-workspace-csi-lifecycle-acceptance
+subjects:
+  - kind: ServiceAccount
+    name: coding-agent-workspace-csi-lifecycle-acceptance
+    namespace: coding-agent-storage-acceptance

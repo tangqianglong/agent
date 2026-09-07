@@ -1,0 +1,179 @@
+{
+  "schemaVersion": "coding-agent-replay-contract-manifest/v2",
+  "manifestId": "coding-agent-worker-v1",
+  "targetOrchestratorVersion": "agent-orchestrator/v1",
+  "targetWorkerVersion": "coding-agent-worker/v1",
+  "supportedJournalSchemaVersions": [
+    1
+  ],
+  "compatibleOrchestratorVersions": [
+    "agent-orchestrator/v1"
+  ],
+  "compatibleMinimumWorkerVersions": [
+    "coding-agent-worker/v1"
+  ],
+  "compatibleSourceWorkerVersions": [
+    "coding-agent-worker/v1"
+  ],
+  "contracts": [
+    {
+      "contractId": "command.process-command",
+      "nodeType": "validation/command-sequence",
+      "nodeHandlerVersion": "durable-command-node/v5",
+      "nodeSchemaVersion": 5,
+      "actionType": "process/command",
+      "actionHandlerVersion": "dotnet-tool-command/v3",
+      "actionSchemaVersion": 2,
+      "allowedReplayClasses": [
+        "Never",
+        "VerifyThenRetry"
+      ],
+      "observationType": "command.result",
+      "receiptSchemaVersion": 2,
+      "commandExecutionContract": {
+        "schemaVersion": 8,
+        "environmentSchemaVersion": 2,
+        "backend": "docker",
+        "environmentDescriptorContractId": "command-execution-environment/docker/v11",
+        "backendContractId": "command-execution/docker/v5",
+        "lifecycleContractId": "command-execution-lifecycle/docker-durable-container/v5",
+        "captureContractId": "codingagent-command-capture/v1",
+        "routingContractId": "command-execution-routing/dotnet-docker-otherwise-host/v1",
+        "toolContractId": "dotnet-tool-command/v3",
+        "toolArtifactSchemaVersion": 1,
+        "toolArtifactBinding": "target-writer-artifact/v1"
+      }
+    },
+    {
+      "contractId": "developer.file-create",
+      "nodeType": "developer/file-mutation-sequence",
+      "nodeHandlerVersion": "durable-file-node/v1",
+      "nodeSchemaVersion": 1,
+      "actionType": "file/create",
+      "actionHandlerVersion": "developer-text-edit/v1",
+      "actionSchemaVersion": 1,
+      "allowedReplayClasses": [
+        "VerifyThenRetry"
+      ],
+      "observationType": "file.result",
+      "receiptSchemaVersion": 1
+    },
+    {
+      "contractId": "developer.file-delete",
+      "nodeType": "developer/file-mutation-sequence",
+      "nodeHandlerVersion": "durable-file-node/v1",
+      "nodeSchemaVersion": 1,
+      "actionType": "file/delete",
+      "actionHandlerVersion": "developer-text-edit/v1",
+      "actionSchemaVersion": 1,
+      "allowedReplayClasses": [
+        "VerifyThenRetry"
+      ],
+      "observationType": "file.result",
+      "receiptSchemaVersion": 1
+    },
+    {
+      "contractId": "developer.file-update",
+      "nodeType": "developer/file-mutation-sequence",
+      "nodeHandlerVersion": "durable-file-node/v1",
+      "nodeSchemaVersion": 1,
+      "actionType": "file/update",
+      "actionHandlerVersion": "developer-text-edit/v1",
+      "actionSchemaVersion": 1,
+      "allowedReplayClasses": [
+        "VerifyThenRetry"
+      ],
+      "observationType": "file.result",
+      "receiptSchemaVersion": 1
+    },
+    {
+      "contractId": "source-integration.file-create",
+      "nodeType": "source-integration/file-mutation-sequence",
+      "nodeHandlerVersion": "source-integration-file-node/v1",
+      "nodeSchemaVersion": 1,
+      "actionType": "file/create",
+      "actionHandlerVersion": "source-integration-patch-set/v1",
+      "actionSchemaVersion": 2,
+      "allowedReplayClasses": [
+        "VerifyThenRetry"
+      ],
+      "observationType": "file.result",
+      "receiptSchemaVersion": 2
+    },
+    {
+      "contractId": "source-integration.file-delete",
+      "nodeType": "source-integration/file-mutation-sequence",
+      "nodeHandlerVersion": "source-integration-file-node/v1",
+      "nodeSchemaVersion": 1,
+      "actionType": "file/delete",
+      "actionHandlerVersion": "source-integration-patch-set/v1",
+      "actionSchemaVersion": 2,
+      "allowedReplayClasses": [
+        "VerifyThenRetry"
+      ],
+      "observationType": "file.result",
+      "receiptSchemaVersion": 2
+    },
+    {
+      "contractId": "source-integration.file-update",
+      "nodeType": "source-integration/file-mutation-sequence",
+      "nodeHandlerVersion": "source-integration-file-node/v1",
+      "nodeSchemaVersion": 1,
+      "actionType": "file/update",
+      "actionHandlerVersion": "source-integration-patch-set/v1",
+      "actionSchemaVersion": 2,
+      "allowedReplayClasses": [
+        "VerifyThenRetry"
+      ],
+      "observationType": "file.result",
+      "receiptSchemaVersion": 2
+    }
+  ],
+  "llmContracts": [
+    {
+      "contractId": "llm.code-patch",
+      "actionType": "llm/json-completion",
+      "handlerVersion": "semantic-kernel-json/v10",
+      "responseContractId": "code-patch",
+      "responseContractVersion": 1,
+      "parserVersion": "strict-json-single-object/v1",
+      "validatorVersion": "code-patch-validator/v1"
+    },
+    {
+      "contractId": "llm.developer-action",
+      "actionType": "llm/json-completion",
+      "handlerVersion": "semantic-kernel-json/v10",
+      "responseContractId": "developer-action",
+      "responseContractVersion": 1,
+      "parserVersion": "strict-json-single-object/v1",
+      "validatorVersion": "developer-action-validator/v1"
+    },
+    {
+      "contractId": "llm.patch-judge-decision",
+      "actionType": "llm/json-completion",
+      "handlerVersion": "semantic-kernel-json/v10",
+      "responseContractId": "patch-judge-decision",
+      "responseContractVersion": 1,
+      "parserVersion": "strict-json-single-object/v1",
+      "validatorVersion": "patch-judge-decision-validator/v1"
+    },
+    {
+      "contractId": "llm.review-result",
+      "actionType": "llm/json-completion",
+      "handlerVersion": "semantic-kernel-json/v10",
+      "responseContractId": "review-result",
+      "responseContractVersion": 1,
+      "parserVersion": "strict-json-single-object/v1",
+      "validatorVersion": "review-result-validator/v1"
+    },
+    {
+      "contractId": "llm.task-plan",
+      "actionType": "llm/json-completion",
+      "handlerVersion": "semantic-kernel-json/v10",
+      "responseContractId": "task-plan",
+      "responseContractVersion": 1,
+      "parserVersion": "strict-json-single-object/v1",
+      "validatorVersion": "task-plan-validator/v1"
+    }
+  ]
+}

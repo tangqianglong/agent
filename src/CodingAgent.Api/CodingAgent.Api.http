@@ -1,0 +1,16 @@
+@CodingAgent_Api_HostAddress = http://localhost:5000
+
+GET {{CodingAgent_Api_HostAddress}}/health
+Accept: application/json
+
+###
+POST {{CodingAgent_Api_HostAddress}}/api/agent/run
+Content-Type: application/json
+
+{
+  "task": "为项目增加一个经过测试的功能",
+  "projectPath": "F:\\Projects\\Demo",
+  "commitChanges": false,
+  "maxParallelism": 3,
+  "requireHumanApproval": false
+}

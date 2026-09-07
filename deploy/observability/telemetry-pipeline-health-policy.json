@@ -1,0 +1,208 @@
+{
+  "schema": "coding-agent-telemetry-pipeline-health-policy/v1",
+  "policyId": "otlp-pipeline-health",
+  "reviewedAsOf": "2026-08-31",
+  "scope": {
+    "meterName": "CodingAgent",
+    "meterVersion": "1.0.0",
+    "serviceNames": ["coding-agent-api", "coding-agent-worker"],
+    "transport": "otlp-grpc-mtls",
+    "metricExportIntervalSeconds": 60,
+    "maximumFreshnessSeconds": 180,
+    "missingTelemetryDisposition": "not-healthy"
+  },
+  "applicationInstruments": [
+    {
+      "name": "coding_agent.opentelemetry.pipeline.heartbeat",
+      "kind": "observable-gauge",
+      "unit": "{heartbeat}",
+      "expectedValue": 1,
+      "allowedAttributes": [],
+      "semantics": "Emits once per metric collection; backend sample time is the freshness authority, not the constant value."
+    },
+    {
+      "name": "coding_agent.opentelemetry.self_diagnostics.events",
+      "kind": "counter",
+      "unit": "",
+      "allowedAttributes": ["source", "event_id", "kind", "severity"],
+      "allowedAttributeValues": {
+        "source": ["sdk", "otlp_exporter"],
+        "severity": ["warning", "error"]
+      },
+      "semantics": "Recognized, payload-free OpenTelemetry SDK/exporter EventSource failures observed by this process."
+    },
+    {
+      "name": "coding_agent.opentelemetry.items_dropped",
+      "kind": "counter",
+      "unit": "{item}",
+      "allowedAttributes": ["source", "event_id", "kind", "severity"],
+      "allowedAttributeValues": {
+        "source": ["sdk"],
+        "event_id": [32],
+        "kind": ["batch_queue_full_drop"],
+        "severity": ["warning"]
+      },
+      "semantics": "Positive SDK-reported batch queue drops; this is not a durable item ledger."
+    }
+  ],
+  "signalPlanes": [
+    {
+      "id": "application-self-diagnostics",
+      "authority": "application-side failure indication only",
+      "requiredSignals": [
+        "coding_agent.opentelemetry.self_diagnostics.events",
+        "coding_agent.opentelemetry.items_dropped"
+      ],
+      "transportIndependence": "shares-application-otlp-metrics-pipeline",
+      "silenceIsHealthy": false
+    },
+    {
+      "id": "local-process-log",
+      "authority": "process-local failure indication only",
+      "requiredMessagePrefix": "OpenTelemetry self-diagnostic failure.",
+      "requiredFields": ["source", "event_id", "kind", "severity", "occurrence_count", "suppressed_count"],
+      "independentLogTransportRequired": true,
+      "forbiddenPayloadClasses": ["endpoint", "header", "certificate_path", "exception", "telemetry_payload", "credential", "job", "tenant"]
+    },
+    {
+      "id": "collector-internal-telemetry",
+      "authority": "collector receive, queue, and export behavior only",
+      "signals": ["metrics", "spans"],
+      "requiredMetricFamilies": [
+        "otelcol_receiver_accepted_metric_points",
+        "otelcol_receiver_refused_metric_points",
+        "otelcol_receiver_accepted_spans",
+        "otelcol_receiver_refused_spans",
+        "otelcol_exporter_enqueue_failed_metric_points",
+        "otelcol_exporter_send_failed_metric_points",
+        "otelcol_exporter_sent_metric_points",
+        "otelcol_exporter_enqueue_failed_spans",
+        "otelcol_exporter_send_failed_spans",
+        "otelcol_exporter_sent_spans",
+        "otelcol_exporter_queue_size",
+        "otelcol_exporter_queue_capacity"
+      ],
+      "collectorVersionAndNameMappingRequired": true,
+      "independentScrapeOrExportRouteRequired": true,
+      "maximumTelemetrySilenceSeconds": 180,
+      "silenceDisposition": "not-healthy"
+    },
+    {
+      "id": "backend-ingest-query-freshness",
+      "authority": "end-to-end application metrics ingest and query freshness only",
+      "heartbeatInstrument": "coding_agent.opentelemetry.pipeline.heartbeat",
+      "requiredServiceNames": ["coding-agent-api", "coding-agent-worker"],
+      "queryIntervalSeconds": 60,
+      "maximumSampleAgeSeconds": 180,
+      "independentNotificationRouteRequired": true,
+      "alertEngineSelfMonitoringRequired": true,
+      "silenceDisposition": "not-healthy"
+    }
+  ],
+  "alerts": [
+    {
+      "id": "application-self-diagnostic-error",
+      "severity": "critical",
+      "signalPlane": "application-self-diagnostics",
+      "condition": "counter-increase-greater-than-zero",
+      "instrument": "coding_agent.opentelemetry.self_diagnostics.events",
+      "requiredFilter": {"severity": "error"},
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "evaluate-backend-freshness-as-not-healthy"
+    },
+    {
+      "id": "application-items-dropped",
+      "severity": "critical",
+      "signalPlane": "application-self-diagnostics",
+      "condition": "counter-increase-greater-than-zero",
+      "instrument": "coding_agent.opentelemetry.items_dropped",
+      "requiredFilter": {"kind": "batch_queue_full_drop"},
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "evaluate-backend-freshness-as-not-healthy"
+    },
+    {
+      "id": "local-process-self-diagnostic",
+      "severity": "critical",
+      "signalPlane": "local-process-log",
+      "condition": "recognized-log-occurrence-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "evaluate-log-route-health-as-not-healthy"
+    },
+    {
+      "id": "collector-refused-or-export-failed",
+      "severity": "critical",
+      "signalPlane": "collector-internal-telemetry",
+      "condition": "counter-increase-greater-than-zero",
+      "metricNameMatch": ["otelcol_receiver_refused_*", "otelcol_exporter_enqueue_failed_*", "otelcol_exporter_send_failed_*"],
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy"
+    },
+    {
+      "id": "collector-queue-sustained-warning",
+      "severity": "warning",
+      "signalPlane": "collector-internal-telemetry",
+      "condition": "queue-size-divided-by-capacity-greater-than-or-equal",
+      "threshold": 0.8,
+      "evaluationWindowSeconds": 300,
+      "requiredConsecutiveEvaluations": 5,
+      "onMissingTelemetry": "not-healthy"
+    },
+    {
+      "id": "collector-queue-saturated-critical",
+      "severity": "critical",
+      "signalPlane": "collector-internal-telemetry",
+      "condition": "queue-size-divided-by-capacity-greater-than-or-equal",
+      "threshold": 1.0,
+      "evaluationWindowSeconds": 120,
+      "requiredConsecutiveEvaluations": 2,
+      "onMissingTelemetry": "not-healthy"
+    },
+    {
+      "id": "backend-heartbeat-stale",
+      "severity": "critical",
+      "signalPlane": "backend-ingest-query-freshness",
+      "condition": "latest-sample-age-greater-than",
+      "instrument": "coding_agent.opentelemetry.pipeline.heartbeat",
+      "requiredServiceCoverage": ["coding-agent-api", "coding-agent-worker"],
+      "thresholdSeconds": 180,
+      "evaluationWindowSeconds": 180,
+      "onMissingTelemetry": "not-healthy"
+    }
+  ],
+  "adapterEvidence": {
+    "requiredFields": [
+      "collector_distribution_and_version",
+      "exact_application_metric_name_mapping",
+      "exact_collector_metric_name_mapping",
+      "application_heartbeat_queries",
+      "collector_health_queries",
+      "local_log_query_and_independent_route",
+      "alert_windows_and_missing_data_behavior",
+      "notification_routes_and_alert_engine_health",
+      "synthetic_fault_results",
+      "owner_and_review_timestamp"
+    ],
+    "requiredSyntheticFaults": [
+      "unreachable-collector",
+      "slow-collector",
+      "collector-429-or-5xx",
+      "application-batch-queue-overflow",
+      "collector-queue-saturation",
+      "collector-restart",
+      "backend-ingest-stall",
+      "alert-engine-or-notification-route-failure"
+    ],
+    "repositoryBaseContainsBackendSpecificRules": false
+  },
+  "interpretationConstraints": [
+    "Application self-diagnostic counters share the application OTLP metrics pipeline and cannot prove their own delivery.",
+    "The independent local log route must not forward raw EventSource payloads or secrets.",
+    "Collector internal telemetry does not prove backend ingest or query freshness.",
+    "The heartbeat proves only application metric collection, export, ingest, and query freshness; it does not prove trace completeness, log delivery, durable queuing, reliable delivery, or exactly-once semantics.",
+    "Missing application, collector, backend, alert-engine, or notification-route telemetry is not healthy.",
+    "Backend adapters must pin the Collector distribution/version and document exact metric-name and resource-attribute mappings.",
+    "No signal may add prompt, source code, command, endpoint, header, certificate path, exception, credential, job, session, tenant, or free-form high-cardinality attributes.",
+    "This backend-neutral policy does not require Prometheus or a Prometheus Operator CRD.",
+    "Final ForceFlush remains best effort and is not a production delivery receipt."
+  ]
+}

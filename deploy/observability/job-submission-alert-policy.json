@@ -1,0 +1,61 @@
+{
+  "schema": "coding-agent-job-submission-observability-policy/v1",
+  "policyId": "job-submission",
+  "reviewedAsOf": "2026-09-01",
+  "scope": {
+    "meterName": "CodingAgent",
+    "meterVersion": "1.0.0",
+    "processRoles": [
+      "Api",
+      "Worker"
+    ]
+  },
+  "pipeline": {
+    "transport": "otlp-grpc-mtls",
+    "metricExportIntervalSeconds": 60,
+    "metricTemporality": "Cumulative",
+    "backendMetricNameMappingRequired": true,
+    "maximumTelemetrySilenceSeconds": 180,
+    "silenceDisposition": "not-healthy"
+  },
+  "storageAllowlist": [
+    "durable",
+    "local"
+  ],
+  "instruments": [
+    {
+      "name": "coding_agent.jobs.created",
+      "kind": "counter",
+      "unit": "{job}",
+      "allowedAttributes": [
+        "storage"
+      ],
+      "semantics": "Observation emitted only after authoritative store commit and process-local publication; never a durable receipt, idempotency authority, queue signal, or admission authority."
+    },
+    {
+      "name": "coding_agent.job_submission.local_admission_unavailable",
+      "kind": "counter",
+      "unit": "{submission}",
+      "allowedAttributes": [],
+      "semantics": "Observation that an atomic local-store create was rejected because its coordinated process admission reservation could not be acquired; the store disposition and stable queue-full response remain authoritative."
+    }
+  ],
+  "alerts": [
+    {
+      "id": "local-submission-admission-divergence",
+      "severity": "critical",
+      "condition": "local-admission-unavailable-delta-greater-than-0",
+      "evaluationWindowSeconds": 300,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#70-job-submission-telemetry-and-committed-create-authority"
+    }
+  ],
+  "interpretationConstraints": [
+    "Durable or local store commit, idempotency state, cache publication, local queue signal, and admission-slot ownership remain authoritative; job-submission telemetry is observation only.",
+    "A synchronous hostile observer failure after a committed create must not escape submission, enter rollback cleanup, remove the exact cache projection, release local admission, or orphan a persisted local job without its queue signal.",
+    "A synchronous hostile observer failure on local-admission divergence must not replace the stable queue-full exception or cause persistence of a rejected job.",
+    "The jobs-created counter permits only storage=durable|local; the local-admission-unavailable counter is attribute-free. Job, tenant, principal, conversation, project, idempotency key, parent job, exception, message, and free-form attributes are forbidden.",
+    "Unknown storage values fail closed without publishing; missing telemetry is not proof of no submissions and must be evaluated with authoritative store records, the OpenTelemetry pipeline heartbeat, and independent self-diagnostics.",
+    "Backend adapters must preserve exact cumulative OTLP identities, units, attribute allowlists, and missing-data behavior; neither counter authorizes replay, deletion, admission release, or queue repair."
+  ]
+}

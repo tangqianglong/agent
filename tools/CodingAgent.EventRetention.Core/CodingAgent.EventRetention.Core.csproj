@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="AssemblyInfo.cs" />
+    <Compile Include="../CodingAgent.EventRetention/*.cs"
+             Exclude="../CodingAgent.EventRetention/Program.cs;../CodingAgent.EventRetention/EventRetentionCommand.cs;../CodingAgent.EventRetention/SqlServerEventRetentionSource.cs"
+             Link="%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/CodingAgent.Domain/CodingAgent.Domain.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,135 @@
+using System.Buffers;
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
+using CodingAgent.Application.ActionJournal;
+
+namespace CodingAgent.Infrastructure.Execution;
+
+public sealed class WorkspaceFingerprintProvider : IWorkspaceFingerprintProvider
+{
+    private const int MaximumFiles = 250_000;
+    private const long MaximumTotalBytes = 20L * 1024 * 1024 * 1024;
+    private const string FingerprintVersion = "workspace-input/v1";
+
+    private static readonly HashSet<string> ExcludedDirectories = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".git", ".vs", ".idea", "bin", "obj", "TestResults", "node_modules", ".codingagent-journal"
+    };
+
+    public async Task<string> ComputeAsync(string workspaceRoot, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
+        var root = Path.GetFullPath(workspaceRoot);
+        if (!Directory.Exists(root))
+            throw new DirectoryNotFoundException($"Workspace does not exist: {root}");
+        if ((File.GetAttributes(root) & FileAttributes.ReparsePoint) != 0)
+            throw new InvalidOperationException("Workspace fingerprint root cannot be a reparse point.");
+
+        var files = new List<WorkspaceFile>();
+        foreach (var file in EnumerateFiles(root, cancellationToken))
+        {
+            if (files.Count >= MaximumFiles)
+                throw new InvalidOperationException($"Workspace contains more than {MaximumFiles:N0} fingerprinted files.");
+            files.Add(file);
+        }
+        files.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.RelativePath, right.RelativePath));
+
+        // Normalization can map distinct filesystem names to one manifest identity.
+        // Reject ambiguous input before reading payloads; unique-path v1 bytes stay unchanged.
+        for (var index = 1; index < files.Count; index++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (StringComparer.Ordinal.Equals(files[index - 1].RelativePath, files[index].RelativePath))
+                throw new InvalidOperationException("Workspace fingerprint contains duplicate canonical file paths.");
+        }
+
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        AppendUtf8(hash, FingerprintVersion);
+        long totalBytes = 0;
+        var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+        try
+        {
+            foreach (var item in files)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var attributes = File.GetAttributes(item.FullPath);
+                if ((attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException($"Workspace fingerprint cannot traverse reparse-point file '{item.RelativePath}'.");
+
+                await using var stream = new FileStream(
+                    item.FullPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.Read,
+                    buffer.Length,
+                    FileOptions.Asynchronous | FileOptions.SequentialScan);
+                var expectedLength = stream.Length;
+                var expectedLastWriteUtc = File.GetLastWriteTimeUtc(item.FullPath);
+                totalBytes = checked(totalBytes + expectedLength);
+                if (totalBytes > MaximumTotalBytes)
+                    throw new InvalidOperationException("Workspace fingerprint input exceeds the 20 GiB safety limit.");
+
+                AppendUtf8(hash, item.RelativePath);
+                AppendUtf8(hash, expectedLength.ToString(CultureInfo.InvariantCulture));
+                int read;
+                long observedLength = 0;
+                while ((read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)) > 0)
+                {
+                    hash.AppendData(buffer, 0, read);
+                    observedLength += read;
+                }
+                hash.AppendData([0]);
+                var finalInfo = new FileInfo(item.FullPath);
+                finalInfo.Refresh();
+                if (observedLength != expectedLength ||
+                    finalInfo.Length != expectedLength ||
+                    finalInfo.LastWriteTimeUtc != expectedLastWriteUtc)
+                    throw new IOException($"Workspace file changed while fingerprinting: {item.RelativePath}");
+            }
+
+            return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static IEnumerable<WorkspaceFile> EnumerateFiles(string root, CancellationToken cancellationToken)
+    {
+        var stack = new Stack<string>();
+        stack.Push(root);
+        var pathComparison = OperatingSystem.IsWindows()
+            ? CanonicalPathComparison.OrdinalIgnoreCase
+            : CanonicalPathComparison.Ordinal;
+
+        while (stack.TryPop(out var directory))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var childDirectory in Directory.EnumerateDirectories(directory).OrderBy(path => path, StringComparer.Ordinal))
+            {
+                var name = Path.GetFileName(childDirectory);
+                if (ExcludedDirectories.Contains(name)) continue;
+                if ((File.GetAttributes(childDirectory) & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidOperationException(
+                        $"Workspace fingerprint cannot traverse reparse-point directory '{Path.GetRelativePath(root, childDirectory)}'.");
+                stack.Push(childDirectory);
+            }
+
+            foreach (var file in Directory.EnumerateFiles(directory))
+            {
+                var relativePath = CanonicalJsonV1.NormalizeRelativePath(Path.GetRelativePath(root, file), pathComparison);
+                yield return new WorkspaceFile(file, relativePath);
+            }
+        }
+    }
+
+    private static void AppendUtf8(IncrementalHash hash, string value)
+    {
+        hash.AppendData(Encoding.UTF8.GetBytes(value));
+        hash.AppendData([0]);
+    }
+
+    private sealed record WorkspaceFile(string FullPath, string RelativePath);
+}

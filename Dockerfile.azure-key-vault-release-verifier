@@ -1,0 +1,38 @@
+# syntax=docker/dockerfile:1.7.1@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+
+# Minimal checkout-independent verifier image. Release and runtime workflows must use the
+# resulting image by immutable digest and verify its keyless signature/attestations.
+FROM python:3.12.11-slim-bookworm@sha256:519591d6871b7bc437060736b9f7456b8731f1499a57e22e6c285135ae657bf7 AS verifier
+ARG SOURCE_COMMIT
+ARG SOURCE_CREATED_AT
+ARG VERSION
+
+ENV HOME=/nonexistent \
+    LANG=C.UTF-8 \
+    LC_ALL=C.UTF-8 \
+    PATH=/usr/local/bin:/usr/bin:/bin \
+    PYTHONHASHSEED=0 \
+    PYTHONNOUSERSITE=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /opt/coding-agent-verifier
+COPY --chown=0:0 tools/ci/validate_azure_key_vault_release_manifest.py tools/ci/validate_azure_key_vault_release_manifest.py
+COPY --chown=0:0 tools/ci/validate_azure_key_vault_overlay.py tools/ci/validate_azure_key_vault_overlay.py
+COPY --chown=0:0 tools/ci/azure_key_vault_release_verifier_entrypoint.py azure_key_vault_release_verifier_entrypoint.py
+
+RUN --network=none python3 -I -B -c 'import re,sys; value=sys.argv[1]; raise SystemExit(0 if re.fullmatch(r"[0-9a-f]{40}", value) and set(value) != {"0"} else 1)' "${SOURCE_COMMIT}" \
+    && python3 -I -B -c 'import datetime,sys; value=sys.argv[1]; parsed=datetime.datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ"); raise SystemExit(0 if parsed.year >= 2020 else 1)' "${SOURCE_CREATED_AT}" \
+    && test -n "${VERSION}" \
+    && test "${#VERSION}" -le 128 \
+    && find /opt/coding-agent-verifier -type d -exec chmod 0555 {} + \
+    && find /opt/coding-agent-verifier -type f -exec chmod 0444 {} +
+
+LABEL org.opencontainers.image.title="Coding Agent Azure Key Vault release verifier" \
+      org.opencontainers.image.description="Isolated fail-closed verifier for environment-bound Azure Key Vault release manifests" \
+      org.opencontainers.image.revision="${SOURCE_COMMIT}" \
+      org.opencontainers.image.created="${SOURCE_CREATED_AT}" \
+      org.opencontainers.image.version="${VERSION}"
+
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/python3", "-I", "-B", "/opt/coding-agent-verifier/azure_key_vault_release_verifier_entrypoint.py"]

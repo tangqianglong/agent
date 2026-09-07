@@ -1,0 +1,224 @@
+{
+  "schema": "coding-agent-kubernetes-namespace-resource-governance-live-acceptance-policy/v1",
+  "policyId": "namespace-governance-live-evidence-fail-closed",
+  "reviewedAsOf": "2026-09-01",
+  "evidenceSchema": "coding-agent-kubernetes-namespace-resource-governance-live-evidence/v1",
+  "evidenceFileName": "namespace-resource-governance-live-evidence.json",
+  "sha256SidecarFileName": "namespace-resource-governance-live-evidence.json.sha256",
+  "targetBinding": {
+    "namespace": "coding-agent-system",
+    "resourceQuota": "coding-agent-namespace-budget",
+    "limitRange": "coding-agent-container-boundaries",
+    "kubernetesVersionPattern": "^v1\\.36\\.[0-9]+$",
+    "externalExpectationsRequired": [
+      "api_server_sha256",
+      "kube_system_uid",
+      "namespace_uid",
+      "resourcequota_uid",
+      "limitrange_uid",
+      "source_commit",
+      "change_id_sha256"
+    ]
+  },
+  "objectEvidence": {
+    "resourceQuotaSpecAndStatusHardMustEqualCanonical": true,
+    "statusUsedMustCoverEveryHardKey": true,
+    "protectedStatusUsed": {
+      "count/resourcequotas": "1",
+      "count/limitranges": "1",
+      "services.loadbalancers": "0",
+      "services.nodeports": "0"
+    },
+    "limitRangeSpecMustEqualCanonical": true,
+    "uidGenerationAndSpecDigestStableAcrossScenarios": true,
+    "resourceVersionEqualityRequired": false,
+    "automaticQuotaOrLimitRangeMutationAllowed": false
+  },
+  "admissionScenarios": [
+    {
+      "id": "resourcequota-and-limitrange-admission-enforced-by-real-apiserver",
+      "decision": "enforced",
+      "httpStatus": 201,
+      "facts": {
+        "resourceQuotaObserved": true,
+        "limitRangeObserved": true,
+        "explicitContainerResourcesRetained": true
+      }
+    },
+    {
+      "id": "api-three-pod-rolling-surge-admitted-with-reviewed-headroom",
+      "decision": "admitted",
+      "httpStatus": 201,
+      "facts": {
+        "peakApiPods": 3,
+        "readyApiPods": 3,
+        "unavailableApiPods": 0
+      }
+    },
+    {
+      "id": "worker-and-migration-concurrent-peak-admitted",
+      "decision": "admitted",
+      "httpStatus": 201,
+      "facts": {
+        "workerPods": 1,
+        "migrationPods": 1,
+        "bothRunningOrSucceeded": true
+      }
+    },
+    {
+      "id": "workspace-pvc-replacement-with-two-claims-admitted",
+      "decision": "admitted",
+      "httpStatus": 201,
+      "facts": {
+        "concurrentClaims": 2,
+        "totalRequestedBytes": 429496729600,
+        "bothClaimsBound": true
+      }
+    },
+    {
+      "id": "secret-two-generation-rotation-admitted",
+      "decision": "admitted",
+      "httpStatus": 201,
+      "facts": {
+        "concurrentSecretGenerations": 2,
+        "secretValuesRedacted": true,
+        "newGenerationMounted": true
+      }
+    },
+    {
+      "id": "nodeport-and-loadbalancer-service-creation-denied",
+      "decision": "denied",
+      "httpStatus": 403,
+      "facts": {
+        "nodePortHttpStatus": 403,
+        "loadBalancerHttpStatus": 403,
+        "servicesCreated": false
+      }
+    },
+    {
+      "id": "quota-exhaustion-denies-new-object-without-quota-bypass",
+      "decision": "denied",
+      "httpStatus": 403,
+      "facts": {
+        "quotaName": "coding-agent-namespace-budget",
+        "newObjectCreated": false,
+        "quotaRaisedOrDeleted": false
+      }
+    },
+    {
+      "id": "platform-injected-quota-or-limitrange-conflict-detected",
+      "decision": "detected",
+      "httpStatus": 409,
+      "facts": {
+        "conflictDetected": true,
+        "silentMergeAccepted": false,
+        "canonicalObjectsMutated": false
+      }
+    }
+  ],
+  "alertBackendEvidence": {
+    "liveBackendAdapterRequired": true,
+    "kubeStateMetricsImageDigestRequired": true,
+    "exactHardUsedMappingReceiptRequired": true,
+    "duplicateSeriesReductionReceiptRequired": true,
+    "alertEngineSelfMonitoringRequired": true,
+    "independentNotificationPathRequired": true,
+    "syntheticFaults": [
+      {
+        "id": "eligible-resource-warning-ratio",
+        "outcome": "alert-and-notification-observed",
+        "alertId": "namespace-quota-sustained-warning",
+        "severity": "warning",
+        "minimumObservedForSeconds": 900
+      },
+      {
+        "id": "eligible-resource-critical-ratio",
+        "outcome": "alert-and-notification-observed",
+        "alertId": "namespace-quota-near-capacity-critical",
+        "severity": "critical",
+        "minimumObservedForSeconds": 300
+      },
+      {
+        "id": "eligible-resource-fully-used",
+        "outcome": "alert-and-notification-observed",
+        "alertId": "namespace-quota-fully-used-critical",
+        "severity": "critical",
+        "minimumObservedForSeconds": 120
+      },
+      {
+        "id": "eligible-resource-exceeded",
+        "outcome": "alert-and-notification-observed",
+        "alertId": "namespace-quota-exceeded-critical",
+        "severity": "critical",
+        "minimumObservedForSeconds": 120
+      },
+      {
+        "id": "canonical-hard-value-drift",
+        "outcome": "alert-and-notification-observed",
+        "alertId": "namespace-quota-hard-drift-critical",
+        "severity": "critical",
+        "minimumObservedForSeconds": 120
+      },
+      {
+        "id": "canonical-hard-series-missing",
+        "outcome": "alert-and-notification-observed",
+        "alertId": "namespace-quota-hard-drift-critical",
+        "severity": "critical",
+        "minimumObservedForSeconds": 120
+      },
+      {
+        "id": "protected-used-state-drift",
+        "outcome": "alert-and-notification-observed",
+        "alertId": "namespace-quota-protected-state-drift-critical",
+        "severity": "critical",
+        "minimumObservedForSeconds": 120
+      },
+      {
+        "id": "hard-series-silence",
+        "outcome": "alert-and-notification-observed",
+        "alertId": "namespace-quota-telemetry-stale-critical",
+        "severity": "critical",
+        "minimumObservedForSeconds": 180
+      },
+      {
+        "id": "used-series-silence",
+        "outcome": "alert-and-notification-observed",
+        "alertId": "namespace-quota-telemetry-stale-critical",
+        "severity": "critical",
+        "minimumObservedForSeconds": 180
+      },
+      {
+        "id": "duplicate-scrape-series",
+        "outcome": "reduced-without-overcount-or-false-alert",
+        "alertId": null,
+        "severity": null,
+        "minimumObservedForSeconds": 180
+      },
+      {
+        "id": "alert-engine-or-notification-route-failure",
+        "outcome": "independent-path-fail-closed-notification-observed",
+        "alertId": "namespace-quota-alerting-path-unhealthy",
+        "severity": "critical",
+        "minimumObservedForSeconds": 180
+      }
+    ],
+    "canonicalObjectsMayBeMutatedByFaultInjection": false
+  },
+  "custody": {
+    "repositoryFixtureMaySatisfyProductionAcceptance": false,
+    "protectedExternalRunnerRequired": true,
+    "independentApproverRequired": true,
+    "minimumRetentionDays": 365,
+    "sha256SidecarRequired": true,
+    "lowSensitivityOnly": true
+  },
+  "interpretationConstraints": [
+    "A valid artifact proves only the enumerated live namespace-governance and alert-backend scenarios for the externally pinned target identities and change.",
+    "ResourceQuota status.used is not node, scheduler, storage, network, SQL, or workload capacity proof.",
+    "Admission denials require API-server and event receipt digests; a fully used metric is not an admission rejection receipt.",
+    "ResourceQuota or LimitRange must never be deleted, patched, raised, or silently merged by the acceptance harness or alert adapter.",
+    "Repository fixtures and mutation tests are contract tests only and can never satisfy production acceptance.",
+    "Raw tokens, kubeconfigs, Secret values, audit IDs, user identities, request bodies, exception text, and free-form messages are forbidden from the artifact.",
+    "Until independent GitHub, Azure, Kubernetes, SQL, OIDC, Sigstore, GHCR, alert-backend, and notification-route evidence is approved: repository/local contract passed; live production acceptance pending"
+  ]
+}

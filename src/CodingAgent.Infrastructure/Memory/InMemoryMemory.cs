@@ -1,0 +1,172 @@
+using System.Collections.Concurrent;
+using CodingAgent.Application.Abstractions;
+using CodingAgent.Domain.Models;
+
+namespace CodingAgent.Infrastructure.Memory;
+
+public sealed class InMemoryProjectMemory : IProjectMemory
+{
+    private readonly ConcurrentDictionary<string, ProjectIndex> _indexes = new(StringComparer.OrdinalIgnoreCase);
+    public Task SetAsync(string projectPath, ProjectIndex index, CancellationToken cancellationToken)
+    { cancellationToken.ThrowIfCancellationRequested(); _indexes[Path.GetFullPath(projectPath)] = index; return Task.CompletedTask; }
+    public Task<ProjectIndex?> GetAsync(string projectPath, CancellationToken cancellationToken)
+    { cancellationToken.ThrowIfCancellationRequested(); _indexes.TryGetValue(Path.GetFullPath(projectPath), out var value); return Task.FromResult(value); }
+}
+
+public sealed class InMemoryConversationMemory : IConversationMemory
+{
+    private readonly ConcurrentDictionary<ConversationKey, ConversationChannel> _channels = new();
+    private readonly ConcurrentDictionary<ConversationIdempotencyKey, ConversationIdempotencyState> _idempotency = new();
+
+    public Task<ConversationWriteResult> AddIdempotentAsync(
+        AgentResourceOwner owner,
+        ConversationEntry entry,
+        ConversationMessageIdempotency? idempotency,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(entry);
+        cancellationToken.ThrowIfCancellationRequested();
+        ValidateEntry(entry);
+        if (idempotency is null)
+            return Task.FromResult(new ConversationWriteResult(AddCore(owner, entry), Replayed: false));
+
+        var key = new ConversationIdempotencyKey(owner, idempotency.KeyHash);
+        var state = _idempotency.GetOrAdd(
+            key,
+            static (_, requestHash) => new ConversationIdempotencyState(requestHash),
+            idempotency.RequestHash);
+        lock (state.SyncRoot)
+        {
+            if (!state.RequestHash.Equals(idempotency.RequestHash, StringComparison.Ordinal))
+                throw new ConversationIdempotencyConflictException();
+            if (state.Entry is not null)
+                return Task.FromResult(new ConversationWriteResult(state.Entry, Replayed: true));
+
+            state.Entry = AddCore(owner, entry);
+            return Task.FromResult(new ConversationWriteResult(state.Entry, Replayed: false));
+        }
+    }
+
+    public Task<ConversationEntry> AddAsync(
+        AgentResourceOwner owner,
+        ConversationEntry entry,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(entry);
+        cancellationToken.ThrowIfCancellationRequested();
+        ValidateEntry(entry);
+        return Task.FromResult(AddCore(owner, entry));
+    }
+
+    private ConversationEntry AddCore(AgentResourceOwner owner, ConversationEntry entry)
+    {
+        var key = new ConversationKey(owner, entry.ConversationId);
+        var channel = _channels.GetOrAdd(key, static _ => new ConversationChannel());
+        lock (channel.SyncRoot)
+        {
+            if (channel.EntriesById.TryGetValue(entry.Id, out var existing))
+            {
+                EnsureSameLogicalEntry(existing, entry);
+                return existing;
+            }
+
+            entry.Sequence = ++channel.LastSequence;
+            entry.Timestamp = DateTimeOffset.UtcNow;
+            channel.Entries.Add(entry);
+            channel.EntriesById.Add(entry.Id, entry);
+            return entry;
+        }
+    }
+
+    private static void ValidateEntry(ConversationEntry entry)
+    {
+        if (entry.ConversationId == Guid.Empty) entry.ConversationId = entry.RunId;
+        if (entry.ConversationId == Guid.Empty) throw new ArgumentException("ConversationId 不能为空。", nameof(entry));
+        if (entry.Id == Guid.Empty) throw new ArgumentException("Id 不能为空。", nameof(entry));
+        if (string.IsNullOrWhiteSpace(entry.Role)) throw new ArgumentException("Role 不能为空。", nameof(entry));
+        if (string.IsNullOrWhiteSpace(entry.Content)) throw new ArgumentException("Content 不能为空。", nameof(entry));
+    }
+
+    public Task<ConversationEntry> AddAsync(
+        ConversationEntry entry,
+        CancellationToken cancellationToken) =>
+        AddAsync(AgentResourceOwner.LocalDevelopment, entry, cancellationToken);
+
+    public Task<IReadOnlyList<ConversationEntry>> GetAsync(
+        Guid conversationId,
+        CancellationToken cancellationToken) =>
+        GetAsync(AgentResourceOwner.LocalDevelopment, conversationId, cancellationToken);
+
+    public Task<IReadOnlyList<ConversationEntry>> GetAsync(
+        Guid conversationId,
+        long afterSequence,
+        int limit,
+        CancellationToken cancellationToken) =>
+        GetAsync(
+            AgentResourceOwner.LocalDevelopment,
+            conversationId,
+            afterSequence,
+            limit,
+            cancellationToken);
+
+    public Task<IReadOnlyList<ConversationEntry>> GetAsync(
+        AgentResourceOwner owner,
+        Guid conversationId,
+        CancellationToken cancellationToken) =>
+        GetAsync(owner, conversationId, 0, 200, cancellationToken);
+
+    public Task<IReadOnlyList<ConversationEntry>> GetAsync(
+        AgentResourceOwner owner,
+        Guid conversationId,
+        long afterSequence,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        cancellationToken.ThrowIfCancellationRequested();
+        limit = Math.Clamp(limit, 1, 500);
+        if (!_channels.TryGetValue(new ConversationKey(owner, conversationId), out var channel))
+            return Task.FromResult<IReadOnlyList<ConversationEntry>>([]);
+        lock (channel.SyncRoot)
+        {
+            return Task.FromResult<IReadOnlyList<ConversationEntry>>(channel.Entries
+                .Where(entry => entry.Sequence > Math.Max(0, afterSequence))
+                .OrderBy(entry => entry.Sequence)
+                .Take(limit)
+                .ToArray());
+        }
+    }
+
+    private static void EnsureSameLogicalEntry(ConversationEntry existing, ConversationEntry requested)
+    {
+        if (existing.ConversationId != requested.ConversationId ||
+            existing.RunId != requested.RunId ||
+            existing.Type != requested.Type ||
+            !string.Equals(existing.Role, requested.Role, StringComparison.Ordinal) ||
+            !string.Equals(existing.RecipientRole, requested.RecipientRole, StringComparison.Ordinal) ||
+            !string.Equals(existing.Content, requested.Content, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                $"Conversation entry {requested.Id} was replayed with conflicting content.");
+    }
+
+    private readonly record struct ConversationKey(AgentResourceOwner Owner, Guid ConversationId);
+
+    private sealed class ConversationChannel
+    {
+        public object SyncRoot { get; } = new();
+        public long LastSequence { get; set; }
+        public List<ConversationEntry> Entries { get; } = [];
+        public Dictionary<Guid, ConversationEntry> EntriesById { get; } = [];
+    }
+
+    private sealed class ConversationIdempotencyState(string requestHash)
+    {
+        public object SyncRoot { get; } = new();
+        public string RequestHash { get; } = requestHash;
+        public ConversationEntry? Entry { get; set; }
+    }
+
+    private readonly record struct ConversationIdempotencyKey(AgentResourceOwner Owner, string KeyHash);
+}

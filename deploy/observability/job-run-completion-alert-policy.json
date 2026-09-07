@@ -1,0 +1,76 @@
+{
+  "schema": "coding-agent-job-run-completion-observability-policy/v1",
+  "policyId": "job-run-completion",
+  "reviewedAsOf": "2026-09-01",
+  "scope": {
+    "meterName": "CodingAgent",
+    "meterVersion": "1.0.0",
+    "processRoles": [
+      "Worker"
+    ]
+  },
+  "pipeline": {
+    "transport": "otlp-grpc-mtls",
+    "metricExportIntervalSeconds": 60,
+    "metricTemporality": "Cumulative",
+    "backendMetricNameMappingRequired": true,
+    "maximumTelemetrySilenceSeconds": 180,
+    "silenceDisposition": "not-healthy"
+  },
+  "statusAllowlist": [
+    "Queued",
+    "Running",
+    "AwaitingApproval",
+    "Succeeded",
+    "Failed",
+    "Cancelled",
+    "ApprovalIntegrating",
+    "Rejecting"
+  ],
+  "instruments": [
+    {
+      "name": "coding_agent.job_runs.completed",
+      "kind": "counter",
+      "unit": null,
+      "allowedAttributes": [
+        "status"
+      ],
+      "semantics": "Completed worker job runs by fixed status; observation only and never admission or durable terminal authority."
+    },
+    {
+      "name": "coding_agent.job_run.duration",
+      "kind": "histogram",
+      "unit": "ms",
+      "allowedAttributes": [
+        "status"
+      ],
+      "semantics": "Finite non-negative worker job-run elapsed time by fixed status; observation only."
+    }
+  ],
+  "alerts": [
+    {
+      "id": "job-run-failure-observed",
+      "severity": "warning",
+      "condition": "completed-increase-with-status-failed-greater-than-zero",
+      "evaluationWindowSeconds": 300,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#68-job-run-terminal-telemetry-and-admission-capacity"
+    },
+    {
+      "id": "job-run-duration-critical",
+      "severity": "critical",
+      "condition": "duration-p99-greater-than-1800000ms",
+      "evaluationWindowSeconds": 900,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#68-job-run-terminal-telemetry-and-admission-capacity"
+    }
+  ],
+  "interpretationConstraints": [
+    "Admission-slot release and durable job state remain authoritative; both metrics are observation only.",
+    "A synchronous hostile observer failure must not leak admission capacity, change the job result, escape worker settlement, or suppress the sibling metric attempt.",
+    "Only the exact status allowlist is permitted; job, tenant, principal, worker, lease owner, fencing token, exception, message, and free-form attributes are forbidden.",
+    "Invalid, non-finite, or negative durations fail closed and publish neither instrument.",
+    "Missing telemetry is not proof of health and must be evaluated with the OpenTelemetry pipeline heartbeat and independent self-diagnostics.",
+    "Backend adapters must preserve exact cumulative OTLP identities, histogram semantics, units, status values, and missing-data behavior."
+  ]
+}

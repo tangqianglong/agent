@@ -1,0 +1,196 @@
+# Run explicitly after backup and preflight; this Job is intentionally excluded from kustomization.yaml.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: coding-agent-sql-migration
+  namespace: coding-agent-system
+  labels:
+    app.kubernetes.io/name: coding-agent-sql-migration
+    app.kubernetes.io/component: migration
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 86400
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: sqlcmd
+          operator: In
+          values: [64]
+      - action: Ignore
+        onPodConditions:
+          - type: DisruptionTarget
+  podReplacementPolicy: Failed
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: coding-agent-sql-migration
+        app.kubernetes.io/component: migration
+    spec:
+      serviceAccountName: coding-agent-migration
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      restartPolicy: Never
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: amd64
+      initContainers:
+        - name: copy-schema
+          # Must be replaced with the same attested application image digest as the Deployments.
+          image: registry.example.invalid/coding-agent-api@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              install -m 0440 /opt/coding-agent/migrations/sql-server-schema.sql /migration/sql-server-schema.sql
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+              ephemeral-storage: 32Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+              ephemeral-storage: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: migration
+              mountPath: /migration
+            - name: temp
+              mountPath: /tmp
+      containers:
+        - name: sqlcmd
+          image: mcr.microsoft.com/mssql/server:2022-CU26-ubuntu-22.04@sha256:ba4c8329f48fb8f02e1416be6a930ebfd71268caee78aa985f3af4315e457c89
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/bash
+            - -ec
+            - |
+              test -x /opt/mssql-tools18/bin/sqlcmd
+              legacy_owner_tenant="${AGENT_LEGACY_OWNER_TENANT_ID_SHA256:-}"
+              legacy_owner_principal="${AGENT_LEGACY_OWNER_PRINCIPAL_ID_SHA256:-}"
+
+              if [[ -n "${legacy_owner_tenant}" && -z "${legacy_owner_principal}" ]] || \
+                 [[ -z "${legacy_owner_tenant}" && -n "${legacy_owner_principal}" ]]; then
+                echo "Legacy owner tenant/principal digests must be supplied together." >&2
+                exit 64
+              fi
+              if [[ -n "${legacy_owner_tenant}" ]] && \
+                 { [[ ! "${legacy_owner_tenant}" =~ ^[0-9a-f]{64}$ ]] || \
+                   [[ ! "${legacy_owner_principal}" =~ ^[0-9a-f]{64}$ ]]; }; then
+                echo "Legacy owner tenant/principal digests must be exactly 64 lowercase hexadecimal characters." >&2
+                exit 64
+              fi
+
+              umask 077
+              MIGRATION_WRAPPER="$(mktemp /tmp/coding-agent-sql-migration.XXXXXX.sql)"
+              trap 'rm -f -- "${MIGRATION_WRAPPER}"' EXIT HUP INT TERM
+              {
+                if [[ -n "${legacy_owner_tenant}" ]]; then
+                  cat <<SQL
+              EXEC sys.sp_set_session_context
+                  @key = N'AgentLegacyOwnerTenantIdSha256',
+                  @value = N'${legacy_owner_tenant}',
+                  @read_only = 1;
+              EXEC sys.sp_set_session_context
+                  @key = N'AgentLegacyOwnerPrincipalIdSha256',
+                  @value = N'${legacy_owner_principal}',
+                  @read_only = 1;
+              SQL
+                fi
+                printf '%s\n' ':r /migration/sql-server-schema.sql'
+              } > "${MIGRATION_WRAPPER}"
+              chmod 0400 "${MIGRATION_WRAPPER}"
+
+              exec /opt/mssql-tools18/bin/sqlcmd \
+                -S "tcp:${SQLSERVER_HOST},${SQLSERVER_PORT}" \
+                -d "${SQLSERVER_DATABASE}" \
+                -U "${SQLSERVER_MIGRATION_USER}" \
+                -N \
+                -l 30 \
+                -t 600 \
+                -b \
+                -V 16 \
+                -i "${MIGRATION_WRAPPER}"
+          env:
+            - name: HOME
+              value: /tmp
+            - name: SQLSERVER_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: coding-agent-config
+                  key: SQLSERVER_HOST
+            - name: SQLSERVER_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: coding-agent-config
+                  key: SQLSERVER_PORT
+            - name: SQLSERVER_DATABASE
+              valueFrom:
+                configMapKeyRef:
+                  name: coding-agent-config
+                  key: SQLSERVER_DATABASE
+            - name: SQLSERVER_MIGRATION_USER
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-migration-secrets
+                  key: sqlserver-migration-user
+            - name: SQLCMDPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-migration-secrets
+                  key: sqlserver-migration-password
+            - name: AGENT_LEGACY_OWNER_TENANT_ID_SHA256
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-migration-secrets
+                  key: agent-legacy-owner-tenant-id-sha256
+                  optional: true
+            - name: AGENT_LEGACY_OWNER_PRINCIPAL_ID_SHA256
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-migration-secrets
+                  key: agent-legacy-owner-principal-id-sha256
+                  optional: true
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+              ephemeral-storage: 128Mi
+            limits:
+              cpu: 500m
+              memory: 1Gi
+              ephemeral-storage: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: migration
+              mountPath: /migration
+              readOnly: true
+            - name: temp
+              mountPath: /tmp
+      volumes:
+        - name: migration
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: temp
+          emptyDir:
+            sizeLimit: 128Mi

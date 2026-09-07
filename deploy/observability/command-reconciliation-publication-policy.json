@@ -1,0 +1,95 @@
+{
+  "schema": "coding-agent-reconciliation-publication-policy/v1",
+  "reviewedAsOf": "2026-09-05",
+  "scope": {
+    "meterName": "CodingAgent",
+    "meterVersion": "1.0.0",
+    "processRoles": [
+      "Api",
+      "Worker"
+    ]
+  },
+  "publication": {
+    "maximumRetainedSamples": 64,
+    "includesActiveCallback": true,
+    "consumersPerProcess": 1,
+    "capacityAdmission": "try-write-no-wait",
+    "executionContextFlow": false,
+    "fullDisposition": "reject-without-retry",
+    "shutdownDisposition": "best-effort-process-lifetime-not-durable",
+    "counterOverflow": "saturate-at-int64-max"
+  },
+  "pipeline": {
+    "transport": "otlp-grpc-mtls",
+    "metricExportIntervalSeconds": 60,
+    "metricTemporality": "Cumulative",
+    "backendMetricNameMappingRequired": true,
+    "maximumTelemetrySilenceSeconds": 180,
+    "silenceDisposition": "not-healthy"
+  },
+  "instruments": [
+    {
+      "name": "coding_agent.command_reconciliation.publication",
+      "kind": "observable-counter",
+      "sdkType": "LongSum",
+      "unit": "{observation}",
+      "allowedAttributes": [
+        "outcome"
+      ],
+      "outcomes": [
+        "published",
+        "failure",
+        "rejected"
+      ]
+    },
+    {
+      "name": "coding_agent.command_reconciliation.publication_pending",
+      "kind": "observable-gauge",
+      "sdkType": "LongGauge",
+      "unit": "{observation}",
+      "allowedAttributes": [],
+      "range": [
+        0,
+        64
+      ]
+    }
+  ],
+  "alerts": [
+    {
+      "id": "reconciliation-publication-failure",
+      "severity": "warning",
+      "instrument": "coding_agent.command_reconciliation.publication",
+      "match": {
+        "outcome": "failure"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#65-durable-command-reconciliation-and-external-cleanup"
+    },
+    {
+      "id": "reconciliation-publication-rejected",
+      "severity": "warning",
+      "instrument": "coding_agent.command_reconciliation.publication",
+      "match": {
+        "outcome": "rejected"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#65-durable-command-reconciliation-and-external-cleanup"
+    },
+    {
+      "id": "reconciliation-publication-persistent-pending",
+      "severity": "warning",
+      "instrument": "coding_agent.command_reconciliation.publication_pending",
+      "match": {},
+      "condition": "greater-than-zero-for-entire-window",
+      "evaluationWindowSeconds": 300,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#65-durable-command-reconciliation-and-external-cleanup"
+    }
+  ],
+  "productionAccepted": false,
+  "stageConclusion": "repository/local contract passed; live production acceptance pending"
+}

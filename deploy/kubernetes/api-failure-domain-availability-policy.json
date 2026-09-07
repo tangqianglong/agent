@@ -1,0 +1,236 @@
+{
+  "schema": "coding-agent-kubernetes-api-failure-domain-availability-policy/v6",
+  "policyId": "api-two-zone-two-node-fail-closed-placement",
+  "reviewedAsOf": "2026-09-01",
+  "workload": {
+    "apiVersion": "apps/v1",
+    "kind": "Deployment",
+    "namespace": "coding-agent-system",
+    "name": "coding-agent-api",
+    "selector": {
+      "app.kubernetes.io/name": "coding-agent",
+      "app.kubernetes.io/component": "api"
+    }
+  },
+  "autoscaling": {
+    "apiVersion": "autoscaling/v2",
+    "kind": "HorizontalPodAutoscaler",
+    "namespace": "coding-agent-system",
+    "name": "coding-agent-api",
+    "scaleTargetRef": {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "name": "coding-agent-api"
+    },
+    "minReplicas": 2,
+    "maxReplicas": 8
+  },
+  "runtimeHpaSpecAcceptance": {
+    "required": true,
+    "source": "kubernetes-api-server",
+    "canonicalization": "json-sort-keys-compact-utf8-v1",
+    "protectedExternalDigestExpectationRequired": true,
+    "protectedApiReceiptRequired": true,
+    "uidGenerationAndObservationTimestampMatchRequired": true,
+    "serverObservedSpec": {
+      "scaleTargetRef": {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "name": "coding-agent-api"
+      },
+      "minReplicas": 2,
+      "maxReplicas": 8,
+      "metrics": [
+        {
+          "type": "Resource",
+          "resource": {
+            "name": "cpu",
+            "target": {
+              "type": "Utilization",
+              "averageUtilization": 65
+            }
+          }
+        }
+      ],
+      "behavior": {
+        "scaleUp": {
+          "stabilizationWindowSeconds": 0,
+          "selectPolicy": "Max",
+          "policies": [
+            {
+              "type": "Percent",
+              "value": 100,
+              "periodSeconds": 60
+            },
+            {
+              "type": "Pods",
+              "value": 2,
+              "periodSeconds": 60
+            }
+          ]
+        },
+        "scaleDown": {
+          "stabilizationWindowSeconds": 600,
+          "selectPolicy": "Min",
+          "policies": [
+            {
+              "type": "Percent",
+              "value": 25,
+              "periodSeconds": 60
+            },
+            {
+              "type": "Pods",
+              "value": 1,
+              "periodSeconds": 60
+            }
+          ]
+        }
+      }
+    }
+  },
+  "elasticityAcceptance": {
+    "required": true,
+    "metricType": "Resource",
+    "metricName": "cpu",
+    "targetAverageUtilization": 65,
+    "minimumScaleUpDelta": 1,
+    "maximumStartingReplicas": 6,
+    "maximumScaleUpReplicas": 7,
+    "maximumScaleUpSeconds": 600,
+    "minimumScaleDownStabilizationSeconds": 600,
+    "maximumScaleDownSeconds": 1200,
+    "minimumTrafficProbeRequestsPerSurface": 100,
+    "failedRequestsAllowed": 0,
+    "zeroReadyEndpointGapRequired": true,
+    "returnToStartingReplicaCountRequired": true,
+    "metricsApiSamplesRequired": true,
+    "digestPinnedLoadGeneratorRequired": true
+  },
+  "metricsOutageAcceptance": {
+    "required": true,
+    "mustFollowSuccessfulScaleUp": true,
+    "loadMustBeRemovedBeforeOutage": true,
+    "minimumOutageObservationSeconds": 660,
+    "maximumOutageObservationSeconds": 900,
+    "replicaDecreaseAllowedDuringOutage": 0,
+    "continuousReplicaAndEndpointFloorEvidenceRequired": true,
+    "minimumTrafficProbeRequestsPerSurface": 100,
+    "failedRequestsAllowed": 0,
+    "zeroReadyEndpointGapRequired": true,
+    "metricsSampleStateDuringOutage": "absent",
+    "hpaAbleToScaleStatusDuringOutage": "True",
+    "hpaScalingActiveStatusDuringOutage": "False",
+    "hpaScalingActiveReasonDuringOutage": "FailedGetResourceMetric",
+    "hpaUidAndGenerationDriftAllowed": false,
+    "maximumMetricsRecoverySeconds": 300,
+    "freshMetricSampleMaximumAgeSeconds": 60,
+    "minimumPostRecoveryScaleDownStabilizationSeconds": 600,
+    "returnToStartingReplicaCountRequired": true,
+    "alertFaultId": "api-hpa-metrics-unavailable",
+    "alertId": "api-hpa-metrics-unavailable-critical",
+    "independentNotificationReceiptRequired": true
+  },
+  "rollout": {
+    "type": "RollingUpdate",
+    "maxSurge": 1,
+    "maxUnavailable": 0,
+    "minReadySeconds": 15,
+    "progressDeadlineSeconds": 900,
+    "minimumEligibleNodesForProgressWithSurge": 2
+  },
+  "failureDomains": [
+    {
+      "name": "zone",
+      "topologyKey": "topology.kubernetes.io/zone",
+      "maxSkew": 1,
+      "minDomains": 2,
+      "whenUnsatisfiable": "DoNotSchedule",
+      "selector": {
+        "app.kubernetes.io/name": "coding-agent",
+        "app.kubernetes.io/component": "api"
+      },
+      "nodeAffinityPolicy": "Honor",
+      "nodeTaintsPolicy": "Honor",
+      "matchLabelKeys": [
+        "pod-template-hash"
+      ]
+    },
+    {
+      "name": "node",
+      "topologyKey": "kubernetes.io/hostname",
+      "maxSkew": 1,
+      "minDomains": 2,
+      "whenUnsatisfiable": "DoNotSchedule",
+      "selector": {
+        "app.kubernetes.io/name": "coding-agent",
+        "app.kubernetes.io/component": "api"
+      },
+      "nodeAffinityPolicy": "Honor",
+      "nodeTaintsPolicy": "Honor",
+      "matchLabelKeys": [
+        "pod-template-hash"
+      ]
+    }
+  ],
+  "podDisruptionBudget": {
+    "apiVersion": "policy/v1",
+    "namespace": "coding-agent-system",
+    "name": "coding-agent-api",
+    "minAvailable": 1,
+    "unhealthyPodEvictionPolicy": "AlwaysAllow",
+    "selector": {
+      "app.kubernetes.io/name": "coding-agent",
+      "app.kubernetes.io/component": "api"
+    }
+  },
+  "liveAcceptance": {
+    "required": true,
+    "minimumEligibleZones": 2,
+    "minimumEligibleNodes": 2,
+    "requiredScenarios": [
+      "steady-state-pods-observed-on-two-distinct-zones-and-two-distinct-nodes",
+      "rolling-update-completes-with-zero-ready-endpoint-gap",
+      "single-api-pod-termination-preserves-public-and-operator-smoke-traffic",
+      "single-node-loss-preserves-one-ready-api-endpoint",
+      "single-zone-loss-preserves-one-ready-api-endpoint",
+      "voluntary-node-drain-honors-the-api-pod-disruption-budget",
+      "replacement-remains-pending-rather-than-co-locating-when-a-second-domain-is-unavailable",
+      "load-balancer-and-ingress-endpoint-removal-timeline-is-captured",
+      "controlled-cpu-load-causes-hpa-scale-up-with-endpoint-convergence",
+      "load-removal-honors-scale-down-stabilization-and-returns-to-baseline",
+      "metrics-api-outage-after-scale-up-prevents-scale-down-and-preserves-traffic",
+      "metrics-api-recovery-restores-fresh-samples-before-stabilized-scale-down"
+    ],
+    "requiredEvidenceFields": [
+      "cluster_uid_and_kubernetes_version",
+      "node_names_uids_and_zone_labels",
+      "hpa_uid_generation_bounds_current_desired_replicas_and_conditions",
+      "server_observed_hpa_spec_fields_digest_uid_generation_timestamp_and_protected_api_receipt",
+      "deployment_uid_generation_revision_scale_status_and_image_digest",
+      "metrics_api_identity_digest_pinned_load_generator_cpu_samples_hpa_phase_convergence_and_scale_timestamps",
+      "metrics_api_outage_absent_sample_failed_get_resource_metric_replica_hold_recovery_and_alert_receipts",
+      "pod_names_uids_nodes_zones_and_ready_transition_timestamps",
+      "endpoint_slice_ready_serving_terminating_transition_timestamps",
+      "ingress_or_load_balancer_backend_removal_timestamps",
+      "request_success_error_and_latency_timeline",
+      "pod_disruption_budget_status_before_during_and_after_drain",
+      "rollout_status_and_zero-ready-endpoint-gap_assertion",
+      "operator_owner_approver_and_observation_timestamp"
+    ],
+    "syntheticOrRepositoryEvidenceIsProductionAcceptance": false
+  },
+  "interpretationConstraints": [
+    "Hard topology spread is a scheduling admission boundary, not proof that the provider, CNI, Ingress, load balancer, SQL dependency, or application process survives a failure.",
+    "minDomains=2 deliberately leaves capacity Pending when fewer than two eligible zones or nodes exist; do not weaken DoNotSchedule to hide an undersized production target.",
+    "The PodDisruptionBudget covers voluntary eviction only and does not prevent involuntary node, zone, process, or dependency failure.",
+    "The HPA floor of two replicas preserves one endpoint after one replica loss but does not establish capacity headroom; protected live acceptance must exercise metrics-backed scale-up and stabilized scale-down without endpoint or traffic loss.",
+    "Live steady-state evidence must bind the HPA UID and prove one converged replica count across HPA status, Deployment scale/status, ready Pods, Service EndpointSlices, PDB status, and scenario baselines within the reviewed 2-8 range.",
+    "Protected live evidence must bind the Kubernetes API server-observed HPA spec fields and canonical SHA-256 digest to the HPA UID, generation, observation timestamp, and protected API receipt; repository manifest identity alone cannot exclude admission mutation or runtime drift.",
+    "A static HPA status snapshot is insufficient: live elasticity evidence must bind a digest-pinned load generator and metrics API identity, prove a non-limited scale-up within 600 seconds, retain the starting endpoint floor, then honor at least the 600-second scale-down stabilization window and return to the starting count within 1200 seconds.",
+    "A protected Metrics API outage exercise must remove load after scale-up, prove at least 660 seconds with absent—not stale—CPU samples, ScalingActive=False with reason FailedGetResourceMetric, no replica or endpoint reduction, continuous public/operator traffic, and independent alert delivery; after metrics recovery it must prove a fresh sample before a new 600-second scale-down stabilization interval and return to baseline.",
+    "Deployment spec.replicas must remain absent so declarative re-apply cannot reset the HPA-managed scale subresource.",
+    "Repository schema, render, mutation, and policy checks are not live production acceptance.",
+    "Eligible topology-domain accounting must set nodeAffinityPolicy=Honor, nodeTaintsPolicy=Honor, and matchLabelKeys=[pod-template-hash] on both hard spread constraints so node selection and untolerated taints define eligible domains and each rolling-update revision is evaluated independently; repository intent still does not prove API admission or scheduler enforcement.",
+    "Until the bound live scenarios and external identity evidence are complete, the conclusion remains repository/local contract passed; live production acceptance pending."
+  ]
+}

@@ -1,0 +1,171 @@
+using CodingAgent.Application.Abstractions;
+using CodingAgent.Application.Configuration;
+using CodingAgent.Domain.Models;
+
+namespace CodingAgent.Infrastructure.Projects;
+
+/// <summary>
+/// 扫描 C#、项目文件、解决方案和说明文档，建立全文索引，并用 Roslyn 补充符号/引用/调用/项目依赖图。
+/// Roslyn 分析属于增强能力：即使个别项目包含无法解析的代码，基础文件索引仍然可用。
+/// </summary>
+public sealed class ProjectIndexer(AgentOptions options) : IProjectIndexer
+{
+    private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
+    { ".cs", ".csproj", ".sln", ".slnx", ".md", ".props", ".targets", ".json" };
+    private static readonly HashSet<string> IgnoredDirectories = new(StringComparer.OrdinalIgnoreCase)
+    { "bin", "obj", ".git", ".vs", "node_modules", "TestResults", ".agent-workspaces", "coding-agent-workspaces" };
+
+    public async Task<ProjectIndex> BuildIndexAsync(string projectPath, CancellationToken cancellationToken)
+    {
+        var index = new ProjectIndex { ProjectPath = SafePathGuard.ValidateExistingDirectory(projectPath) };
+        var totalCharacters = 0;
+        foreach (var file in EnumerateFiles(index.ProjectPath, cancellationToken))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (SensitiveFilePolicy.IsSensitive(index.ProjectPath, file)) continue;
+            var fileName = Path.GetFileName(file);
+            var extension = Path.GetExtension(file);
+            if (!Extensions.Contains(extension) && !fileName.StartsWith("README", StringComparison.OrdinalIgnoreCase)) continue;
+
+            var safeFile = await SafeFileAccess.ReadAllTextAsync(
+                index.ProjectPath,
+                file,
+                options.MaxIndexFileBytes,
+                cancellationToken);
+            if (safeFile is null) continue;
+
+            var fullContent = safeFile.Content;
+            var fullContentHash = TextContentHasher.Compute(fullContent);
+            var isSensitive = SensitiveFilePolicy.ContainsSensitiveContent(fullContent);
+            var content = isSensitive ? "[SENSITIVE CONTENT REDACTED FROM LLM CONTEXT]" : fullContent;
+            var isTruncated = content.Length > options.MaxIndexedFileCharacters;
+            if (isTruncated)
+                content = content[..options.MaxIndexedFileCharacters] + "\n/* index truncated: use FileTool for an exact scoped read */";
+            if (totalCharacters + content.Length > options.MaxProjectIndexCharacters) break;
+            totalCharacters += content.Length;
+
+            index.Files.Add(new ProjectFileEntry
+            {
+                RelativePath = Path.GetRelativePath(index.ProjectPath, file).Replace('\\', '/'),
+                Extension = extension,
+                Size = safeFile.Length,
+                LastWriteTime = safeFile.LastWriteTimeUtc,
+                ContentHash = fullContentHash,
+                Content = content,
+                IsContentTruncated = isTruncated,
+                IsSensitive = isSensitive
+            });
+        }
+
+        index.Summary = $"Indexed {index.Files.Count} files ({totalCharacters} prompt characters): " +
+                        string.Join(", ", index.Files.GroupBy(item => item.Extension).Select(group => $"{group.Key}:{group.Count()}"));
+
+        var analyzer = new RoslynProjectAnalyzer(options);
+        await analyzer.EnrichAsync(index, cancellationToken);
+        index.Summary += $". {index.SemanticSummary}";
+        return index;
+    }
+
+    public Task<IReadOnlyList<ProjectSearchResult>> SearchAsync(
+        ProjectIndex index,
+        string query,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        var terms = Tokenize(query);
+        var symbolsByFile = index.Symbols
+            .GroupBy(symbol => symbol.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
+        var referencesByFile = index.SymbolReferences
+            .GroupBy(reference => reference.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
+
+        var results = index.Files.Select(file =>
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            symbolsByFile.TryGetValue(file.RelativePath, out var symbols);
+            referencesByFile.TryGetValue(file.RelativePath, out var references);
+            symbols ??= [];
+            references ??= [];
+
+            var textScore = terms.Sum(term =>
+                (file.RelativePath.Contains(term, StringComparison.OrdinalIgnoreCase) ? 8 : 0) +
+                CountOccurrences(file.Content, term));
+            var semanticScore = terms.Sum(term =>
+                symbols.Sum(symbol => ScoreSymbol(symbol, term)) +
+                references.Count(reference => reference.TargetQualifiedName.Contains(term, StringComparison.OrdinalIgnoreCase)) * 2);
+
+            var firstTextMatch = terms.Select(term => file.Content.IndexOf(term, StringComparison.OrdinalIgnoreCase))
+                .Where(position => position >= 0)
+                .DefaultIfEmpty(0)
+                .Min();
+            var start = Math.Max(0, firstTextMatch - 200);
+            var length = Math.Min(800, file.Content.Length - start);
+            var matchedSymbols = symbols
+                .Where(symbol => terms.Any(term => SymbolContains(symbol, term)))
+                .OrderByDescending(symbol => terms.Sum(term => ScoreSymbol(symbol, term)))
+                .Select(symbol => $"{symbol.Kind} {symbol.QualifiedName} (line {symbol.Line})")
+                .Distinct(StringComparer.Ordinal)
+                .Take(12)
+                .ToList();
+
+            return new ProjectSearchResult
+            {
+                RelativePath = file.RelativePath,
+                Score = textScore + semanticScore,
+                Snippet = length > 0 ? file.Content.Substring(start, length) : string.Empty,
+                MatchedSymbols = matchedSymbols
+            };
+        })
+            .Where(result => result.Score > 0)
+            .OrderByDescending(result => result.Score)
+            .ThenBy(result => result.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .Take(Math.Max(1, limit))
+            .ToArray();
+
+        return Task.FromResult<IReadOnlyList<ProjectSearchResult>>(results);
+    }
+
+    private static string[] Tokenize(string query) =>
+        query.Split([' ', '\t', '\r', '\n', '.', '/', '\\', '_', '-', ':', '(', ')', '<', '>'],
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+    private static int ScoreSymbol(ProjectSymbolEntry symbol, string term)
+    {
+        var score = 0;
+        if (symbol.Name.Equals(term, StringComparison.OrdinalIgnoreCase)) score += 20;
+        else if (symbol.Name.Contains(term, StringComparison.OrdinalIgnoreCase)) score += 12;
+        if (symbol.QualifiedName.Contains(term, StringComparison.OrdinalIgnoreCase)) score += 6;
+        if (symbol.Interfaces.Any(item => item.Contains(term, StringComparison.OrdinalIgnoreCase))) score += 5;
+        if (symbol.BaseTypes.Any(item => item.Contains(term, StringComparison.OrdinalIgnoreCase))) score += 5;
+        return score;
+    }
+
+    private static bool SymbolContains(ProjectSymbolEntry symbol, string term) =>
+        symbol.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+        symbol.QualifiedName.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+        symbol.Interfaces.Any(item => item.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+        symbol.BaseTypes.Any(item => item.Contains(term, StringComparison.OrdinalIgnoreCase));
+
+    private IEnumerable<string> EnumerateFiles(string root, CancellationToken cancellationToken) =>
+        SafeFileTree.EnumerateFiles(root, IgnoredDirectories, options.MaxProjectTreeEntries, cancellationToken);
+
+    private static int CountOccurrences(string content, string term)
+    {
+        var count = 0;
+        var position = 0;
+        while ((position = content.IndexOf(term, position, StringComparison.OrdinalIgnoreCase)) >= 0 && count < 20)
+        {
+            count++;
+            position += term.Length;
+        }
+        return count;
+    }
+}
+
+
+
+
+

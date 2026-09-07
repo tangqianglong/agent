@@ -1,0 +1,71 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: coding-agent
+  namespace: coding-agent-system
+  labels:
+    app.kubernetes.io/name: coding-agent
+    app.kubernetes.io/component: api
+  annotations:
+    coding-agent.openai.com/process-role: api-only
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: coding-agent
+    app.kubernetes.io/component: api
+  ports:
+    - name: http
+      port: 80
+      targetPort: http
+      protocol: TCP
+      appProtocol: http
+
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: coding-agent-operator
+  namespace: coding-agent-system
+  labels:
+    app.kubernetes.io/name: coding-agent
+    app.kubernetes.io/component: api
+    app.kubernetes.io/plane: operator
+  annotations:
+    coding-agent.openai.com/process-role: operator-api-only
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: coding-agent
+    app.kubernetes.io/component: api
+  ports:
+    - name: operator-https
+      port: 8443
+      targetPort: operator-https
+      protocol: TCP
+      appProtocol: https
+
+---
+# No Service selects coding-agent Worker Pods: Role=Worker exposes health endpoints only,
+# and kubelet probes address each Pod directly.
+# This Service deliberately has no bundled daemon Deployment. It acquires endpoints only when
+# the operator supplies a separately hardened, mTLS-enabled Docker daemon with this label.
+apiVersion: v1
+kind: Service
+metadata:
+  name: coding-agent-docker-sandbox
+  namespace: coding-agent-system
+  annotations:
+    ignore-check.kube-linter.io/dangling-service: >-
+      Intentional fail-closed service: production must supply a separately hardened mTLS Docker daemon; no in-cluster daemon is bundled.
+  labels:
+    app.kubernetes.io/name: coding-agent-docker-sandbox
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: coding-agent-docker-sandbox
+  ports:
+    - name: docker-tls
+      port: 2376
+      targetPort: docker-tls
+      protocol: TCP

@@ -1,0 +1,342 @@
+{
+  "schema": "coding-agent-kubernetes-api-failure-domain-live-acceptance-policy/v5",
+  "policyId": "api-hpa-two-domain-live-failure-recovery-elasticity-and-metrics-outage-proof",
+  "reviewedAsOf": "2026-09-01",
+  "sourcePolicy": "deploy/kubernetes/api-failure-domain-availability-policy.json",
+  "evidence": {
+    "schema": "coding-agent-kubernetes-api-failure-domain-live-evidence/v5",
+    "fileName": "api-failure-domain-live-evidence.json",
+    "sha256Sidecar": "api-failure-domain-live-evidence.json.sha256",
+    "maximumBytes": 2097152,
+    "strictJson": true,
+    "exactLfSidecar": true
+  },
+  "externalBinding": {
+    "requiredExpectations": [
+      "api_server_sha256",
+      "kube_system_uid",
+      "namespace_uid",
+      "deployment_uid",
+      "hpa_uid",
+      "public_service_uid",
+      "operator_service_uid",
+      "pdb_uid",
+      "source_commit",
+      "change_id_sha256",
+      "manifest_bundle_sha256",
+      "traffic_entrypoint_policy_sha256",
+      "server_observed_hpa_spec_sha256"
+    ],
+    "uidGenerationAndSourceMustBeCapturedInOneProtectedRun": true,
+    "repositoryDerivedIdentityIsForbidden": true,
+    "serverObservedHpaSpecMustMatchSourcePolicy": true,
+    "serverObservedHpaSpecDigestMustBeIndependentlySupplied": true
+  },
+  "runtimeHpaSpec": {
+    "required": true,
+    "source": "kubernetes-api-server",
+    "canonicalization": "json-sort-keys-compact-utf8-v1",
+    "protectedExternalDigestExpectationRequired": true,
+    "protectedApiReceiptRequired": true,
+    "uidGenerationAndObservationTimestampMatchRequired": true,
+    "serverObservedSpec": {
+      "scaleTargetRef": {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "name": "coding-agent-api"
+      },
+      "minReplicas": 2,
+      "maxReplicas": 8,
+      "metrics": [
+        {
+          "type": "Resource",
+          "resource": {
+            "name": "cpu",
+            "target": {
+              "type": "Utilization",
+              "averageUtilization": 65
+            }
+          }
+        }
+      ],
+      "behavior": {
+        "scaleUp": {
+          "stabilizationWindowSeconds": 0,
+          "selectPolicy": "Max",
+          "policies": [
+            {
+              "type": "Percent",
+              "value": 100,
+              "periodSeconds": 60
+            },
+            {
+              "type": "Pods",
+              "value": 2,
+              "periodSeconds": 60
+            }
+          ]
+        },
+        "scaleDown": {
+          "stabilizationWindowSeconds": 600,
+          "selectPolicy": "Min",
+          "policies": [
+            {
+              "type": "Percent",
+              "value": 25,
+              "periodSeconds": 60
+            },
+            {
+              "type": "Pods",
+              "value": 1,
+              "periodSeconds": 60
+            }
+          ]
+        }
+      }
+    }
+  },
+  "steadyState": {
+    "namespace": "coding-agent-system",
+    "deployment": "coding-agent-api",
+    "horizontalPodAutoscaler": "coding-agent-api",
+    "publicService": "coding-agent",
+    "operatorService": "coding-agent-operator",
+    "podDisruptionBudget": "coding-agent-api",
+    "minimumReadyPodCount": 2,
+    "maximumReadyPodCount": 8,
+    "minimumEligibleZones": 2,
+    "minimumEligibleNodes": 2,
+    "minimumDistinctReadyPodZones": 2,
+    "minimumDistinctReadyPodNodes": 2,
+    "readyPodsMustEqualHpaDesiredReplicas": true,
+    "deploymentReplicasMustEqualHpaDesiredReplicas": true,
+    "serviceReadyEndpointsMustEqualReadyPods": true,
+    "pdbStatusMustMatchExpectedPods": true,
+    "singleDigestPinnedImage": true,
+    "pdbMinAvailable": 1
+  },
+  "trafficProbe": {
+    "publicAndOperatorRequired": true,
+    "maximumIntervalSeconds": 2,
+    "maximumScenarioSeconds": 1800,
+    "failedRequestsAllowedForContinuityScenarios": 0,
+    "zeroReadyEndpointGapRequired": true,
+    "maximumEndpointRemovalLatencyMs": 120000,
+    "requestAndLatencyTimelineDigestOnly": true
+  },
+  "elasticity": {
+    "required": true,
+    "metricType": "Resource",
+    "metricName": "cpu",
+    "targetAverageUtilization": 65,
+    "minimumScaleUpDelta": 1,
+    "maximumStartingReplicas": 6,
+    "maximumScaleUpReplicas": 7,
+    "maximumScaleUpSeconds": 600,
+    "minimumScaleDownStabilizationSeconds": 600,
+    "maximumScaleDownSeconds": 1200,
+    "minimumTrafficProbeRequestsPerSurface": 100,
+    "failedRequestsAllowed": 0,
+    "zeroReadyEndpointGapRequired": true,
+    "returnToStartingReplicaCountRequired": true,
+    "metricsApiSamplesRequired": true,
+    "digestPinnedLoadGeneratorRequired": true,
+    "phaseConvergenceRequired": [
+      "hpa_current_desired",
+      "deployment_spec_ready",
+      "public_operator_ready_endpoints",
+      "pdb_expected_current_healthy"
+    ]
+  },
+  "metricsOutage": {
+    "required": true,
+    "mustFollowSuccessfulScaleUp": true,
+    "loadMustBeRemovedBeforeOutage": true,
+    "minimumOutageObservationSeconds": 660,
+    "maximumOutageObservationSeconds": 900,
+    "replicaDecreaseAllowedDuringOutage": 0,
+    "continuousReplicaAndEndpointFloorEvidenceRequired": true,
+    "minimumTrafficProbeRequestsPerSurface": 100,
+    "failedRequestsAllowed": 0,
+    "zeroReadyEndpointGapRequired": true,
+    "metricsSampleStateDuringOutage": "absent",
+    "hpaAbleToScaleStatusDuringOutage": "True",
+    "hpaScalingActiveStatusDuringOutage": "False",
+    "hpaScalingActiveReasonDuringOutage": "FailedGetResourceMetric",
+    "hpaUidAndGenerationDriftAllowed": false,
+    "maximumMetricsRecoverySeconds": 300,
+    "freshMetricSampleMaximumAgeSeconds": 60,
+    "minimumPostRecoveryScaleDownStabilizationSeconds": 600,
+    "returnToStartingReplicaCountRequired": true,
+    "alertFaultId": "api-hpa-metrics-unavailable",
+    "alertId": "api-hpa-metrics-unavailable-critical",
+    "independentNotificationReceiptRequired": true,
+    "maximumExerciseSeconds": 1800,
+    "phaseConvergenceRequired": [
+      "hpa_current_desired",
+      "deployment_spec_ready",
+      "public_operator_ready_endpoints",
+      "pdb_expected_current_healthy"
+    ],
+    "requiredReceipts": [
+      "outage_injection",
+      "outage_observation",
+      "metrics_recovery",
+      "traffic_timeline",
+      "cleanup"
+    ]
+  },
+  "requiredScenarios": [
+    {
+      "id": "steady-state-two-zone-two-node-placement",
+      "outcome": "placement-observed",
+      "minimumReadyEndpoints": "steadyStateReplicaCount",
+      "pendingReplacementObserved": false,
+      "coLocationObserved": false,
+      "pdbEvictionBlocked": false,
+      "endpointRemovalTimelineRequired": false
+    },
+    {
+      "id": "rolling-update-zero-ready-endpoint-gap",
+      "outcome": "rollout-completed",
+      "minimumReadyEndpoints": 1,
+      "pendingReplacementObserved": false,
+      "coLocationObserved": false,
+      "pdbEvictionBlocked": false,
+      "endpointRemovalTimelineRequired": true
+    },
+    {
+      "id": "single-api-pod-termination",
+      "outcome": "traffic-preserved",
+      "minimumReadyEndpoints": 1,
+      "pendingReplacementObserved": false,
+      "coLocationObserved": false,
+      "pdbEvictionBlocked": false,
+      "endpointRemovalTimelineRequired": true
+    },
+    {
+      "id": "single-node-loss",
+      "outcome": "traffic-preserved",
+      "minimumReadyEndpoints": 1,
+      "pendingReplacementObserved": false,
+      "coLocationObserved": false,
+      "pdbEvictionBlocked": false,
+      "endpointRemovalTimelineRequired": true
+    },
+    {
+      "id": "single-zone-loss",
+      "outcome": "traffic-preserved",
+      "minimumReadyEndpoints": 1,
+      "pendingReplacementObserved": false,
+      "coLocationObserved": false,
+      "pdbEvictionBlocked": false,
+      "endpointRemovalTimelineRequired": true
+    },
+    {
+      "id": "voluntary-node-drain-pdb-enforcement",
+      "outcome": "unsafe-eviction-blocked",
+      "minimumReadyEndpoints": 1,
+      "pendingReplacementObserved": false,
+      "coLocationObserved": false,
+      "pdbEvictionBlocked": true,
+      "endpointRemovalTimelineRequired": false
+    },
+    {
+      "id": "second-domain-unavailable",
+      "outcome": "replacement-pending-without-colocation",
+      "minimumReadyEndpoints": 1,
+      "pendingReplacementObserved": true,
+      "coLocationObserved": false,
+      "pdbEvictionBlocked": false,
+      "endpointRemovalTimelineRequired": false
+    },
+    {
+      "id": "ingress-load-balancer-endpoint-removal",
+      "outcome": "stale-backend-removed-bounded",
+      "minimumReadyEndpoints": 1,
+      "pendingReplacementObserved": false,
+      "coLocationObserved": false,
+      "pdbEvictionBlocked": false,
+      "endpointRemovalTimelineRequired": true
+    }
+  ],
+  "alerting": {
+    "pinnedBackendIdentityRequired": true,
+    "pinnedRuleSetRequired": true,
+    "engineSelfMonitoringRequired": true,
+    "independentNotificationPathRequired": true,
+    "requiredFaults": [
+      {
+        "id": "api-ready-endpoint-gap",
+        "alertId": "api-ready-endpoint-gap-critical",
+        "severity": "critical",
+        "minimumObservedForSeconds": 60
+      },
+      {
+        "id": "api-rollout-stalled",
+        "alertId": "api-rollout-stalled-critical",
+        "severity": "critical",
+        "minimumObservedForSeconds": 120
+      },
+      {
+        "id": "api-topology-replacement-pending",
+        "alertId": "api-topology-replacement-pending-warning",
+        "severity": "warning",
+        "minimumObservedForSeconds": 300
+      },
+      {
+        "id": "api-pdb-unsafe-eviction-attempt",
+        "alertId": "api-pdb-unsafe-eviction-warning",
+        "severity": "warning",
+        "minimumObservedForSeconds": 60
+      },
+      {
+        "id": "api-endpoint-removal-latency-breach",
+        "alertId": "api-endpoint-removal-latency-critical",
+        "severity": "critical",
+        "minimumObservedForSeconds": 120
+      },
+      {
+        "id": "api-hpa-metrics-unavailable",
+        "alertId": "api-hpa-metrics-unavailable-critical",
+        "severity": "critical",
+        "minimumObservedForSeconds": 300
+      },
+      {
+        "id": "alert-engine-or-notification-route-failure",
+        "alertId": "api-availability-alerting-path-unhealthy",
+        "severity": "critical",
+        "minimumObservedForSeconds": 180
+      }
+    ],
+    "canonicalObjectsMayBeMutatedByFaultInjection": false
+  },
+  "custody": {
+    "repositoryFixtureMaySatisfyProductionAcceptance": false,
+    "protectedExternalRunnerRequired": true,
+    "independentApproverRequired": true,
+    "minimumRetentionDays": 365,
+    "sha256SidecarRequired": true,
+    "lowSensitivityOnly": true
+  },
+  "officialReferences": [
+    "https://kubernetes.io/docs/tasks/run-application/horizontal-pod-autoscale/",
+    "https://github.com/kubernetes/kubernetes/blob/v1.36.1/pkg/controller/podautoscaler/horizontal.go",
+    "https://kubernetes.io/docs/concepts/scheduling-eviction/topology-spread-constraints/",
+    "https://kubernetes.io/docs/concepts/workloads/pods/disruptions/",
+    "https://kubernetes.io/docs/concepts/services-networking/endpoint-slices/",
+    "https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/"
+  ],
+  "interpretationConstraints": [
+    "Topology spread and a PodDisruptionBudget are repository intent, not proof of provider capacity, endpoint convergence, traffic continuity, or zone-loss recovery.",
+    "The live steady-state replica count must be within the reviewed HPA range and converge across HPA status, Deployment scale/status, ready Pods, Service EndpointSlices, PDB status, and scenario baselines; a fixed two-Pod fixture is insufficient.",
+    "HPA readiness in one steady snapshot is not elasticity proof; the protected run must use a digest-pinned load generator and bound metrics API identity to demonstrate non-limited scale-up, endpoint convergence, traffic continuity, the 600-second scale-down stabilization floor, and return to its starting count.",
+    "Metrics API outage proof is a separate fail-closed exercise: after a successful scale-up and load removal, absent CPU metrics must keep replicas and both endpoint surfaces at the scaled count for 660-900 seconds while ScalingActive=False reports FailedGetResourceMetric and the independent alert path fires; recovery must restore a fresh sample within 300 seconds before a new 600-second scale-down stabilization interval.",
+    "The PodDisruptionBudget limits voluntary eviction only and must not be represented as protection from involuntary node or zone failure.",
+    "A Pending replacement while the second domain is absent is the required fail-closed outcome; co-location is forbidden.",
+    "Evidence contains digests, UIDs, counts, bounded outcomes, and timestamps only; raw node names, hostnames, client identities, tokens, kubeconfigs, audit IDs, paths, queries, bodies, and messages are forbidden.",
+    "Repository fixtures and mutation tests are contract tests only and can never satisfy production acceptance.",
+    "The manifest bundle digest is not runtime HPA proof: protected evidence must include the low-sensitivity API server-observed HPA spec, recompute its canonical SHA-256 digest, match an independently supplied expectation, and bind the same HPA UID, generation, and observation timestamp plus a protected API receipt.",
+    "Until independent GitHub, Azure, Kubernetes, SQL, OIDC, Sigstore, GHCR, alert-backend, load-balancer, metrics-pipeline, load-generator, and notification-route evidence is approved: repository/local contract passed; live production acceptance pending"
+  ]
+}

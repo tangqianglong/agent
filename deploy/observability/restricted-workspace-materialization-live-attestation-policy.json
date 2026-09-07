@@ -1,0 +1,57 @@
+{
+  "schema": "coding-agent-restricted-workspace-materialization-live-attestation-policy/v1",
+  "policyId": "restricted-workspace-materialization-live-attestation-provenance-fail-closed",
+  "reviewedAsOf": "2026-09-04",
+  "liveAcceptancePolicy": "deploy/observability/restricted-workspace-materialization-live-acceptance-policy.json",
+  "evidence": {
+    "evidenceFileName": "restricted-workspace-materialization-live-evidence.json",
+    "sha256SidecarFileName": "restricted-workspace-materialization-live-evidence.json.sha256",
+    "attestationBundleFileName": "restricted-workspace-materialization-live-evidence.attestation-bundle.json",
+    "exactDirectoryEntriesRequired": true,
+    "subjectDigestAlgorithm": "sha256",
+    "maximumEvidenceBytes": 2097152,
+    "maximumBundleBytes": 16777216
+  },
+  "verifier": {
+    "executablePath": "/usr/local/bin/gh",
+    "version": "2.97.0",
+    "linuxAmd64Sha256": "141507c337e8b202ad398550c3b73d72f5af92e86f71665214538a81efd4c409",
+    "oidcIssuer": "https://token.actions.githubusercontent.com",
+    "timeoutSeconds": 30,
+    "exactlyOneVerifiedAttestationRequired": true,
+    "verifiedTimestampRequired": true,
+    "denySelfHostedRunners": true,
+    "requiredFlags": [
+      "--repo",
+      "--bundle",
+      "--signer-workflow",
+      "--signer-digest",
+      "--predicate-type",
+      "--source-ref",
+      "--source-digest",
+      "--cert-oidc-issuer",
+      "--deny-self-hosted-runners",
+      "--format",
+      "json"
+    ]
+  },
+  "signer": {
+    "workflowPath": ".github/workflows/attest-restricted-workspace-materialization-live-evidence.yml",
+    "workflowSha256": "81681ea23280f70759e72d1f3302f4f19920358d38121bbae8e3e61740a4fbb5",
+    "workflowName": "Attest restricted-workspace materialization live evidence",
+    "jobId": "attest-live-evidence",
+    "environment": "production-restricted-workspace-materialization-live-evidence",
+    "runner": "ubuntu-24.04",
+    "predicateTypeSuffix": "/attestations/restricted-workspace-materialization-live-evidence/v1",
+    "githubHostedCertificateRequired": true,
+    "sourceDigestMustEqualEvidenceSourceCommit": true,
+    "signerDigestMustEqualSourceDigest": true
+  },
+  "interpretationConstraints": [
+    "The SHA-256 sidecar is only a local byte-integrity check and cannot satisfy provenance.",
+    "Live acceptance requires successful verification by the checksum-pinned GitHub CLI against the local Sigstore bundle and all reviewed certificate policy flags.",
+    "Only signature.certificate and verifiedTimestamps are treated as non-workflow-controlled identity/time evidence; statement.predicate is never an independent trust signal.",
+    "Repository validation proves the contract and protected signer workflow shape only; it does not perform live production acceptance.",
+    "The attested package must be copied to approved immutable external retention for at least 365 days; the GitHub artifact is staging only."
+  ]
+}

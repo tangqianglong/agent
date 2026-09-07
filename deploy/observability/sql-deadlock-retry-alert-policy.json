@@ -1,0 +1,139 @@
+{
+  "schema": "coding-agent-sql-deadlock-observability-policy/v1",
+  "policyId": "sql-deadlock-runtime",
+  "reviewedAsOf": "2026-09-01",
+  "scope": {
+    "meterName": "CodingAgent",
+    "meterVersion": "1.0.0",
+    "processRoles": [
+      "API",
+      "Worker"
+    ],
+    "maximumAttempts": 10
+  },
+  "pipeline": {
+    "transport": "otlp-grpc-mtls",
+    "metricExportIntervalSeconds": 60,
+    "metricTemporality": "Cumulative",
+    "backendMetricNameMappingRequired": true,
+    "maximumTelemetrySilenceSeconds": 180,
+    "silenceDisposition": "not-healthy"
+  },
+  "dimensions": {
+    "component": [
+      "action-journal",
+      "command-operation-store",
+      "command-approval-resolver",
+      "llm-operation-store",
+      "workspace-checkpoint-store",
+      "developer-session-checkpoint-store",
+      "developer-session-step-store",
+      "agent-job-store",
+      "conversation-memory",
+      "source-integration-journal",
+      "command-approval-expiry-reaper",
+      "commit-retention-reaper"
+    ],
+    "retryAttempt": [
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ],
+    "exhaustionAttempt": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10
+    ]
+  },
+  "instruments": [
+    {
+      "name": "coding_agent.sql.deadlock.retries",
+      "kind": "counter",
+      "unit": "{retry}",
+      "allowedAttributes": [
+        "component",
+        "attempt"
+      ],
+      "semantics": "Retry delay completed and another database-only attempt will start."
+    },
+    {
+      "name": "coding_agent.sql.deadlock.retry_delay",
+      "kind": "histogram",
+      "unit": "ms",
+      "allowedAttributes": [
+        "component",
+        "attempt"
+      ],
+      "semantics": "Bounded delay completed before the corresponding retry attempt starts."
+    },
+    {
+      "name": "coding_agent.sql.deadlock.exhaustions",
+      "kind": "counter",
+      "unit": "{exhaustion}",
+      "allowedAttributes": [
+        "component",
+        "attempt"
+      ],
+      "semantics": "A SQL Server deadlock victim reached the configured total-attempt boundary."
+    }
+  ],
+  "alerts": [
+    {
+      "id": "sql-deadlock-retry-exhausted",
+      "severity": "critical",
+      "instrument": "coding_agent.sql.deadlock.exhaustions",
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "requiredAttributeCoverage": {
+        "component": [
+          "action-journal",
+          "command-operation-store",
+          "command-approval-resolver",
+          "llm-operation-store",
+          "workspace-checkpoint-store",
+          "developer-session-checkpoint-store",
+          "developer-session-step-store",
+          "agent-job-store",
+          "conversation-memory",
+          "source-integration-journal",
+          "command-approval-expiry-reaper",
+          "commit-retention-reaper"
+        ],
+        "attempt": [
+          1,
+          2,
+          3,
+          4,
+          5,
+          6,
+          7,
+          8,
+          9,
+          10
+        ]
+      },
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#63-sql-server-deadlock-retry-and-exhaustion"
+    }
+  ],
+  "interpretationConstraints": [
+    "These metrics are best-effort operational observations; SQL state and the thrown exception remain authoritative.",
+    "A retry metric is not a commit, rollback, lock-release, durable-settlement, or safe-replay receipt.",
+    "An unknown commit outcome requires authoritative reconciliation and must never be automatically replayed.",
+    "Telemetry observer or exporter failure must not interrupt retry or replace the terminal SQL deadlock exception.",
+    "No metric or alert may add endpoint, server, database, user, tenant, job, session, request, SQL text, exception number, exception message, or free-form attributes."
+  ]
+}

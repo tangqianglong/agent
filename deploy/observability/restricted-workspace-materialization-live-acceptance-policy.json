@@ -1,0 +1,131 @@
+{
+  "schema": "coding-agent-restricted-workspace-materialization-live-acceptance-policy/v1",
+  "policyId": "restricted-workspace-materialization-live-evidence-fail-closed",
+  "reviewedAsOf": "2026-09-04",
+  "evidenceSchema": "coding-agent-restricted-workspace-materialization-live-evidence/v1",
+  "evidenceFileName": "restricted-workspace-materialization-live-evidence.json",
+  "sha256SidecarFileName": "restricted-workspace-materialization-live-evidence.json.sha256",
+  "attestationBundleFileName": "restricted-workspace-materialization-live-evidence.attestation-bundle.json",
+  "sourcePolicies": {
+    "materializationAlertPolicy": "deploy/observability/restricted-workspace-materialization-alert-policy.json",
+    "telemetryPipelineHealthPolicy": "deploy/observability/telemetry-pipeline-health-policy.json",
+    "liveAttestationPolicy": "deploy/observability/restricted-workspace-materialization-live-attestation-policy.json"
+  },
+  "targetBinding": {
+    "namespace": "coding-agent-system",
+    "processRole": "Worker",
+    "externalExpectationsRequired": [
+      "cluster_uid",
+      "namespace_uid",
+      "source_commit",
+      "change_id_sha256",
+      "alert_policy_sha256",
+      "pipeline_health_policy_sha256",
+      "collector_config_sha256",
+      "backend_rule_group_sha256",
+      "notification_route_sha256"
+    ]
+  },
+  "metricPipelineEvidence": {
+    "transport": "otlp-grpc-mtls",
+    "metricTemporality": "Cumulative",
+    "metricExportIntervalSeconds": 60,
+    "maximumTelemetrySilenceSeconds": 180,
+    "exactMetricNameMappingRequired": true,
+    "exactUnitMappingRequired": true,
+    "exactAttributeAllowlistRequired": true,
+    "explicitHistogramBoundariesPreservedRequired": true,
+    "collectorInternalTelemetryHealthyRequired": true,
+    "backendIngestAndQueryHealthyRequired": true,
+    "alertEngineSelfMonitoringRequired": true,
+    "independentNotificationRouteRequired": true,
+    "requiredMetricFamilies": [
+      "coding_agent.restricted_workspace.materialization.attempts",
+      "coding_agent.restricted_workspace.materialization.duration",
+      "coding_agent.restricted_workspace.materialization.entries_observed",
+      "coding_agent.restricted_workspace.materialization.files_observed",
+      "coding_agent.restricted_workspace.materialization.bytes_completed"
+    ],
+    "requiredCollectorInternalMetricFamilies": [
+      "otelcol_receiver_accepted_metric_points",
+      "otelcol_receiver_refused_metric_points",
+      "otelcol_exporter_enqueue_failed_metric_points",
+      "otelcol_exporter_send_failed_metric_points",
+      "otelcol_exporter_sent_metric_points",
+      "otelcol_exporter_queue_size",
+      "otelcol_exporter_queue_capacity"
+    ]
+  },
+  "syntheticScenarios": [
+    {
+      "id": "operational-failure-alert",
+      "alertId": "restricted-workspace-materialization-operational-failure",
+      "severity": "critical",
+      "outcome": "alert-and-notification-observed",
+      "minimumObservedForSeconds": 300
+    },
+    {
+      "id": "security-rejection-alert",
+      "alertId": "restricted-workspace-materialization-security-rejection",
+      "severity": "warning",
+      "outcome": "alert-and-notification-observed",
+      "minimumObservedForSeconds": 300
+    },
+    {
+      "id": "capacity-rejection-alert",
+      "alertId": "restricted-workspace-materialization-capacity-rejection",
+      "severity": "warning",
+      "outcome": "alert-and-notification-observed",
+      "minimumObservedForSeconds": 900
+    },
+    {
+      "id": "completed-duration-alert",
+      "alertId": "restricted-workspace-materialization-duration",
+      "severity": "critical",
+      "outcome": "alert-and-notification-observed",
+      "minimumObservedForSeconds": 900
+    },
+    {
+      "id": "completed-resource-shape-alert",
+      "alertId": "restricted-workspace-materialization-resource-shape",
+      "severity": "warning",
+      "outcome": "alert-and-notification-observed",
+      "minimumObservedForSeconds": 900
+    },
+    {
+      "id": "metric-family-silence",
+      "alertId": "backend-heartbeat-stale",
+      "severity": "critical",
+      "outcome": "not-healthy-and-notification-observed",
+      "minimumObservedForSeconds": 180
+    },
+    {
+      "id": "alert-engine-or-notification-route-failure",
+      "alertId": null,
+      "severity": "critical",
+      "outcome": "independent-path-fail-closed-notification-observed",
+      "minimumObservedForSeconds": 180
+    }
+  ],
+  "custody": {
+    "repositoryFixtureMaySatisfyProductionAcceptance": false,
+    "protectedExternalRunnerRequired": true,
+    "independentApproverRequired": true,
+    "minimumRetentionDays": 365,
+    "sha256SidecarRequired": true,
+    "lowSensitivityOnly": true,
+    "githubSigstoreAttestationRequired": true,
+    "githubHostedSignerRequired": true,
+    "workflowControlledPredicateMaySatisfyIdentity": false
+  },
+  "interpretationConstraints": [
+    "A valid artifact proves only the enumerated metric mapping, alert, missing-telemetry, and notification scenarios for the externally pinned target and change.",
+    "Metric or alert evidence never authorizes workspace custody, marker publication, cleanup, durable checkpoint mutation, ManualRecovery, or replay settlement.",
+    "Completed latency and resource-shape queries must exclude rejected, failed, and cancelled attempts; bytes_completed remains partial completed copy work only.",
+    "Collector internal telemetry does not by itself prove backend ingest, query freshness, rule evaluation, or notification delivery.",
+    "Repository fixtures and mutation tests are contract tests only and can never satisfy production acceptance.",
+    "Raw credentials, endpoints, headers, certificate material, workspace paths, source code, exception text, payloads, run identities, tenant identities, and free-form messages are forbidden from the artifact.",
+    "A local sidecar or workflow-controlled predicate is not provenance; acceptance additionally requires the reviewed GitHub/Sigstore attestation bundle and certificate identity verification.",
+    "Until independent GitHub, Azure, Kubernetes, SQL, OIDC, Sigstore, GHCR, collector, backend, and notification-route evidence is approved: repository/local contract passed; live production acceptance pending"
+  ]
+}

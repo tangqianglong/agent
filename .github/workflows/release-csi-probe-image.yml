@@ -1,0 +1,588 @@
+name: release-csi-probe-image
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+concurrency:
+  group: release-csi-probe-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build_scan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: write # Push only untagged CSI probe candidates for comparison.
+    env:
+      BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
+    outputs:
+      image: ${{ steps.image.outputs.repository }}
+      digest: ${{ steps.build-primary.outputs.digest }}
+      source_commit: ${{ steps.source.outputs.commit }}
+      source_ref: ${{ steps.source.outputs.ref }}
+      source_created: ${{ steps.source.outputs.created }}
+      release_version: ${{ steps.source.outputs.version }}
+      evidence_artifact_id: ${{ steps.upload.outputs.artifact-id }}
+      evidence_artifact_digest: ${{ steps.upload.outputs.artifact-digest }}
+
+    steps:
+      - name: Check out exact CSI probe release source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Validate fail-closed Trivy installation contract
+        run: |
+          python3 tools/ci/validate_trivy_install_contract.py .
+          python3 -m unittest tools.ci.tests.test_trivy_install_contract
+
+      - name: Derive immutable CSI probe source metadata
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse --verify 'HEAD^{commit}')"
+          if [[ ! "${commit}" =~ ^[0-9a-f]{40}$ || "${commit}" != "${GITHUB_SHA}" ]]; then
+            echo "Checked-out source does not match the release event commit." >&2
+            exit 1
+          fi
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
+            echo "CSI probe releases require a v-prefixed tag ref." >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF_PROTECTED}" != "true" ]]; then
+            echo "CSI probe release tag ${GITHUB_REF} is not protected by a GitHub ruleset." >&2
+            exit 1
+          fi
+          version="${GITHUB_REF_NAME#v}"
+          if [[ ! "${version}" =~ ${semver} || ${#version} -gt 128 ]]; then
+            echo "CSI probe release tag is not a bounded semantic version." >&2
+            exit 1
+          fi
+          source_date_epoch="$(git show --no-patch --format=%ct "${commit}")"
+          if [[ ! "${source_date_epoch}" =~ ^[1-9][0-9]{8,11}$ ]]; then
+            echo "CSI probe source commit timestamp is invalid." >&2
+            exit 1
+          fi
+          created="$(date --utc --date="@${source_date_epoch}" +'%Y-%m-%dT%H:%M:%SZ')"
+          if [[ "$(date --utc --date="${created}" +%s)" != "${source_date_epoch}" ]]; then
+            echo "CSI probe source timestamp did not round-trip." >&2
+            exit 1
+          fi
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+          echo "ref=${GITHUB_REF}" >> "${GITHUB_OUTPUT}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "source-date-epoch=${source_date_epoch}" >> "${GITHUB_OUTPUT}"
+          echo "created=${created}" >> "${GITHUB_OUTPUT}"
+
+      - name: Compute bounded lower-case CSI probe repository
+        id: image
+        shell: bash
+        run: |
+          set -euo pipefail
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}-csi-probe"
+          if [[ ! "${repository}" =~ ^ghcr\.io/[a-z0-9][a-z0-9._/-]*-csi-probe$ || ${#repository} -gt 255 ]]; then
+            echo "CSI probe repository is not a bounded lower-case GHCR name." >&2
+            exit 1
+          fi
+          echo "repository=${repository}" >> "${GITHUB_OUTPUT}"
+
+      - name: Start primary CSI probe explicit entitlement-free BuildKit daemon
+        id: buildkit-primary
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: csi-probe-primary-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py start
+          --container "${BUILDKIT_CONTAINER}"
+          --github-output "${GITHUB_OUTPUT}"
+
+      - name: Set up primary CSI probe remote Docker Buildx client
+        id: buildx-primary
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        with:
+          version: v0.36.1
+          name: csi-probe-primary-${{ github.run_id }}-${{ github.run_attempt }}
+          driver: remote
+          endpoint: docker-container://${{ steps.buildkit-primary.outputs.container }}
+          use: false
+          install: false
+          cache-binary: false
+          cleanup: true
+
+      - name: Verify primary CSI probe remote BuildKit entitlement boundary
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: ${{ steps.buildkit-primary.outputs.container }}
+          BUILDX_BUILDER: ${{ steps.buildx-primary.outputs.name }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py verify
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+          --workspace "${GITHUB_WORKSPACE}"
+          --evidence-dir artifacts/csi-probe-release
+          --label primary
+
+      - name: Log in to GHCR for digest-only publication
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push untagged unattested CSI probe candidate by digest
+        id: build-primary
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          builder: ${{ steps.buildx-primary.outputs.name }}
+          context: .
+          file: Dockerfile.csi-probe
+          outputs: type=image,name=${{ steps.image.outputs.repository }},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true,oci-mediatypes=true,compatibility-version=30
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
+            org.opencontainers.image.version=${{ steps.source.outputs.version }}
+            org.opencontainers.image.created=${{ steps.source.outputs.created }}
+            org.opencontainers.image.title=Coding Agent CSI Lifecycle Probe
+          platforms: linux/amd64
+          pull: true
+          no-cache: true
+          provenance: false
+          sbom: false
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.source.outputs.source-date-epoch }}
+
+      - name: Start independent CSI probe verification explicit entitlement-free BuildKit daemon
+        id: buildkit-verification
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: csi-probe-verification-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py start
+          --container "${BUILDKIT_CONTAINER}"
+          --github-output "${GITHUB_OUTPUT}"
+
+      - name: Set up independent CSI probe verification remote Docker Buildx client
+        id: buildx-verification
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        with:
+          version: v0.36.1
+          name: csi-probe-verification-${{ github.run_id }}-${{ github.run_attempt }}
+          driver: remote
+          endpoint: docker-container://${{ steps.buildkit-verification.outputs.container }}
+          use: false
+          install: false
+          cache-binary: false
+          cleanup: true
+
+      - name: Verify independent CSI probe verification remote BuildKit entitlement boundary
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: ${{ steps.buildkit-verification.outputs.container }}
+          BUILDX_BUILDER: ${{ steps.buildx-verification.outputs.name }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py verify
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+          --workspace "${GITHUB_WORKSPACE}"
+          --evidence-dir artifacts/csi-probe-release
+          --label verification
+
+      - name: Independently rebuild and push CSI probe candidate by digest
+        id: build-verification
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          builder: ${{ steps.buildx-verification.outputs.name }}
+          context: .
+          file: Dockerfile.csi-probe
+          outputs: type=image,name=${{ steps.image.outputs.repository }},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true,oci-mediatypes=true,compatibility-version=30
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
+            org.opencontainers.image.version=${{ steps.source.outputs.version }}
+            org.opencontainers.image.created=${{ steps.source.outputs.created }}
+            org.opencontainers.image.title=Coding Agent CSI Lifecycle Probe
+          platforms: linux/amd64
+          pull: true
+          no-cache: true
+          provenance: false
+          sbom: false
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.source.outputs.source-date-epoch }}
+
+      - name: Require exact independent digest reproducibility
+        shell: bash
+        env:
+          PRIMARY_DIGEST: ${{ steps.build-primary.outputs.digest }}
+          VERIFICATION_DIGEST: ${{ steps.build-verification.outputs.digest }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${PRIMARY_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Primary CSI probe build did not return an exact digest." >&2
+            exit 1
+          fi
+          if [[ "${VERIFICATION_DIGEST}" != "${PRIMARY_DIGEST}" ]]; then
+            echo "Independent CSI probe build digest mismatch: ${PRIMARY_DIGEST} != ${VERIFICATION_DIGEST}." >&2
+            exit 1
+          fi
+
+      - name: Install hash-pinned safely extracted Trivy
+        shell: bash
+        run: bash tools/ci/install_verified_trivy.sh
+
+      - name: Scan exact CSI probe digest for HIGH and CRITICAL vulnerabilities
+        id: vulnerability-scan
+        continue-on-error: true
+        shell: bash
+        env:
+          CSI_PROBE_IMAGE: ${{ steps.image.outputs.repository }}
+          CSI_PROBE_DIGEST: ${{ steps.build-primary.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/csi-probe-release
+          trivy image \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --exit-code 1 \
+            --format json \
+            --output artifacts/csi-probe-release/vulnerability-report.json \
+            "${CSI_PROBE_IMAGE}@${CSI_PROBE_DIGEST}"
+
+      - name: Capture primary CSI probe remote BuildKit evidence
+        if: always()
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: csi-probe-primary-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+          BUILDX_BUILDER: csi-probe-primary-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py capture
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+          --workspace "${GITHUB_WORKSPACE}"
+          --evidence-dir artifacts/csi-probe-release
+          --label primary
+
+      - name: Remove primary CSI probe remote Buildx and BuildKit resources
+        if: always()
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: csi-probe-primary-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+          BUILDX_BUILDER: csi-probe-primary-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py cleanup
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+
+      - name: Capture independent CSI probe verification remote BuildKit evidence
+        if: always()
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: csi-probe-verification-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+          BUILDX_BUILDER: csi-probe-verification-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py capture
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+          --workspace "${GITHUB_WORKSPACE}"
+          --evidence-dir artifacts/csi-probe-release
+          --label verification
+
+      - name: Remove independent CSI probe verification remote Buildx and BuildKit resources
+        if: always()
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: csi-probe-verification-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+          BUILDX_BUILDER: csi-probe-verification-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py cleanup
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+
+      - name: Generate CycloneDX SBOM for exact CSI probe digest
+        shell: bash
+        env:
+          CSI_PROBE_IMAGE: ${{ steps.image.outputs.repository }}
+          CSI_PROBE_DIGEST: ${{ steps.build-primary.outputs.digest }}
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+          SOURCE_REF: ${{ steps.source.outputs.ref }}
+          SOURCE_CREATED: ${{ steps.source.outputs.created }}
+          RELEASE_VERSION: ${{ steps.source.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/csi-probe-release
+          trivy image \
+            --format cyclonedx \
+            --output artifacts/csi-probe-release/sbom.cdx.json \
+            "${CSI_PROBE_IMAGE}@${CSI_PROBE_DIGEST}"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          subject = {
+              "schema": "coding-agent-csi-probe-release-subject/v1",
+              "imageRepository": os.environ["CSI_PROBE_IMAGE"],
+              "imageDigest": os.environ["CSI_PROBE_DIGEST"],
+              "imageReference": f'{os.environ["CSI_PROBE_IMAGE"]}@{os.environ["CSI_PROBE_DIGEST"]}',
+              "platform": "linux/amd64",
+              "sourceCommit": os.environ["SOURCE_COMMIT"],
+              "sourceRef": os.environ["SOURCE_REF"],
+              "sourceCreatedAtUtc": os.environ["SOURCE_CREATED"],
+              "releaseVersion": os.environ["RELEASE_VERSION"],
+          }
+          Path("artifacts/csi-probe-release/subject.json").write_text(
+              json.dumps(subject, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+              newline="\n",
+          )
+          PY
+          sha256sum \
+            artifacts/csi-probe-release/subject.json \
+            artifacts/csi-probe-release/sbom.cdx.json \
+            artifacts/csi-probe-release/vulnerability-report.json \
+            > artifacts/csi-probe-release/SHA256SUMS
+
+      - name: Upload immutable CSI probe scan and SBOM evidence
+        id: upload
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: csi-probe-release-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/csi-probe-release/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 30
+
+      - name: Enforce CSI probe vulnerability scan result after evidence upload
+        if: always()
+        shell: bash
+        env:
+          SCAN_OUTCOME: ${{ steps.vulnerability-scan.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload.outcome }}
+        run: |
+          set -euo pipefail
+          if [[ "${UPLOAD_OUTCOME}" != "success" ]]; then
+            echo "CSI probe release evidence upload did not succeed." >&2
+            exit 1
+          fi
+          if [[ "${SCAN_OUTCOME}" != "success" ]]; then
+            echo "CSI probe digest has HIGH or CRITICAL vulnerabilities or the scan failed closed." >&2
+            exit 1
+          fi
+
+      - name: Log out from GHCR after candidate publication
+        if: always()
+        shell: bash
+        run: docker logout ghcr.io
+
+  attest_inventory:
+    needs: build_scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: write # Sign and publish only the exact compared CSI probe digest.
+      id-token: write # Mint only the keyless signing and attestation identity.
+      attestations: write # Publish provenance and SBOM for the exact CSI probe digest.
+    env:
+      CSI_PROBE_IMAGE: ${{ needs.build_scan.outputs.image }}
+      CSI_PROBE_DIGEST: ${{ needs.build_scan.outputs.digest }}
+      SOURCE_COMMIT: ${{ needs.build_scan.outputs.source_commit }}
+      SOURCE_REF: ${{ needs.build_scan.outputs.source_ref }}
+      SOURCE_CREATED: ${{ needs.build_scan.outputs.source_created }}
+      RELEASE_VERSION: ${{ needs.build_scan.outputs.release_version }}
+
+    steps:
+      - name: Check out trusted CSI probe inventory policy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Download CSI probe candidate evidence by immutable artifact ID
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.build_scan.outputs.evidence_artifact_id }}
+          path: artifacts/csi-probe-attested
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Revalidate downloaded CSI probe subject and evidence hashes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifacts/csi-probe-attested
+          sha256sum --check --strict SHA256SUMS
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          raw = Path("subject.json").read_bytes()
+          if not raw or len(raw) > 16384 or b"\r" in raw or raw.startswith(b"\xef\xbb\xbf"):
+              raise SystemExit("CSI probe subject is outside the strict byte contract.")
+          def pairs(values):
+              result = {}
+              for key, value in values:
+                  if key in result:
+                      raise SystemExit(f"duplicate subject property: {key}")
+                  result[key] = value
+              return result
+          value = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs)
+          expected = {
+              "schema": "coding-agent-csi-probe-release-subject/v1",
+              "imageRepository": os.environ["CSI_PROBE_IMAGE"],
+              "imageDigest": os.environ["CSI_PROBE_DIGEST"],
+              "imageReference": f'{os.environ["CSI_PROBE_IMAGE"]}@{os.environ["CSI_PROBE_DIGEST"]}',
+              "platform": "linux/amd64",
+              "sourceCommit": os.environ["SOURCE_COMMIT"],
+              "sourceRef": os.environ["SOURCE_REF"],
+              "sourceCreatedAtUtc": os.environ["SOURCE_CREATED"],
+              "releaseVersion": os.environ["RELEASE_VERSION"],
+          }
+          if value != expected:
+              raise SystemExit("Downloaded CSI probe subject differs from protected job outputs.")
+          if not re.fullmatch(r"sha256:[0-9a-f]{64}", os.environ["CSI_PROBE_DIGEST"]):
+              raise SystemExit("Protected CSI probe digest is not canonical.")
+          PY
+
+      - name: Log in to GHCR for registry attestation publication
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Attest exact CSI probe build provenance
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ env.CSI_PROBE_IMAGE }}
+          subject-digest: ${{ env.CSI_PROBE_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest exact CSI probe CycloneDX SBOM
+        id: sbom
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ env.CSI_PROBE_IMAGE }}
+          subject-digest: ${{ env.CSI_PROBE_DIGEST }}
+          sbom-path: ${{ github.workspace }}/artifacts/csi-probe-attested/sbom.cdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Install checksum-pinned GitHub CLI for attestation verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="2.97.0"
+          archive="gh_${version}_linux_amd64.tar.gz"
+          archive_expected="a2c9b8497e1f85b1ad0dfcb78b5a622e098801b8e461e459e88e1ee12f018112"
+          binary_expected="141507c337e8b202ad398550c3b73d72f5af92e86f71665214538a81efd4c409"
+          curl --fail --silent --show-error --location \
+            --proto '=https' \
+            --proto-redir '=https' \
+            --tlsv1.2 \
+            "https://github.com/cli/cli/releases/download/v${version}/${archive}" \
+            --output "${archive}"
+          echo "${archive_expected}  ${archive}" | sha256sum --check --strict
+          tar --extract --gzip --file "${archive}"
+          echo "${binary_expected}  gh_${version}_linux_amd64/bin/gh" | sha256sum --check --strict
+          sudo install --mode 0755 "gh_${version}_linux_amd64/bin/gh" /usr/local/bin/gh
+          echo "${binary_expected}  /usr/local/bin/gh" | sha256sum --check --strict
+          test "$(stat --format='%u:%g:%a:%F' /usr/local/bin/gh)" = "0:0:755:regular file"
+          /usr/local/bin/gh version | grep --fixed-strings "gh version ${version} "
+          printf '%s\n' '/usr/local/bin' >> "${GITHUB_PATH}"
+
+      - name: Verify current and registry-published CSI probe attestations
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROVENANCE_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+          SBOM_BUNDLE: ${{ steps.sbom.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          echo "141507c337e8b202ad398550c3b73d72f5af92e86f71665214538a81efd4c409  /usr/local/bin/gh" | sha256sum --check --strict
+          test "$(stat --format='%u:%g:%a:%F' /usr/local/bin/gh)" = "0:0:755:regular file"
+          /usr/local/bin/gh version | grep --fixed-strings "gh version 2.97.0 "
+          signer_workflow="${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}/.github/workflows/release-csi-probe-image.yml"
+          mkdir -p artifacts/csi-probe-attested/attestations
+          verify() {
+            local name="$1"
+            local predicate="$2"
+            local bundle="$3"
+            if [[ -z "${bundle}" || ! -f "${bundle}" ]]; then
+              echo "Current ${name} attestation bundle is missing." >&2
+              exit 1
+            fi
+            /usr/local/bin/gh attestation verify "oci://${CSI_PROBE_IMAGE}@${CSI_PROBE_DIGEST}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --bundle "${bundle}" \
+              --predicate-type "${predicate}" \
+              --signer-workflow "${signer_workflow}" \
+              --source-ref "${SOURCE_REF}" \
+              --source-digest "${SOURCE_COMMIT}" \
+              --deny-self-hosted-runners \
+              --format json \
+              > "artifacts/csi-probe-attested/attestations/${name}-current-verification.json"
+            /usr/local/bin/gh attestation verify "oci://${CSI_PROBE_IMAGE}@${CSI_PROBE_DIGEST}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --bundle-from-oci \
+              --predicate-type "${predicate}" \
+              --signer-workflow "${signer_workflow}" \
+              --source-ref "${SOURCE_REF}" \
+              --source-digest "${SOURCE_COMMIT}" \
+              --deny-self-hosted-runners \
+              --format json \
+              > "artifacts/csi-probe-attested/attestations/${name}-registry-verification.json"
+            cp --no-clobber "${bundle}" "artifacts/csi-probe-attested/attestations/${name}.bundle.json"
+          }
+          verify provenance "https://slsa.dev/provenance/v1" "${PROVENANCE_BUNDLE}"
+          verify sbom "https://cyclonedx.org/bom" "${SBOM_BUNDLE}"
+
+      - name: Create and validate protected CSI probe digest inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/ci/csi_probe_release_inventory.py create \
+            --output artifacts/csi-probe-attested/csi-probe-release-inventory.json \
+            --image-repository "${CSI_PROBE_IMAGE}" \
+            --image-digest "${CSI_PROBE_DIGEST}" \
+            --source-commit "${SOURCE_COMMIT}" \
+            --source-ref "${SOURCE_REF}" \
+            --source-created-at-utc "${SOURCE_CREATED}" \
+            --release-version "${RELEASE_VERSION}" \
+            --sbom "${GITHUB_WORKSPACE}/artifacts/csi-probe-attested/sbom.cdx.json" \
+            --vulnerability-report "${GITHUB_WORKSPACE}/artifacts/csi-probe-attested/vulnerability-report.json" \
+            --provenance-bundle "${GITHUB_WORKSPACE}/artifacts/csi-probe-attested/attestations/provenance.bundle.json" \
+            --sbom-bundle "${GITHUB_WORKSPACE}/artifacts/csi-probe-attested/attestations/sbom.bundle.json"
+          python3 tools/ci/csi_probe_release_inventory.py validate \
+            --inventory artifacts/csi-probe-attested/csi-probe-release-inventory.json \
+            --expected-image-reference "${CSI_PROBE_IMAGE}@${CSI_PROBE_DIGEST}" \
+            --expected-source-commit "${SOURCE_COMMIT}" \
+            --expected-source-ref "${SOURCE_REF}"
+          sha256sum artifacts/csi-probe-attested/csi-probe-release-inventory.json \
+            > artifacts/csi-probe-attested/csi-probe-release-inventory.json.sha256
+
+      - name: Upload attested CSI probe digest inventory and release evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: csi-probe-attested-inventory-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/csi-probe-attested/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 90
+
+      - name: Log out from GHCR after attestation publication
+        if: always()
+        shell: bash
+        run: docker logout ghcr.io

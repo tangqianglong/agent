@@ -1,0 +1,123 @@
+{
+  "schema": "coding-agent-durable-command-observability-policy/v1",
+  "policyId": "durable-command-reconciliation-and-cleanup",
+  "reviewedAsOf": "2026-09-01",
+  "scope": {
+    "meterName": "CodingAgent",
+    "meterVersion": "1.0.0",
+    "processRoles": [
+      "Api",
+      "Worker"
+    ]
+  },
+  "pipeline": {
+    "transport": "otlp-grpc-mtls",
+    "metricExportIntervalSeconds": 60,
+    "metricTemporality": "Cumulative",
+    "backendMetricNameMappingRequired": true,
+    "maximumTelemetrySilenceSeconds": 180,
+    "silenceDisposition": "not-healthy"
+  },
+  "dimensions": {
+    "reconciliationOutcome": [
+      "completed",
+      "running",
+      "not_found",
+      "unsupported",
+      "identity_conflict",
+      "unavailable",
+      "invalid"
+    ],
+    "externalCleanupOutcome": [
+      "completed",
+      "failure",
+      "timeout"
+    ]
+  },
+  "instruments": [
+    {
+      "name": "coding_agent.command_reconciliation.attempts",
+      "kind": "counter",
+      "unit": "{attempt}",
+      "allowedAttributes": [
+        "outcome"
+      ],
+      "semantics": "Best-effort observation after a bounded exact-identity durable command reconciliation probe."
+    },
+    {
+      "name": "coding_agent.command_reconciliation.duration",
+      "kind": "histogram",
+      "unit": "ms",
+      "allowedAttributes": [
+        "outcome"
+      ],
+      "semantics": "Non-negative finite elapsed time for the corresponding reconciliation probe."
+    },
+    {
+      "name": "coding_agent.command_external_cleanup.attempts",
+      "kind": "counter",
+      "unit": "{attempt}",
+      "allowedAttributes": [
+        "outcome"
+      ],
+      "semantics": "Best-effort exact-identity cleanup observation after an authoritative verified command receipt."
+    }
+  ],
+  "alerts": [
+    {
+      "id": "command-reconciliation-identity-conflict",
+      "severity": "critical",
+      "instrument": "coding_agent.command_reconciliation.attempts",
+      "match": {
+        "outcome": "identity_conflict"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#65-durable-command-reconciliation-and-external-cleanup"
+    },
+    {
+      "id": "command-reconciliation-unavailable",
+      "severity": "warning",
+      "instrument": "coding_agent.command_reconciliation.attempts",
+      "match": {
+        "outcome": "unavailable"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 300,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#65-durable-command-reconciliation-and-external-cleanup"
+    },
+    {
+      "id": "command-external-cleanup-failure",
+      "severity": "critical",
+      "instrument": "coding_agent.command_external_cleanup.attempts",
+      "match": {
+        "outcome": "failure"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#65-durable-command-reconciliation-and-external-cleanup"
+    },
+    {
+      "id": "command-external-cleanup-timeout",
+      "severity": "critical",
+      "instrument": "coding_agent.command_external_cleanup.attempts",
+      "match": {
+        "outcome": "timeout"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#65-durable-command-reconciliation-and-external-cleanup"
+    }
+  ],
+  "interpretationConstraints": [
+    "Metrics are observations, never dispatch, reconciliation, verification, cleanup, or deletion authority.",
+    "A cleanup failure or timeout never invalidates or hides an already verified durable receipt.",
+    "Backend adapters must preserve only the reviewed outcome values and exact OTLP instrument mapping.",
+    "Operation, container, workspace, command, path, identity, exception, message, and free-form attributes are forbidden.",
+    "A hostile in-process telemetry observer must not alter durable state, returned receipts, cleanup fallback, or later work."
+  ]
+}

@@ -1,0 +1,80 @@
+{
+  "schema": "coding-agent-kubernetes-json-schema-bundle/v1",
+  "sourceRepository": "https://github.com/yannh/kubernetes-json-schema",
+  "sourceCommit": "c8f4e61c63bc529749125ac566bccc6986e08d45",
+  "kubernetesVersion": "1.36.0",
+  "schemaDirectory": "v1.36.0-standalone-strict",
+  "strict": true,
+  "upstreamLicense": {
+    "path": "LICENSE.upstream",
+    "length": 652,
+    "sha256": "557176ee78f6a6e9c28ebc0f0037ab9acb887b3b5167e9494195109b05affc14"
+  },
+  "files": [
+    {
+      "path": "configmap-v1.json",
+      "length": 17083,
+      "sha256": "e0eaddebd677c08aa092b2da2264d86ac4fc34eed112b9fac2945b3f00c1e9b1"
+    },
+    {
+      "path": "deployment-apps-v1.json",
+      "length": 691967,
+      "sha256": "3725782fb01e3f27d8be2da565e2d653d7b78bf6debe5440804cea993c87b8f9"
+    },
+    {
+      "path": "horizontalpodautoscaler-autoscaling-v2.json",
+      "length": 89826,
+      "sha256": "dae451f66e51f43b9c54255f4ed6684c22afc2e429b587d476bd057f1170e5e6"
+    },
+    {
+      "path": "job-batch-v1.json",
+      "length": 709299,
+      "sha256": "f49fee30367890a492146d63c3c433a7853e9088ebfe9e25cc792ec4b1400f18"
+    },
+    {
+      "path": "limitrange-v1.json",
+      "length": 20351,
+      "sha256": "de9bfabf9ea0bff36b71e5e686d3ecce5246b098061f39a70549f82f8f03acd7"
+    },
+    {
+      "path": "namespace-v1.json",
+      "length": 18892,
+      "sha256": "324fae677b98d1a6d54340db0c334d053e8ffbafceb3f73326e41de2610d5843"
+    },
+    {
+      "path": "networkpolicy-networking-v1.json",
+      "length": 47155,
+      "sha256": "f6324cc464f62228b0418f438d167208e4f86c7e3677ba30f608e79a8b26ba79"
+    },
+    {
+      "path": "persistentvolumeclaim-v1.json",
+      "length": 36227,
+      "sha256": "6136871ac0337f11a48da5231a2807407c7386967e3432f344141b902f6a538c"
+    },
+    {
+      "path": "poddisruptionbudget-policy-v1.json",
+      "length": 27302,
+      "sha256": "92b2b2cf7c193b9d10943e7785ebe6eefce439d9e1e34e5fd9e820155a657137"
+    },
+    {
+      "path": "priorityclass-scheduling-v1.json",
+      "length": 17058,
+      "sha256": "614e8878ac82099cccc0c55e90f487c09ced6057954cb1c5189f6cccc5799451"
+    },
+    {
+      "path": "resourcequota-v1.json",
+      "length": 20613,
+      "sha256": "9546ed313e622ea84a0ab1ec7ef7e683f05acfbfe97beb746f0b5be6407691df"
+    },
+    {
+      "path": "service-v1.json",
+      "length": 43682,
+      "sha256": "8bf019854daed511e7c174896a898173fa65d88ec5937c687a37303d4cc9351b"
+    },
+    {
+      "path": "serviceaccount-v1.json",
+      "length": 21064,
+      "sha256": "8193d6c3561475c6d3d5c44e1faedb1df53905373d904bc17015694326d659cf"
+    }
+  ]
+}

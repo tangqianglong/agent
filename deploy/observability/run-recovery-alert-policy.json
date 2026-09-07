@@ -1,0 +1,98 @@
+{
+  "schema": "coding-agent-run-recovery-observability-policy/v1",
+  "policyId": "run-recovery",
+  "reviewedAsOf": "2026-09-01",
+  "scope": {
+    "meterName": "CodingAgent",
+    "meterVersion": "1.0.0",
+    "processRoles": [
+      "Worker"
+    ]
+  },
+  "pipeline": {
+    "transport": "otlp-grpc-mtls",
+    "metricExportIntervalSeconds": 60,
+    "metricTemporality": "Cumulative",
+    "backendMetricNameMappingRequired": true,
+    "maximumTelemetrySilenceSeconds": 180,
+    "silenceDisposition": "not-healthy"
+  },
+  "statusAllowlist": [
+    "Succeeded",
+    "Failed",
+    "ManualRecovery",
+    "Cancelled"
+  ],
+  "stageAllowlist": [
+    "finalization",
+    "terminal"
+  ],
+  "reasonAllowlist": [
+    "snapshot_persistence"
+  ],
+  "instruments": [
+    {
+      "name": "coding_agent.run_finalization.recoveries",
+      "kind": "counter",
+      "unit": "{recovery}",
+      "allowedAttributes": [
+        "target_status",
+        "reason"
+      ],
+      "semantics": "Observation emitted only after a recovery snapshot is committed, except reason=snapshot_persistence which observes the failed authoritative write; never recovery authority or completion proof."
+    },
+    {
+      "name": "coding_agent.run_attempt.snapshot_reconciliations",
+      "kind": "counter",
+      "unit": "{reconciliation}",
+      "allowedAttributes": [
+        "status"
+      ],
+      "semantics": "Observation emitted only after terminal RunAttempt state has been reconciled into an authoritative committed Job snapshot; never replay or completion authority."
+    },
+    {
+      "name": "coding_agent.run_attempt.snapshot_persistence_failures",
+      "kind": "counter",
+      "unit": "{failure}",
+      "allowedAttributes": [
+        "stage",
+        "status"
+      ],
+      "semantics": "Observation of a failed authoritative finalization or terminal snapshot write; the original stable typed exception remains authoritative. It never authorizes retry, replay, or state repair."
+    }
+  ],
+  "alerts": [
+    {
+      "id": "run-attempt-snapshot-persistence-failure",
+      "severity": "critical",
+      "condition": "snapshot-persistence-failure-delta-greater-than-0",
+      "evaluationWindowSeconds": 300,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#71-run-recovery-telemetry-and-authoritative-snapshots"
+    },
+    {
+      "id": "manual-recovery-observed",
+      "severity": "critical",
+      "condition": "run-finalization-recovery-delta-with-target-status-manualrecovery-greater-than-0",
+      "evaluationWindowSeconds": 300,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#71-run-recovery-telemetry-and-authoritative-snapshots"
+    },
+    {
+      "id": "run-finalization-recovery-persistent",
+      "severity": "critical",
+      "condition": "run-finalization-recovery-delta-greater-than-3",
+      "evaluationWindowSeconds": 900,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#71-run-recovery-telemetry-and-authoritative-snapshots"
+    }
+  ],
+  "interpretationConstraints": [
+    "Durable RunAttempt state, frozen finalization target, fencing lease, Job snapshot, and persisted progress event remain authoritative; telemetry is observation only.",
+    "A synchronous hostile observer must not block recovery snapshot persistence, terminal reconciliation, lease release, takeover, or the stable typed persistence exception.",
+    "Sibling persistence-failure and recovery measurements are attempted independently; one observer failure must not suppress the other.",
+    "Status, stage, and reason values are fixed allowlists. Job, run, attempt, tenant, principal, worker, lease, fencing token, exception, message, and free-form attributes are forbidden.",
+    "Unknown status, stage, or reason values fail closed without publishing; telemetry silence is not proof of health and requires pipeline heartbeat plus authoritative store inspection.",
+    "Backend adapters must preserve exact cumulative OTLP identities, units, allowlists, and missing-data behavior; metrics never authorize replay, repair, deletion, or recovery completion."
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "schema": "coding-agent-queue-wait-observability-policy/v1",
+  "policyId": "queue-wait",
+  "reviewedAsOf": "2026-09-01",
+  "scope": {
+    "meterName": "CodingAgent",
+    "meterVersion": "1.0.0",
+    "processRoles": [
+      "Worker"
+    ]
+  },
+  "pipeline": {
+    "transport": "otlp-grpc-mtls",
+    "metricExportIntervalSeconds": 60,
+    "metricTemporality": "Cumulative",
+    "backendMetricNameMappingRequired": true,
+    "maximumTelemetrySilenceSeconds": 180,
+    "silenceDisposition": "not-healthy"
+  },
+  "leaseAllowlist": [
+    false,
+    true
+  ],
+  "instruments": [
+    {
+      "name": "coding_agent.queue.wait",
+      "kind": "histogram",
+      "unit": "ms",
+      "allowedAttributes": [
+        "lease"
+      ],
+      "semantics": "Finite non-negative elapsed time from job creation until a Worker execution attempt, split only by boolean durable-lease presence; observation only and never admission or durable claim authority."
+    }
+  ],
+  "alerts": [
+    {
+      "id": "queue-wait-latency-warning",
+      "severity": "warning",
+      "condition": "queue-wait-p95-greater-than-300000ms",
+      "evaluationWindowSeconds": 300,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#69-queue-wait-telemetry-and-pre-execution-admission-safety"
+    },
+    {
+      "id": "queue-wait-latency-critical",
+      "severity": "critical",
+      "condition": "queue-wait-p99-greater-than-900000ms",
+      "evaluationWindowSeconds": 900,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#69-queue-wait-telemetry-and-pre-execution-admission-safety"
+    }
+  ],
+  "interpretationConstraints": [
+    "Admission-slot ownership, worker execution state, and durable claim state remain authoritative; queue-wait telemetry is observation only.",
+    "A synchronous hostile observer failure before worker settlement must not escape execution, leak SlotHeld or semaphore capacity, or block a later admission.",
+    "Only the boolean lease attribute is permitted; job, tenant, principal, worker, lease owner, fencing token, exception, message, and free-form attributes are forbidden.",
+    "Invalid, non-finite, or negative elapsed values fail closed without publishing the histogram.",
+    "Missing telemetry is not proof of health and must be evaluated with the OpenTelemetry pipeline heartbeat and independent self-diagnostics.",
+    "Backend adapters must preserve the exact cumulative OTLP identity, histogram semantics, millisecond unit, boolean lease values, and missing-data behavior."
+  ]
+}

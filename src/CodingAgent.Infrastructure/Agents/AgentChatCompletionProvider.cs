@@ -1,0 +1,397 @@
+using System.Text.Json;
+using CodingAgent.Application.Abstractions;
+using OpenAI;
+using System.ClientModel;
+using System.ClientModel.Primitives;
+using Microsoft.Extensions.Logging;
+using Microsoft.SemanticKernel;
+using Microsoft.SemanticKernel.ChatCompletion;
+
+namespace CodingAgent.Infrastructure.Agents;
+
+public sealed record AgentChatCompletionContext(
+    string ModelId,
+    string SelectionReason,
+    Kernel Kernel,
+    IChatCompletionService ChatCompletionService);
+
+internal sealed record AgentKernelInstance(
+    AgentChatCompletionContext Context,
+    IDisposable TransportLifetime);
+
+public interface IAgentChatCompletionProvider
+{
+    string EndpointFingerprint { get; }
+    string TransportFingerprint { get; }
+
+    Task<AgentChatCompletionContext> GetAsync(
+        AgentModelRequest request,
+        IReadOnlyCollection<string> excludedModelIds,
+        CancellationToken cancellationToken);
+
+    Task<AgentChatCompletionContext> GetPinnedAsync(
+        string modelId,
+        string selectionReason,
+        CancellationToken cancellationToken);
+}
+
+internal interface IAgentKernelFactory
+{
+    string EndpointFingerprint { get; }
+    string TransportFingerprint { get; }
+    AgentKernelInstance Create(string modelId, string selectionReason);
+}
+
+internal sealed class AgentKernelFactory : IAgentKernelFactory
+{
+    private readonly OpenAIOptions _options;
+    private readonly OpenAIEndpointDescriptor _endpoint;
+    private readonly OpenAITransportDescriptor _transport;
+    private readonly ILogger<OpenAICompatibilityHandler> _compatibilityLogger;
+    private readonly Func<HttpMessageHandler> _primaryHandlerFactory;
+
+    public AgentKernelFactory(
+        OpenAIOptions options,
+        OpenAIEndpointDescriptor endpoint,
+        OpenAITransportDescriptor transport,
+        ILogger<OpenAICompatibilityHandler> compatibilityLogger)
+        : this(
+            options,
+            endpoint,
+            transport,
+            compatibilityLogger,
+            (transport ?? throw new ArgumentNullException(nameof(transport))).CreatePrimaryHandler)
+    {
+    }
+
+    internal AgentKernelFactory(
+        OpenAIOptions options,
+        ILogger<OpenAICompatibilityHandler> compatibilityLogger,
+        Func<HttpMessageHandler> primaryHandlerFactory)
+        : this(
+            options,
+            OpenAIEndpointPolicy.Resolve(options.Endpoint),
+            OpenAITransportPolicy.Resolve(options.EgressProxyEndpoint, options.RequireEgressProxy),
+            compatibilityLogger,
+            primaryHandlerFactory)
+    {
+    }
+
+    internal AgentKernelFactory(
+        OpenAIOptions options,
+        OpenAIEndpointDescriptor endpoint,
+        ILogger<OpenAICompatibilityHandler> compatibilityLogger,
+        Func<HttpMessageHandler> primaryHandlerFactory)
+        : this(
+            options,
+            endpoint,
+            OpenAITransportPolicy.Resolve(options.EgressProxyEndpoint, options.RequireEgressProxy),
+            compatibilityLogger,
+            primaryHandlerFactory)
+    {
+    }
+
+    internal AgentKernelFactory(
+        OpenAIOptions options,
+        OpenAIEndpointDescriptor endpoint,
+        OpenAITransportDescriptor transport,
+        ILogger<OpenAICompatibilityHandler> compatibilityLogger,
+        Func<HttpMessageHandler> primaryHandlerFactory)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(endpoint);
+        ArgumentNullException.ThrowIfNull(transport);
+        ArgumentNullException.ThrowIfNull(compatibilityLogger);
+        ArgumentNullException.ThrowIfNull(primaryHandlerFactory);
+        _options = options;
+        _endpoint = endpoint;
+        _transport = transport;
+        _compatibilityLogger = compatibilityLogger;
+        _primaryHandlerFactory = primaryHandlerFactory;
+    }
+
+    public string EndpointFingerprint => _endpoint.EndpointFingerprint;
+    public string TransportFingerprint => _transport.TransportFingerprint;
+
+    public AgentKernelInstance Create(string modelId, string selectionReason)
+    {
+        if (string.IsNullOrWhiteSpace(_options.ApiKey))
+            throw new InvalidOperationException("OpenAI:ApiKey is not configured.");
+        if (string.IsNullOrWhiteSpace(modelId))
+            throw new InvalidOperationException("No model was selected for the coding agent.");
+
+        var primaryHandler = _primaryHandlerFactory();
+        var transportHandler = _endpoint.UseCompatibilityHandler
+            ? new OpenAICompatibilityHandler(primaryHandler, _compatibilityLogger)
+            : primaryHandler;
+        HttpClient httpClient;
+        try
+        {
+            httpClient = new HttpClient(transportHandler)
+            {
+                Timeout = Timeout.InfiniteTimeSpan
+            };
+        }
+        catch
+        {
+            transportHandler.Dispose();
+            throw;
+        }
+
+        try
+        {
+            var clientOptions = new OpenAIClientOptions
+            {
+                RetryPolicy = new ClientRetryPolicy(0),
+                Transport = new HttpClientPipelineTransport(httpClient),
+                NetworkTimeout = Timeout.InfiniteTimeSpan,
+                Endpoint = _endpoint.ClientEndpoint
+            };
+
+            var openAIClient = new OpenAIClient(new ApiKeyCredential(_options.ApiKey), clientOptions);
+            var builder = Kernel.CreateBuilder();
+            builder.AddOpenAIChatCompletion(modelId, openAIClient);
+
+            var kernel = builder.Build();
+            return new AgentKernelInstance(
+                new AgentChatCompletionContext(
+                    modelId,
+                    selectionReason,
+                    kernel,
+                    kernel.GetRequiredService<IChatCompletionService>()),
+                httpClient);
+        }
+        catch
+        {
+            httpClient.Dispose();
+            throw;
+        }
+    }
+}
+
+internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider, IDisposable
+{
+    private readonly IOpenAIModelCatalog _modelCatalog;
+    private readonly OpenAIOptions _options;
+    private readonly OpenAIEndpointDescriptor _endpoint;
+    private readonly OpenAITransportDescriptor _transport;
+    private readonly IAgentKernelFactory _kernelFactory;
+    private readonly ILogger<AgentChatCompletionProvider> _logger;
+    private readonly int _maximumCachedModelClients;
+    private readonly object _contextSync = new();
+    private readonly Dictionary<string, AgentKernelInstance> _contexts =
+        new(StringComparer.OrdinalIgnoreCase);
+    private bool _disposed;
+
+    public AgentChatCompletionProvider(
+        IOpenAIModelCatalog modelCatalog,
+        OpenAIOptions options,
+        OpenAIEndpointDescriptor endpoint,
+        OpenAITransportDescriptor transport,
+        IAgentKernelFactory kernelFactory,
+        ILogger<AgentChatCompletionProvider> logger)
+    {
+        ArgumentNullException.ThrowIfNull(modelCatalog);
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(endpoint);
+        ArgumentNullException.ThrowIfNull(transport);
+        ArgumentNullException.ThrowIfNull(kernelFactory);
+        ArgumentNullException.ThrowIfNull(logger);
+        if (!string.Equals(
+                endpoint.EndpointFingerprint,
+                kernelFactory.EndpointFingerprint,
+                StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "The OpenAI kernel factory endpoint identity does not match the frozen process endpoint identity.");
+        }
+        if (!string.Equals(
+                transport.TransportFingerprint,
+                kernelFactory.TransportFingerprint,
+                StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException(
+                "The OpenAI kernel factory transport identity does not match the frozen process transport identity.");
+        }
+
+        options.ValidateProductionRanges();
+        _modelCatalog = modelCatalog;
+        _options = options;
+        _endpoint = endpoint;
+        _transport = transport;
+        _kernelFactory = kernelFactory;
+        _logger = logger;
+        _maximumCachedModelClients = options.MaxCachedModelClients;
+    }
+
+    internal AgentChatCompletionProvider(
+        IOpenAIModelCatalog modelCatalog,
+        OpenAIOptions options,
+        IAgentKernelFactory kernelFactory,
+        ILogger<AgentChatCompletionProvider> logger)
+        : this(
+            modelCatalog,
+            options,
+            OpenAIEndpointPolicy.Resolve(options.Endpoint),
+            OpenAITransportPolicy.Resolve(options.EgressProxyEndpoint, options.RequireEgressProxy),
+            kernelFactory,
+            logger)
+    {
+    }
+
+    public string EndpointFingerprint => _endpoint.EndpointFingerprint;
+    public string TransportFingerprint => _transport.TransportFingerprint;
+
+    public async Task<AgentChatCompletionContext> GetAsync(
+        AgentModelRequest request,
+        IReadOnlyCollection<string> excludedModelIds,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<OpenAIModelRouter.Candidate> route;
+        try
+        {
+            var catalog = await _modelCatalog.GetModelsAsync(cancellationToken);
+            route = OpenAIModelRouter.Route(_options, catalog.Models, request);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (
+            !string.IsNullOrWhiteSpace(_options.ModelId) &&
+            ex is HttpRequestException or InvalidDataException or JsonException or TaskCanceledException or TimeoutException)
+        {
+            route =
+            [
+                new OpenAIModelRouter.Candidate(
+                    _options.ModelId.Trim(),
+                    "catalog-unavailable-configured-fallback",
+                    int.MaxValue,
+                    string.Empty)
+            ];
+            _logger.LogWarning(ex,
+                "Model discovery failed; {Purpose} is using configured fallback model {ModelId}.",
+                request.Purpose,
+                _options.ModelId.Trim());
+        }
+
+        var excluded = excludedModelIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var candidate = route.FirstOrDefault(item => !excluded.Contains(item.ModelId));
+        if (candidate is null)
+        {
+            throw new InvalidOperationException(
+                $"No untried provider model remains for {request.Purpose}. Attempted: {string.Join(", ", excluded)}.");
+        }
+
+        var selected = await GetPinnedAsync(candidate.ModelId, candidate.Reason, cancellationToken);
+        _logger.LogInformation(
+            "Agent model route: purpose={Purpose}, responseType={ResponseType}, promptCharacters={PromptCharacters}, model={ModelId}, reason={SelectionReason}, excluded={ExcludedCount}.",
+            request.Purpose,
+            request.ResponseType,
+            request.PromptCharacters,
+            selected.ModelId,
+            selected.SelectionReason,
+            excluded.Count);
+        return selected;
+    }
+
+    public Task<AgentChatCompletionContext> GetPinnedAsync(
+        string modelId,
+        string selectionReason,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var normalizedModelId = NormalizeBoundedRequired(
+            modelId,
+            OpenAIOptions.MaximumModelIdCharacters,
+            "Pinned model ID",
+            nameof(modelId));
+        var normalizedSelectionReason = NormalizeBoundedRequired(
+            selectionReason,
+            OpenAIOptions.MaximumModelSelectionReasonCharacters,
+            "Pinned selection reason",
+            nameof(selectionReason));
+        var cacheKey = $"{_endpoint.EndpointFingerprint}:{normalizedModelId}";
+
+        AgentKernelInstance instance;
+        lock (_contextSync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (!_contexts.TryGetValue(cacheKey, out instance!))
+            {
+                if (_contexts.Count >= _maximumCachedModelClients)
+                {
+                    throw new InvalidOperationException(
+                        $"The process-scoped OpenAI model client cache reached its configured " +
+                        $"OpenAI:{nameof(OpenAIOptions.MaxCachedModelClients)} limit of {_maximumCachedModelClients}; " +
+                        "refusing to create another provider transport. Roll the Worker after reviewing the model routing change.");
+                }
+
+                instance = _kernelFactory.Create(normalizedModelId, normalizedSelectionReason);
+                _contexts.Add(cacheKey, instance);
+            }
+        }
+
+        return Task.FromResult(instance.Context with { SelectionReason = normalizedSelectionReason });
+    }
+
+    public void Dispose()
+    {
+        AgentKernelInstance[] instances;
+        lock (_contextSync)
+        {
+            if (_disposed)
+                return;
+            _disposed = true;
+            instances = [.. _contexts.Values];
+            _contexts.Clear();
+        }
+
+        foreach (var instance in instances)
+        {
+            try
+            {
+                instance.TransportLifetime.Dispose();
+            }
+            catch (Exception ex)
+            {
+                TryLog(() => _logger.LogWarning(
+                    ex,
+                    "OpenAI model client transport disposal failed during provider shutdown."));
+            }
+        }
+    }
+
+    private static string NormalizeBoundedRequired(
+        string value,
+        int maximumCharacters,
+        string displayName,
+        string parameterName)
+    {
+        ArgumentNullException.ThrowIfNull(value, parameterName);
+        var normalized = value.Trim();
+        if (normalized.Length == 0)
+            throw new ArgumentException($"{displayName} is required.", parameterName);
+        if (normalized.Length > maximumCharacters)
+        {
+            throw new ArgumentOutOfRangeException(
+                parameterName,
+                $"{displayName} cannot exceed {maximumCharacters} characters.");
+        }
+        if (normalized.Any(char.IsControl))
+            throw new ArgumentException($"{displayName} cannot contain control characters.", parameterName);
+        return normalized;
+    }
+
+    private static void TryLog(Action log)
+    {
+        try
+        {
+            log();
+        }
+        catch
+        {
+            // Provider shutdown and transport cleanup must not depend on logging provider behavior.
+        }
+    }
+}

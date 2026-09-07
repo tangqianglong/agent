@@ -1,0 +1,385 @@
+name: verify-azure-key-vault-release
+
+on:
+  workflow_dispatch:
+    inputs:
+      evidence_run_id:
+        description: Run ID containing the reviewed three-file release evidence artifact
+        required: true
+        type: string
+      evidence_artifact_id:
+        description: Immutable numeric artifact ID containing only the three reviewed input files
+        required: true
+        type: string
+      expected_expectations_sha256:
+        description: Change-control-approved release expectations SHA-256
+        required: true
+        type: string
+      expected_toolchain_manifest_sha256:
+        description: Change-control-approved verifier toolchain manifest SHA-256
+        required: true
+        type: string
+      expected_source_commit:
+        description: Change-control-approved application source commit
+        required: true
+        type: string
+      expected_change_id:
+        description: Change-control-approved change identifier
+        required: true
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: verify-azure-key-vault-release-${{ inputs.expected_change_id }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production-azure-key-vault-release-verification
+    permissions:
+      # Read immutable release evidence by exact artifact ID.
+      actions: read # Read immutable release evidence by exact artifact ID.
+      contents: read
+      # Pull only the exact verifier and candidate digests.
+      packages: read # Pull only the exact verifier and candidate digests.
+    env:
+      VERIFIER_IMAGE: ${{ vars.AZURE_KEY_VAULT_RELEASE_VERIFIER_IMAGE }}
+      VERIFIER_CERTIFICATE_IDENTITY: ${{ vars.AZURE_KEY_VAULT_RELEASE_VERIFIER_CERTIFICATE_IDENTITY }}
+      VERIFIER_SOURCE_COMMIT: ${{ vars.AZURE_KEY_VAULT_RELEASE_VERIFIER_SOURCE_COMMIT }}
+      VERIFIER_SOURCE_REF: ${{ vars.AZURE_KEY_VAULT_RELEASE_VERIFIER_SOURCE_REF }}
+      EXPECTED_EXPECTATIONS_SHA256: ${{ inputs.expected_expectations_sha256 }}
+      EXPECTED_TOOLCHAIN_MANIFEST_SHA256: ${{ inputs.expected_toolchain_manifest_sha256 }}
+      EXPECTED_SOURCE_COMMIT: ${{ inputs.expected_source_commit }}
+      EXPECTED_CHANGE_ID: ${{ inputs.expected_change_id }}
+      EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id }}
+      EVIDENCE_ARTIFACT_ID: ${{ inputs.evidence_artifact_id }}
+
+    steps:
+      - name: Validate protected verifier and approval inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          image='^ghcr\.io/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}$'
+          sha256='^[0-9a-f]{64}$'
+          source_commit='^([0-9a-f]{40}|[0-9a-f]{64})$'
+          change_id='^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$'
+          artifact_id='^[1-9][0-9]{0,19}$'
+          verifier_ref='^refs/tags/azure-verifier-v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          [[ "${VERIFIER_IMAGE}" =~ ${image} ]]
+          [[ "${VERIFIER_SOURCE_COMMIT}" =~ ^[0-9a-f]{40}$ ]]
+          [[ "${VERIFIER_SOURCE_REF}" =~ ${verifier_ref} ]]
+          expected_identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release-azure-key-vault-verifier-image.yml@${VERIFIER_SOURCE_REF}"
+          expected_source_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          verifier_release_version="${VERIFIER_SOURCE_REF#refs/tags/azure-verifier-v}"
+          [[ "${VERIFIER_CERTIFICATE_IDENTITY}" == "${expected_identity}" ]]
+          [[ "${expected_source_url}" =~ ^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]
+          [[ "${verifier_release_version}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]
+          [[ "${EXPECTED_EXPECTATIONS_SHA256}" =~ ${sha256} && "${EXPECTED_EXPECTATIONS_SHA256}" != "$(printf '0%.0s' {1..64})" ]]
+          [[ "${EXPECTED_TOOLCHAIN_MANIFEST_SHA256}" =~ ${sha256} && "${EXPECTED_TOOLCHAIN_MANIFEST_SHA256}" != "$(printf '0%.0s' {1..64})" ]]
+          [[ "${EXPECTED_SOURCE_COMMIT}" =~ ${source_commit} && "${EXPECTED_SOURCE_COMMIT}" != "$(printf '0%.0s' {1..${#EXPECTED_SOURCE_COMMIT}})" ]]
+          [[ "${EXPECTED_CHANGE_ID}" =~ ${change_id} ]]
+          [[ "${EVIDENCE_RUN_ID}" =~ ${artifact_id} ]]
+          [[ "${EVIDENCE_ARTIFACT_ID}" =~ ${artifact_id} ]]
+          input_directory="${RUNNER_TEMP}/azure-key-vault-release-inputs"
+          evidence_directory="${RUNNER_TEMP}/azure-key-vault-release-verification-evidence"
+          printf 'INPUT_DIRECTORY=%s\n' "${input_directory}" >> "${GITHUB_ENV}"
+          printf 'EVIDENCE_DIRECTORY=%s\n' "${evidence_directory}" >> "${GITHUB_ENV}"
+          printf 'VERIFIER_EXPECTED_SOURCE_URL=%s\n' "${expected_source_url}" >> "${GITHUB_ENV}"
+          printf 'VERIFIER_RELEASE_VERSION=%s\n' "${verifier_release_version}" >> "${GITHUB_ENV}"
+          mkdir -p "${input_directory}" "${evidence_directory}"
+
+      - name: Download reviewed release evidence by immutable artifact ID without checking out repository code
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ inputs.evidence_artifact_id }}
+          path: ${{ runner.temp }}/azure-key-vault-release-inputs
+          merge-multiple: false
+          digest-mismatch: error
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.evidence_run_id }}
+
+      - name: Reject extra, linked, empty, or writable verifier inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          mapfile -d '' files < <(find "${INPUT_DIRECTORY}" -mindepth 1 -maxdepth 1 -type f -print0 | sort -z)
+          if [[ ${#files[@]} -ne 3 ]]; then
+            echo "Verifier artifact must contain exactly three top-level regular files." >&2
+            exit 1
+          fi
+          expected=(
+            "${INPUT_DIRECTORY}/release-expectations.json"
+            "${INPUT_DIRECTORY}/release-toolchain.json"
+            "${INPUT_DIRECTORY}/rendered-release.yaml"
+          )
+          for index in 0 1 2; do
+            [[ "${files[$index]}" == "${expected[$index]}" ]]
+            [[ ! -L "${files[$index]}" && -s "${files[$index]}" ]]
+            [[ "$(stat --format '%h' "${files[$index]}")" == "1" ]]
+            chmod a-w "${files[$index]}"
+          done
+          if find "${INPUT_DIRECTORY}" -mindepth 1 -maxdepth 1 ! -type f -print -quit | grep -q .; then
+            echo "Verifier artifact contains an unreviewed non-file entry." >&2
+            exit 1
+          fi
+
+      - name: Log in to GHCR for exact verifier digest pull
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Install checksum-verified keyless cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+        with:
+          cosign-release: "v3.1.3"
+
+      - name: Verify protected verifier image signature identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          cosign verify \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --certificate-identity "${VERIFIER_CERTIFICATE_IDENTITY}" \
+            "${VERIFIER_IMAGE}" \
+            > "${EVIDENCE_DIRECTORY}/verifier-image-signature.txt"
+
+      - name: Install checksum-pinned GitHub CLI for attestation verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="2.97.0"
+          archive="gh_${version}_linux_amd64.tar.gz"
+          archive_expected="a2c9b8497e1f85b1ad0dfcb78b5a622e098801b8e461e459e88e1ee12f018112"
+          binary_expected="141507c337e8b202ad398550c3b73d72f5af92e86f71665214538a81efd4c409"
+          curl --fail --silent --show-error --location \
+            --proto '=https' \
+            --proto-redir '=https' \
+            --tlsv1.2 \
+            "https://github.com/cli/cli/releases/download/v${version}/${archive}" \
+            --output "${archive}"
+          echo "${archive_expected}  ${archive}" | sha256sum --check --strict
+          tar --extract --gzip --file "${archive}"
+          echo "${binary_expected}  gh_${version}_linux_amd64/bin/gh" | sha256sum --check --strict
+          sudo install --mode 0755 "gh_${version}_linux_amd64/bin/gh" /usr/local/bin/gh
+          echo "${binary_expected}  /usr/local/bin/gh" | sha256sum --check --strict
+          test "$(stat --format='%u:%g:%a:%F' /usr/local/bin/gh)" = "0:0:755:regular file"
+          /usr/local/bin/gh version | grep --fixed-strings "gh version ${version} "
+          printf '%s\n' '/usr/local/bin' >> "${GITHUB_PATH}"
+
+      - name: Verify registry-published verifier provenance and SBOM attestations
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "141507c337e8b202ad398550c3b73d72f5af92e86f71665214538a81efd4c409  /usr/local/bin/gh" | sha256sum --check --strict
+          test "$(stat --format='%u:%g:%a:%F' /usr/local/bin/gh)" = "0:0:755:regular file"
+          /usr/local/bin/gh version | grep --fixed-strings "gh version 2.97.0 "
+          signer_workflow="${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}/.github/workflows/release-azure-key-vault-verifier-image.yml"
+          verify_attestation() {
+            local name="$1"
+            local predicate="$2"
+            /usr/local/bin/gh attestation verify "oci://${VERIFIER_IMAGE}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --bundle-from-oci \
+              --predicate-type "${predicate}" \
+              --signer-workflow "${signer_workflow}" \
+              --source-ref "${VERIFIER_SOURCE_REF}" \
+              --source-digest "${VERIFIER_SOURCE_COMMIT}" \
+              --deny-self-hosted-runners \
+              --format json \
+              > "${EVIDENCE_DIRECTORY}/${name}-attestation-verification.json"
+          }
+          verify_attestation provenance "https://slsa.dev/provenance/v1"
+          verify_attestation sbom "https://cyclonedx.org/bom"
+
+      - name: Pull and inspect exact verifier image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker pull "${VERIFIER_IMAGE}"
+          inspect_path="${EVIDENCE_DIRECTORY}/verifier-image-inspect.json"
+          docker image inspect "${VERIFIER_IMAGE}" > "${inspect_path}"
+          export VERIFIER_IMAGE_INSPECT_PATH="${inspect_path}"
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          inspect_path = Path(os.environ["VERIFIER_IMAGE_INSPECT_PATH"])
+          evidence_directory = Path(os.environ["EVIDENCE_DIRECTORY"])
+          payload = json.loads(inspect_path.read_text(encoding="utf-8"))
+          if not isinstance(payload, list) or len(payload) != 1 or not isinstance(payload[0], dict):
+              raise SystemExit("Verifier image inspection must contain exactly one object.")
+          image = payload[0]
+          config = image.get("Config")
+          if not isinstance(config, dict):
+              raise SystemExit("Verifier image inspection is missing Config.")
+
+          expected_image = os.environ["VERIFIER_IMAGE"]
+          expected_entrypoint = [
+              "/usr/local/bin/python3",
+              "-I",
+              "-B",
+              "/opt/coding-agent-verifier/azure_key_vault_release_verifier_entrypoint.py",
+          ]
+          expected_labels = {
+              "org.opencontainers.image.source": os.environ["VERIFIER_EXPECTED_SOURCE_URL"],
+              "org.opencontainers.image.revision": os.environ["VERIFIER_SOURCE_COMMIT"],
+              "org.opencontainers.image.version": os.environ["VERIFIER_RELEASE_VERSION"],
+          }
+
+          image_id = image.get("Id")
+          if not isinstance(image_id, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", image_id) is None:
+              raise SystemExit("Verifier image ID is not a canonical SHA-256 digest.")
+          if image.get("Os") != "linux" or image.get("Architecture") != "amd64":
+              raise SystemExit("Verifier image platform must be exactly linux/amd64.")
+          repo_digests = image.get("RepoDigests")
+          if (
+              not isinstance(repo_digests, list)
+              or repo_digests != [expected_image]
+          ):
+              raise SystemExit("Verifier RepoDigests must equal the configured digest reference exactly.")
+          if config.get("User") != "65532:65532":
+              raise SystemExit("Verifier image runtime user must be exactly 65532:65532.")
+          if config.get("Entrypoint") != expected_entrypoint:
+              raise SystemExit("Verifier image entrypoint does not match the fixed exec-form entrypoint.")
+          cmd = config.get("Cmd")
+          if cmd is not None and (
+              not isinstance(cmd, list)
+              or any(not isinstance(item, str) for item in cmd)
+              or cmd[:2] in (["/bin/sh", "-c"], ["/bin/bash", "-c"])
+          ):
+              raise SystemExit("Verifier image CMD must be absent or exec-form, never shell-form.")
+          declared_volumes = config.get("Volumes")
+          if declared_volumes not in (None, {}):
+              raise SystemExit("Verifier image must not declare writable or implicit volumes.")
+          labels = config.get("Labels")
+          if not isinstance(labels, dict):
+              raise SystemExit("Verifier image is missing OCI labels.")
+          for name, expected in expected_labels.items():
+              if labels.get(name) != expected:
+                  raise SystemExit(f"Verifier OCI label {name} is not bound to the protected source.")
+
+          metadata = {
+              "schema": "coding-agent-azure-key-vault-release-verifier-image-metadata/v1",
+              "configuredDigestReference": expected_image,
+              "imageId": image_id,
+              "os": image["Os"],
+              "architecture": image["Architecture"],
+              "repoDigests": repo_digests,
+              "user": config["User"],
+              "entrypoint": config["Entrypoint"],
+              "cmd": cmd,
+              "declaredVolumes": declared_volumes or {},
+              "labels": expected_labels,
+          }
+          metadata_path = evidence_directory / "verifier-image-metadata.json"
+          with metadata_path.open("x", encoding="utf-8", newline="\n") as stream:
+              json.dump(metadata, stream, indent=2, sort_keys=True)
+              stream.write("\n")
+          (evidence_directory / "verifier-image-id.txt").write_text(
+              f"{image_id}\n",
+              encoding="ascii",
+              newline="\n",
+          )
+          PY
+
+      - name: Run checkout-independent verifier with no network or writable root filesystem
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --pull=never \
+            --network none \
+            --read-only \
+            --cap-drop ALL \
+            --security-opt no-new-privileges:true \
+            --pids-limit 64 \
+            --memory 256m \
+            --memory-swap 256m \
+            --cpus 1.0 \
+            --user 65532:65532 \
+            --volume "${INPUT_DIRECTORY}:/inputs:ro" \
+            "${VERIFIER_IMAGE}" \
+            --expected-expectations-sha256 "${EXPECTED_EXPECTATIONS_SHA256}" \
+            --expected-toolchain-manifest-sha256 "${EXPECTED_TOOLCHAIN_MANIFEST_SHA256}" \
+            --expected-source-commit "${EXPECTED_SOURCE_COMMIT}" \
+            --expected-change-id "${EXPECTED_CHANGE_ID}" \
+            | tee "${EVIDENCE_DIRECTORY}/verifier-stdout.txt"
+
+      - name: Record immutable verifier invocation evidence
+        shell: bash
+        run: |
+          set -euo pipefail
+          export VERIFIER_IMAGE_ID="$(cat "${EVIDENCE_DIRECTORY}/verifier-image-id.txt")"
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          input_directory = Path(os.environ["INPUT_DIRECTORY"])
+          evidence_directory = Path(os.environ["EVIDENCE_DIRECTORY"])
+          verifier_image_metadata = json.loads(
+              (evidence_directory / "verifier-image-metadata.json").read_text(encoding="utf-8")
+          )
+          files = {}
+          for name in (
+              "release-expectations.json",
+              "release-toolchain.json",
+              "rendered-release.yaml",
+          ):
+              payload = (input_directory / name).read_bytes()
+              files[name] = {
+                  "length": len(payload),
+                  "sha256": hashlib.sha256(payload).hexdigest(),
+              }
+          evidence = {
+              "schema": "coding-agent-azure-key-vault-release-verifier-runtime/v2",
+              "sourceCommit": os.environ["EXPECTED_SOURCE_COMMIT"],
+              "changeId": os.environ["EXPECTED_CHANGE_ID"],
+              "verifierImage": os.environ["VERIFIER_IMAGE"],
+              "verifierImageId": os.environ["VERIFIER_IMAGE_ID"],
+              "verifierCertificateIdentity": os.environ["VERIFIER_CERTIFICATE_IDENTITY"],
+              "verifierSourceCommit": os.environ["VERIFIER_SOURCE_COMMIT"],
+              "verifierSourceRef": os.environ["VERIFIER_SOURCE_REF"],
+              "verifierImageContentBindingVerified": True,
+              "verifierImageMetadata": verifier_image_metadata,
+              "provenanceAttestationVerified": True,
+              "sbomAttestationVerified": True,
+              "evidenceRunId": os.environ["EVIDENCE_RUN_ID"],
+              "evidenceArtifactId": os.environ["EVIDENCE_ARTIFACT_ID"],
+              "network": "none",
+              "readOnlyRootFilesystem": True,
+              "workspaceCheckout": False,
+              "files": files,
+          }
+          output = evidence_directory / "runtime-evidence.json"
+          with output.open("x", encoding="utf-8", newline="\n") as stream:
+              json.dump(evidence, stream, indent=2, sort_keys=True)
+              stream.write("\n")
+          PY
+          sha256sum "${EVIDENCE_DIRECTORY}"/* > "${EVIDENCE_DIRECTORY}/SHA256SUMS"
+
+      - name: Upload isolated verifier evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: azure-key-vault-release-verification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/azure-key-vault-release-verification-evidence/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 90
+
+      - name: Log out from GHCR
+        if: always()
+        shell: bash
+        run: docker logout ghcr.io

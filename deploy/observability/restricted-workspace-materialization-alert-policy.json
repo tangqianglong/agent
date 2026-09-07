@@ -1,0 +1,220 @@
+{
+  "schema": "coding-agent-restricted-workspace-materialization-observability-policy/v1",
+  "policyId": "restricted-workspace-materialization",
+  "reviewedAsOf": "2026-09-04",
+  "scope": {
+    "meterName": "CodingAgent",
+    "meterVersion": "1.0.0",
+    "processRoles": [
+      "Worker"
+    ]
+  },
+  "pipeline": {
+    "transport": "otlp-grpc-mtls",
+    "metricExportIntervalSeconds": 60,
+    "metricTemporality": "Cumulative",
+    "backendMetricNameMappingRequired": true,
+    "maximumTelemetrySilenceSeconds": 180,
+    "silenceDisposition": "not-healthy"
+  },
+  "dimensionAllowlist": {
+    "mode": [
+      "legacy",
+      "durable"
+    ],
+    "outcomeReason": [
+      {
+        "outcome": "completed",
+        "reasons": [
+          "none"
+        ]
+      },
+      {
+        "outcome": "cancelled",
+        "reasons": [
+          "cancelled"
+        ]
+      },
+      {
+        "outcome": "rejected",
+        "reasons": [
+          "tree-entry-limit",
+          "file-count-limit",
+          "file-byte-limit",
+          "total-byte-limit",
+          "reparse-point",
+          "source-containment",
+          "security-boundary"
+        ]
+      },
+      {
+        "outcome": "failed",
+        "reasons": [
+          "enumeration-failure",
+          "io-failure",
+          "unexpected"
+        ]
+      }
+    ]
+  },
+  "instruments": [
+    {
+      "name": "coding_agent.restricted_workspace.materialization.attempts",
+      "kind": "counter",
+      "unit": "{attempt}",
+      "allowedAttributes": [
+        "mode",
+        "outcome",
+        "reason"
+      ],
+      "histogramBucketBoundaries": null,
+      "semantics": "One terminal observation attempt for a non-Git restricted-copy materialization; observation only and never workspace custody, cleanup, settlement, or replay authority."
+    },
+    {
+      "name": "coding_agent.restricted_workspace.materialization.duration",
+      "kind": "histogram",
+      "unit": "s",
+      "allowedAttributes": [
+        "mode",
+        "outcome",
+        "reason"
+      ],
+      "histogramBucketBoundaries": [
+        0,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        1,
+        2.5,
+        5,
+        10,
+        30,
+        60,
+        120,
+        300,
+        600,
+        900
+      ],
+      "semantics": "Finite non-negative elapsed materialization time through the terminal copy outcome; observation only."
+    },
+    {
+      "name": "coding_agent.restricted_workspace.materialization.entries_observed",
+      "kind": "histogram",
+      "unit": "{entry}",
+      "allowedAttributes": [
+        "mode",
+        "outcome",
+        "reason"
+      ],
+      "histogramBucketBoundaries": [
+        0,
+        1,
+        10,
+        100,
+        1000,
+        10000,
+        50000,
+        100000,
+        250000
+      ],
+      "semantics": "Non-negative source-tree entries observed before the terminal outcome, including rejected or failed attempts; observation only."
+    },
+    {
+      "name": "coding_agent.restricted_workspace.materialization.files_observed",
+      "kind": "histogram",
+      "unit": "{file}",
+      "allowedAttributes": [
+        "mode",
+        "outcome",
+        "reason"
+      ],
+      "histogramBucketBoundaries": [
+        0,
+        1,
+        10,
+        100,
+        1000,
+        10000,
+        50000,
+        100000
+      ],
+      "semantics": "Non-negative regular files admitted for copy before the terminal outcome; observation only."
+    },
+    {
+      "name": "coding_agent.restricted_workspace.materialization.bytes_completed",
+      "kind": "histogram",
+      "unit": "By",
+      "allowedAttributes": [
+        "mode",
+        "outcome",
+        "reason"
+      ],
+      "histogramBucketBoundaries": [
+        0,
+        4096,
+        65536,
+        1048576,
+        16777216,
+        67108864,
+        268435456,
+        512000000,
+        1000000000,
+        5000000000
+      ],
+      "semantics": "Bytes durably copied before the terminal outcome; observation only and never source size, intended size, or proof that a workspace marker or checkpoint was committed."
+    }
+  ],
+  "alerts": [
+    {
+      "id": "restricted-workspace-materialization-operational-failure",
+      "severity": "critical",
+      "condition": "attempts-increase-with-outcome-failed-greater-than-zero",
+      "evaluationWindowSeconds": 300,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#round-320-restricted-workspace-materialization-alert-response"
+    },
+    {
+      "id": "restricted-workspace-materialization-security-rejection",
+      "severity": "warning",
+      "condition": "attempts-increase-with-outcome-rejected-and-reason-reparse-point-or-source-containment-or-security-boundary-greater-than-zero",
+      "evaluationWindowSeconds": 300,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#round-320-restricted-workspace-materialization-alert-response"
+    },
+    {
+      "id": "restricted-workspace-materialization-capacity-rejection",
+      "severity": "warning",
+      "condition": "attempts-increase-with-outcome-rejected-and-reason-tree-entry-limit-or-file-count-limit-or-file-byte-limit-or-total-byte-limit-greater-than-zero",
+      "evaluationWindowSeconds": 900,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#round-320-restricted-workspace-materialization-alert-response"
+    },
+    {
+      "id": "restricted-workspace-materialization-duration",
+      "severity": "critical",
+      "condition": "completed-duration-p99-greater-than-600s",
+      "evaluationWindowSeconds": 900,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#round-320-restricted-workspace-materialization-alert-response"
+    },
+    {
+      "id": "restricted-workspace-materialization-resource-shape",
+      "severity": "warning",
+      "condition": "completed-p99-entries-greater-than-100000-or-files-greater-than-50000-or-bytes-greater-than-1000000000",
+      "evaluationWindowSeconds": 900,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#round-320-restricted-workspace-materialization-alert-response"
+    }
+  ],
+  "interpretationConstraints": [
+    "Workspace custody, marker publication, durable checkpoint state, cleanup, ManualRecovery, the original exception, and the Replay tuple remain authoritative; every metric and alert is observation only.",
+    "The backend adapter must preserve the exact cumulative OTLP identities, units, mode/outcome/reason tuple allowlist, and explicit histogram boundaries; a silently coarsened terminal bucket is not accepted.",
+    "bytes_completed is the number of bytes copied before the terminal outcome, including partial progress on rejected, failed, or cancelled attempts; it is not source length, intended length, or commit evidence.",
+    "Alert queries must select exact allowed outcome/reason tuples and must not aggregate completed latency or resource-shape quantiles with rejected, failed, or cancelled attempts.",
+    "A synchronous hostile metric observer or exporter failure must not replace the authoritative copy result, suppress cleanup, release durable custody, or prevent ManualRecovery.",
+    "Only mode, outcome, and reason are permitted; project, run, attempt, workspace, tenant, principal, path, file name, exception, message, lease owner, fencing token, and free-form attributes are forbidden.",
+    "Invalid dimensions and non-finite or negative measurements fail closed without publishing any member of the metric family.",
+    "Missing telemetry is not proof of health and must be correlated with the OpenTelemetry pipeline heartbeat, collector self-observability, backend rule evaluation, and an independent notification route."
+  ]
+}

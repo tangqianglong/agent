@@ -1,0 +1,15 @@
+# Response serialization and admission lifetime
+
+`OpenAIResponseBodyLimitContent` admits at most one active physical serialization. Overlap is rejected before source access or another scratch-array rental, without poisoning the admitted copy. Sequential successful serializations retain the existing behavior and reservation until disposal.
+
+Disposal intent is recorded before calling external cleanup. Only the first explicit Dispose call owns that cleanup and marks its completion. The response-budget lease is detached exactly once, outside the lifetime lock, only after serialization (including full-rental zeroing and Return) and the owning Dispose cleanup, if any, have settled. Failure becomes terminal; a failing pool Return is also terminal. Copy/read/cancellation exceptions retain their existing propagation, including the existing rule that a finally/Return exception can replace an earlier copy exception. Cleanup failures do not replace the copy/Return exception. Ordinary explicit Dispose failures still propagate.
+
+No await, pool operation, source/content cleanup, telemetry or lease disposal executes under the lifetime lock. Post-await disposal checks stop further processing. The copy path explicitly cleans up a source that materializes after inner HttpContent disposal inspected an unfinished source-creation task. Cancellation request or Dispose return alone is not proof of physical settlement: an uncooperative operation can hold the reservation indefinitely rather than falsely free capacity. This is not a forced-abort or eventual-recovery guarantee.
+
+Scope: the serialized response path and its admission lease, not total heap usage. HttpContent has nonvirtual buffering/cached-copy paths: a cached CopyToAsync can bypass SerializeToStreamAsync, and LoadIntoBufferAsync performs work after serialization completes. This change does not claim to synchronize every base buffering/disposal interleaving, account for all SDK/caller copies, wipe every heap copy, or guarantee cleanup after abrupt process termination. Full pooled-rental zeroing introduced in the preceding round remains intact.
+
+Evidence: unchanged previous production versus the same deterministic actual-content/budget tests, plus the actual handler path; source creation, read, write, pooled Return and owning disposal are separately gated. Each fixture releases gates, observes actual physical tasks and cancels/drains waiters in cleanup. Tests do not treat a cancellation request as completion.
+
+Primary design evidence (pinned version, not a latest-runtime claim): dotnet/runtime v10.0.0 `HttpContent.cs`, particularly ReadAsStreamAsync, InternalCopyToAsync, LoadIntoBufferAsyncCore and Dispose; Microsoft HttpContent.Dispose documentation. Retrieved source bytes and URL/hash metadata are archived under the round's security-and-research directory.
+
+Overall: repository/local contract NOT passed; live production acceptance pending. Existing catalog scheduling and Windows TLS failures and all skips remain visible; this scoped change does not certify production acceptance.

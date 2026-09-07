@@ -1,0 +1,164 @@
+{
+  "schema": "coding-agent-kubernetes-namespace-resource-governance-policy/v1",
+  "policyId": "namespace-bounded-capacity-and-exposure-fail-closed",
+  "reviewedAsOf": "2026-09-01",
+  "namespace": "coding-agent-system",
+  "resourceQuota": {
+    "apiVersion": "v1",
+    "kind": "ResourceQuota",
+    "name": "coding-agent-namespace-budget",
+    "hard": {
+      "count/pods": "8",
+      "requests.cpu": "4",
+      "requests.memory": "6Gi",
+      "requests.ephemeral-storage": "4Gi",
+      "limits.cpu": "12",
+      "limits.memory": "18Gi",
+      "limits.ephemeral-storage": "8Gi",
+      "requests.storage": "400Gi",
+      "count/persistentvolumeclaims": "2",
+      "count/configmaps": "12",
+      "count/secrets": "32",
+      "count/serviceaccounts": "6",
+      "count/services": "6",
+      "count/deployments.apps": "4",
+      "count/replicasets.apps": "16",
+      "count/jobs.batch": "4",
+      "count/networkpolicies.networking.k8s.io": "12",
+      "count/resourcequotas": "1",
+      "count/limitranges": "1",
+      "services.loadbalancers": "0",
+      "services.nodeports": "0"
+    }
+  },
+  "limitRange": {
+    "apiVersion": "v1",
+    "kind": "LimitRange",
+    "name": "coding-agent-container-boundaries",
+    "limits": [
+      {
+        "type": "Container",
+        "defaultRequest": {
+          "cpu": "100m",
+          "memory": "128Mi",
+          "ephemeral-storage": "128Mi"
+        },
+        "default": {
+          "cpu": "500m",
+          "memory": "512Mi",
+          "ephemeral-storage": "512Mi"
+        },
+        "min": {
+          "cpu": "10m",
+          "memory": "16Mi",
+          "ephemeral-storage": "1Mi"
+        },
+        "max": {
+          "cpu": "4",
+          "memory": "8Gi",
+          "ephemeral-storage": "2Gi"
+        },
+        "maxLimitRequestRatio": {
+          "cpu": "16",
+          "memory": "4",
+          "ephemeral-storage": "16"
+        }
+      },
+      {
+        "type": "Pod",
+        "max": {
+          "cpu": "4",
+          "memory": "8Gi",
+          "ephemeral-storage": "2Gi"
+        }
+      },
+      {
+        "type": "PersistentVolumeClaim",
+        "min": {
+          "storage": "1Gi"
+        },
+        "max": {
+          "storage": "200Gi"
+        }
+      }
+    ]
+  },
+  "capacityModel": {
+    "minimumAggregateHeadroomPercent": 10,
+    "minimumPodHeadroom": 3,
+    "requiredResourceKeys": [
+      "cpu",
+      "memory",
+      "ephemeral-storage"
+    ],
+    "peakWorkloads": [
+      {
+        "manifest": "deploy/kubernetes/api-deployment.yaml",
+        "kind": "Deployment",
+        "name": "coding-agent-api",
+        "peakReplicas": 3
+      },
+      {
+        "manifest": "deploy/kubernetes/worker-deployment.yaml",
+        "kind": "Deployment",
+        "name": "coding-agent-worker",
+        "peakReplicas": 1
+      },
+      {
+        "manifest": "deploy/kubernetes/sql-migration-job.yaml",
+        "kind": "Job",
+        "name": "coding-agent-sql-migration",
+        "peakReplicas": 1
+      }
+    ],
+    "workspaceClaim": {
+      "manifest": "deploy/kubernetes/persistent-volume-claims.yaml",
+      "name": "coding-agent-workspace",
+      "request": "200Gi",
+      "maximumConcurrentClaims": 2
+    }
+  },
+  "exposureControls": {
+    "forbiddenServiceTypes": [
+      "LoadBalancer",
+      "NodePort"
+    ],
+    "reviewedServiceType": "ClusterIP",
+    "quotaKeys": [
+      "services.loadbalancers",
+      "services.nodeports"
+    ]
+  },
+  "liveAcceptance": {
+    "required": true,
+    "syntheticOrRepositoryEvidenceIsProductionAcceptance": false,
+    "requiredScenarios": [
+      "resourcequota-and-limitrange-admission-enforced-by-real-apiserver",
+      "api-three-pod-rolling-surge-admitted-with-reviewed-headroom",
+      "worker-and-migration-concurrent-peak-admitted",
+      "workspace-pvc-replacement-with-two-claims-admitted",
+      "secret-two-generation-rotation-admitted",
+      "nodeport-and-loadbalancer-service-creation-denied",
+      "quota-exhaustion-denies-new-object-without-quota-bypass",
+      "platform-injected-quota-or-limitrange-conflict-detected"
+    ],
+    "requiredEvidence": [
+      "cluster-uid-and-kubernetes-version",
+      "namespace-uid-and-resourcequota-status-hard-used",
+      "limitrange-admission-observed-object",
+      "deployment-revision-pod-uid-node-zone-and-image-digest",
+      "scheduler-and-apiserver-admission-events",
+      "pvc-uid-storageclass-capacity-and-access-mode",
+      "secret-generation-count-with-values-redacted",
+      "denied-service-and-quota-exhaustion-api-responses"
+    ]
+  },
+  "interpretationConstraints": [
+    "ResourceQuota bounds namespace admission but does not prove node, scheduler, storage, network, SQL, or workload capacity.",
+    "LimitRange defaults are a safety net only; every reviewed init and application container must keep explicit requests and limits.",
+    "Quota exhaustion must fail closed; do not delete or temporarily raise quota to force a rollout, migration, rotation, or incident command through.",
+    "Platform-injected ResourceQuota or LimitRange objects must be detected and reconciled explicitly; silent merging is not accepted.",
+    "Repository schema, render, policy, and mutation checks are not live production acceptance.",
+    "Until all bound live scenarios are complete, the conclusion remains repository/local contract passed; live production acceptance pending."
+  ]
+}

@@ -1,0 +1,71 @@
+# syntax=docker/dockerfile:1.7.1@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+
+# Production sandbox image for untrusted repository dotnet commands. The base image must be
+# refreshed deliberately, scanned, signed, and deployed by exact resulting image digest.
+ARG UBUNTU_SNAPSHOT=20260819T000000Z
+ARG UBUNTU_BASE_SOURCES_SHA256=9a4af756e974a7a6b0a447705d1d12366cfa4d860d8722b652d69d8e1b44e34f
+ARG UTIL_LINUX_VERSION=2.39.3-9ubuntu6.5
+
+FROM mcr.microsoft.com/dotnet/sdk:10.0.400-noble@sha256:e1ffd2a92ae84c1291bc1b6887501f8af98e6331e7af6d4c8d37168c5e87a64c AS build
+ENV DOTNET_NUGET_SIGNATURE_VERIFICATION=true \
+    NUGET_CERT_REVOCATION_MODE=online \
+    NUGET_PACKAGES=/tmp/coding-agent-nuget/packages \
+    NUGET_HTTP_CACHE_PATH=/tmp/coding-agent-nuget/http-cache
+WORKDIR /src
+COPY global.json Directory.Build.props NuGet.Config ./
+COPY src/CodingAgent.Domain/CodingAgent.Domain.csproj src/CodingAgent.Domain/packages.lock.json src/CodingAgent.Domain/
+COPY src/CodingAgent.Application/CodingAgent.Application.csproj src/CodingAgent.Application/packages.lock.json src/CodingAgent.Application/
+COPY tools/CodingAgent.CommandCapture/CodingAgent.CommandCapture.csproj tools/CodingAgent.CommandCapture/packages.lock.json tools/CodingAgent.CommandCapture/
+RUN test ! -e /tmp/coding-agent-nuget \
+    && test ! -L /tmp/coding-agent-nuget \
+    && install -d -m 0700 /tmp/coding-agent-nuget \
+    && install -d -m 0700 "${NUGET_PACKAGES}" "${NUGET_HTTP_CACHE_PATH}" \
+    && test -d "${NUGET_PACKAGES}" \
+    && test ! -L "${NUGET_PACKAGES}" \
+    && test -d "${NUGET_HTTP_CACHE_PATH}" \
+    && test ! -L "${NUGET_HTTP_CACHE_PATH}" \
+    && dotnet restore tools/CodingAgent.CommandCapture/CodingAgent.CommandCapture.csproj --nologo --configfile NuGet.Config --locked-mode --no-http-cache
+COPY src/CodingAgent.Domain/ src/CodingAgent.Domain/
+COPY src/CodingAgent.Application/ src/CodingAgent.Application/
+COPY tools/CodingAgent.CommandCapture/ tools/CodingAgent.CommandCapture/
+RUN --network=none dotnet publish tools/CodingAgent.CommandCapture/CodingAgent.CommandCapture.csproj \
+    --configuration Release \
+    --no-restore \
+    --output /capture \
+    --nologo \
+    /p:UseAppHost=false \
+    /p:PublishReadyToRun=false
+
+FROM mcr.microsoft.com/dotnet/sdk:10.0.400-noble@sha256:e1ffd2a92ae84c1291bc1b6887501f8af98e6331e7af6d4c8d37168c5e87a64c AS sandbox
+ARG UBUNTU_SNAPSHOT
+ARG UBUNTU_BASE_SOURCES_SHA256
+ARG UTIL_LINUX_VERSION
+USER 0
+# setpriv is the only privilege-transition helper used by the root capture supervisor.
+# The fixed Ubuntu snapshot, exact package version, signature policy, and final package
+# inventory are verified before this stage can be emitted.
+# hadolint ignore=DL3008
+RUN --mount=type=bind,source=tools/container/install-ubuntu-snapshot-packages.sh,target=/usr/local/libexec/install-ubuntu-snapshot-packages.sh,readonly \
+    bash /usr/local/libexec/install-ubuntu-snapshot-packages.sh \
+      "${UBUNTU_SNAPSHOT}" \
+      "${UBUNTU_BASE_SOURCES_SHA256}" \
+      /usr/share/coding-agent/manifests/ubuntu-packages.tsv \
+      "util-linux=${UTIL_LINUX_VERSION}" \
+    && test "$(command -v setpriv)" = "/usr/bin/setpriv"
+
+COPY --from=build /capture/ /opt/coding-agent/tools/command-capture/
+RUN --network=none install -d -m 0755 -o 1654 -g 1654 /workspace /home/app \
+    && install -d -m 0700 -o 0 -g 0 /run/codingagent-result \
+    && find /opt/coding-agent -type d -exec chmod 0555 {} + \
+    && find /opt/coding-agent -type f -exec chmod 0444 {} +
+
+LABEL io.coding-agent.build.ubuntu-snapshot="${UBUNTU_SNAPSHOT}" \
+      io.coding-agent.build.ubuntu-packages="util-linux=${UTIL_LINUX_VERSION}"
+
+ENV DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1 \
+    HOME=/home/app
+WORKDIR /workspace
+USER 1654:1654
+CMD ["/usr/bin/dotnet", "--info"]
+

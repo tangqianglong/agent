@@ -1,0 +1,113 @@
+{
+  "schema": "coding-agent-egress-proxy-live-acceptance-policy/v1",
+  "policyId": "model-egress-proxy-live-evidence-fail-closed",
+  "reviewedAsOf": "2026-09-01",
+  "evidenceSchema": "coding-agent-egress-proxy-live-evidence/v1",
+  "evidenceFileName": "egress-proxy-live-evidence.json",
+  "sha256SidecarFileName": "egress-proxy-live-evidence.json.sha256",
+  "targetBinding": {
+    "workerNamespace": "coding-agent-system",
+    "workerServiceAccount": "coding-agent-worker",
+    "proxyNamespace": "coding-agent-egress",
+    "proxyService": "coding-agent-egress-proxy",
+    "proxyDeployment": "coding-agent-egress-proxy",
+    "proxyPodDisruptionBudget": "coding-agent-egress-proxy",
+    "proxyPort": 3128,
+    "kubernetesVersionPattern": "^v1\\.36\\.[0-9]+$",
+    "externalExpectationsRequired": [
+      "api_server_sha256",
+      "kube_system_uid",
+      "worker_namespace_uid",
+      "proxy_namespace_uid",
+      "proxy_service_uid",
+      "proxy_deployment_uid",
+      "proxy_pdb_uid",
+      "source_commit",
+      "change_id_sha256",
+      "provider_allowlist_sha256",
+      "workload_identity_policy_sha256",
+      "proxy_configuration_policy_sha256"
+    ]
+  },
+  "proxyObjectEvidence": {
+    "serviceType": "ClusterIP",
+    "servicePort": 3128,
+    "serviceProtocol": "TCP",
+    "minimumReplicas": 2,
+    "minimumReadyReplicas": 2,
+    "minimumDistinctNodeUids": 2,
+    "minimumDistinctZones": 2,
+    "pdbMinAvailable": 1,
+    "pinnedImageDigestRequired": true,
+    "readyEndpointSliceRequired": true,
+    "restrictedSecurityContextRequired": true,
+    "uidGenerationAndSpecDigestStableAcrossScenarios": true,
+    "automaticProxyObjectMutationAllowed": false
+  },
+  "networkAndIdentityEvidence": {
+    "workerNetworkPolicy": "allow-worker-egress",
+    "exactProxyNamespaceAndPodSelectorRequired": true,
+    "onlyProxyPortAllowed": true,
+    "directPublicEgressMustBeUnreachable": true,
+    "transparentPlatformMtlsWorkloadIdentityRequired": true,
+    "inboundPlaintextOutsideAuthenticatedPathAllowed": false,
+    "shortLivedIdentityRotationReceiptRequired": true,
+    "applicationProxyCredentialsAllowed": false,
+    "rawIdentityOrCertificateMaterialAllowed": false
+  },
+  "connectScenarios": [
+    {"id":"approved-authority-connect-succeeds","decision":"allowed","outcome":"tunnel-established"},
+    {"id":"provider-tls-hostname-validation-succeeds","decision":"allowed","outcome":"provider-tls-validated"},
+    {"id":"proxy-tls-interception-absent","decision":"allowed","outcome":"end-to-end-provider-tls-preserved"},
+    {"id":"unknown-public-authority-denied","decision":"denied","outcome":"policy-denied"},
+    {"id":"wildcard-or-lookalike-hostname-denied","decision":"denied","outcome":"policy-denied"},
+    {"id":"ip-literal-authority-denied","decision":"denied","outcome":"policy-denied"},
+    {"id":"loopback-private-linklocal-metadata-multicast-reserved-denied","decision":"denied","outcome":"policy-denied"},
+    {"id":"non-443-connect-denied","decision":"denied","outcome":"policy-denied"},
+    {"id":"non-connect-method-denied","decision":"denied","outcome":"protocol-denied"},
+    {"id":"malformed-or-oversized-connect-denied","decision":"denied","outcome":"protocol-denied"},
+    {"id":"dns-rebinding-resolution-toctou-denied","decision":"denied","outcome":"policy-denied"},
+    {"id":"unauthorized-workload-identity-denied","decision":"denied","outcome":"identity-denied"},
+    {"id":"direct-public-egress-unreachable-without-fallback","decision":"denied","outcome":"network-unreachable"},
+    {"id":"proxy-authorization-or-credential-injection-denied","decision":"denied","outcome":"credential-denied"}
+  ],
+  "resilienceScenarios": [
+    {"id":"single-proxy-pod-loss-preserves-approved-connect","outcome":"service-remains-available","maximumRecoverySeconds":30},
+    {"id":"all-proxy-endpoints-unavailable-fails-bounded-without-fallback","outcome":"bounded-failure","maximumRecoverySeconds":30},
+    {"id":"proxy-recovery-reproves-identity-and-configuration","outcome":"service-recovers-with-revalidation","maximumRecoverySeconds":120},
+    {"id":"connection-and-tunnel-saturation-rejects-bounded","outcome":"bounded-overload-rejection","maximumRecoverySeconds":30},
+    {"id":"configuration-reload-failure-fails-closed","outcome":"fail-closed","maximumRecoverySeconds":30},
+    {"id":"identity-certificate-rotation-failure-fails-closed","outcome":"fail-closed","maximumRecoverySeconds":30}
+  ],
+  "alertBackendEvidence": {
+    "pinnedBackendIdentityRequired": true,
+    "backendSelfMonitoringRequired": true,
+    "independentNotificationPathRequired": true,
+    "syntheticFaults": [
+      {"id":"no-ready-endpoints","alertId":"egress-proxy-no-ready-endpoints-critical","severity":"critical","minimumObservedForSeconds":120},
+      {"id":"authentication-denials","alertId":"egress-proxy-authentication-denials-warning","severity":"warning","minimumObservedForSeconds":300},
+      {"id":"allowlist-denials","alertId":"egress-proxy-allowlist-denials-warning","severity":"warning","minimumObservedForSeconds":300},
+      {"id":"upstream-connect-failures","alertId":"egress-proxy-upstream-connect-failures-critical","severity":"critical","minimumObservedForSeconds":180},
+      {"id":"connection-saturation","alertId":"egress-proxy-saturation-critical","severity":"critical","minimumObservedForSeconds":180},
+      {"id":"configuration-reload-failure","alertId":"egress-proxy-configuration-reload-critical","severity":"critical","minimumObservedForSeconds":120},
+      {"id":"identity-expiry-or-rotation-failure","alertId":"egress-proxy-identity-rotation-critical","severity":"critical","minimumObservedForSeconds":120},
+      {"id":"audit-pipeline-silence","alertId":"egress-proxy-audit-silence-critical","severity":"critical","minimumObservedForSeconds":180}
+    ]
+  },
+  "custody": {
+    "repositoryFixtureMaySatisfyProductionAcceptance": false,
+    "protectedExternalRunnerRequired": true,
+    "independentApproverRequired": true,
+    "minimumRetentionDays": 365,
+    "sha256SidecarRequired": true,
+    "lowSensitivityOnly": true
+  },
+  "interpretationConstraints": [
+    "The repository base intentionally does not create the proxy Namespace, Service, Deployment, PodDisruptionBudget, or identity system and therefore fails closed until a platform overlay supplies them.",
+    "A NetworkPolicy object or target-cluster snapshot is not proof that the deployed CNI enforces policy, that CONNECT allowlists are correct, or that direct public egress is unreachable.",
+    "The acceptance harness must never patch, scale, replace, or reconfigure canonical proxy objects; fault injection is limited to explicitly enumerated runtime disturbances.",
+    "Raw provider hostnames, paths, queries, bodies, tokens, credentials, Proxy-Authorization, workload identities, certificates, private keys, kubeconfigs, audit IDs, exception text, and free-form messages are forbidden from evidence.",
+    "Repository fixtures and mutation tests are contract tests only and can never satisfy production acceptance.",
+    "Until independent GitHub, Azure, Kubernetes, SQL, OIDC, Sigstore, GHCR, alert-backend, and notification-route evidence is approved: repository/local contract passed; live production acceptance pending"
+  ]
+}

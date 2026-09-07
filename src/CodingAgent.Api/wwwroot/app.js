@@ -1,0 +1,985 @@
+const $ = (selector, root = document) => root.querySelector(selector);
+const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
+
+const {
+  classifyEventStreamFailure,
+  createEventStreamReconnectTimer,
+  createEventStreamWatchdog,
+  isEventStreamContentType,
+  normalizeEventStreamTextChunk,
+  parseRetryAfterMilliseconds,
+  planEventStreamReconnect,
+  validateMalformedEventId,
+  validateProgressEnvelope
+} = globalThis.CodingAgentSseEventContract;
+
+const elements = {
+  form: $('#runForm'),
+  runButton: $('#runButton'),
+  task: $('#taskInput'),
+  projectPath: $('#projectPathInput'),
+  conversationId: $('#conversationIdInput'),
+  parallelism: $('#parallelismInput'),
+  candidateCount: $('#candidateCountInput'),
+  commit: $('#commitInput'),
+  health: $('#healthChip'),
+  model: $('#modelChip'),
+  results: $('#results'),
+  empty: $('#emptyState'),
+  elapsed: $('#elapsed'),
+  logText: $('#liveLogText'),
+  sideStatus: $('#sideStatus'),
+  sideStatusText: $('#sideStatusText'),
+  toast: $('#toast'),
+  cancelButton: $('#cancelButton'),
+  retryButton: $('#retryButton'),
+  apiKey: $('#apiKeyInput'),
+  connectApiKeyButton: $('#connectApiKeyButton'),
+  clearApiKeyButton: $('#clearApiKeyButton'),
+  authStatus: $('#authStatus')
+};
+
+let currentResult = null;
+let runStartedAt = null;
+let elapsedTimer = null;
+let running = false;
+let currentJobId = null;
+let currentStage = 'planning';
+let completingJob = false;
+let apiCredential = '';
+let apiCredentialGeneration = 0;
+let modelCatalogRequestGeneration = 0;
+let authState = 'unknown';
+let eventStreamAbortController = null;
+let eventStreamReconnectWait = null;
+let eventStreamGeneration = 0;
+let lastEventSequence = 0;
+
+const responseCredentialGenerations = new WeakMap();
+const maximumSseEventCharacters = 1024 * 1024;
+const eventStreamConnectTimeoutMilliseconds = 15000;
+const eventStreamInactivityTimeoutMilliseconds = 30000;
+
+const stageMessages = [
+  ['planning', 'PlannerAgent 正在扫描项目结构并拆解开发任务……'],
+  ['developing', '多个 Developer 正在并行生成候选 Patch，PatchJudge 将自动选优……'],
+  ['reviewing', 'ReviewerAgent 正在检查正确性、安全、性能与测试覆盖……'],
+  ['validating', '正在隔离工作区执行 restore、build 和 test……']
+];
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#039;');
+}
+
+function safeArray(value) { return Array.isArray(value) ? value : []; }
+function statusText(value) { return String(value ?? 'Unknown'); }
+function isSucceeded(value) { return /success|succeeded|completed|approved/i.test(statusText(value)); }
+function initials(role) { return String(role || 'Agent').split(/(?=[A-Z])|\s+/).filter(Boolean).map(x => x[0]).join('').slice(0, 2).toUpperCase(); }
+
+function notify(message, isError = false) {
+  elements.toast.textContent = message;
+  elements.toast.className = `toast show${isError ? ' error' : ''}`;
+  window.clearTimeout(elements.toast._timer);
+  elements.toast._timer = window.setTimeout(() => elements.toast.className = 'toast', 3600);
+}
+
+function readTabState(key) {
+  try { return window.sessionStorage.getItem(key); } catch { return null; }
+}
+
+function writeTabState(key, value) {
+  try { window.sessionStorage.setItem(key, value); } catch { /* optional tab recovery only */ }
+}
+
+function removeTabState(key) {
+  try { window.sessionStorage.removeItem(key); } catch { /* optional tab recovery only */ }
+}
+
+function setAuthState(state, message) {
+  authState = state;
+  elements.authStatus.className = `credential-status ${state}`;
+  elements.authStatus.textContent = message;
+  elements.clearApiKeyButton.disabled = !apiCredential;
+}
+
+function replaceApiCredential(value) {
+  apiCredential = value;
+  apiCredentialGeneration += 1;
+  modelCatalogRequestGeneration += 1;
+}
+
+function apiHeaders(source, credential) {
+  const headers = new Headers(source || {});
+  if (credential) headers.set('Authorization', `Bearer ${credential}`);
+  return headers;
+}
+
+function sameOriginApiPath(value) {
+  const url = new URL(value, window.location.origin);
+  if (url.origin !== window.location.origin || !url.pathname.startsWith('/api/')) {
+    throw new Error('拒绝向非同源 API 地址发送控制台凭据。');
+  }
+  return `${url.pathname}${url.search}`;
+}
+
+async function apiFetch(url, options = {}) {
+  const { headers, ...requestOptions } = options;
+  const credential = apiCredential;
+  const credentialGeneration = apiCredentialGeneration;
+  const response = await fetch(sameOriginApiPath(url), {
+    ...requestOptions,
+    cache: 'no-store',
+    credentials: 'same-origin',
+    headers: apiHeaders(headers, credential)
+  });
+  responseCredentialGenerations.set(response, credentialGeneration);
+  return response;
+}
+
+function apiError(response, body, fallback) {
+  const hasRetryableHint = body !== null
+    && typeof body === 'object'
+    && !Array.isArray(body)
+    && Object.prototype.hasOwnProperty.call(body, 'retryable');
+  const invalidRetryableHint = hasRetryableHint && typeof body.retryable !== 'boolean';
+  const error = new Error(invalidRetryableHint
+    ? '服务端错误响应包含无效的 retryable 提示。'
+    : body?.detail || body?.title || fallback || `请求失败：HTTP ${response.status}`);
+  error.status = response.status;
+  error.credentialGeneration = responseCredentialGenerations.get(response);
+  error.retryAfterMilliseconds = parseRetryAfterMilliseconds(response.headers.get('retry-after'));
+  error.retryable = hasRetryableHint && !invalidRetryableHint ? body.retryable : null;
+  error.invalidRetryableHint = invalidRetryableHint;
+  return error;
+}
+
+function eventStreamProtocolError(message, cause = null) {
+  const error = new Error(message, cause ? { cause } : undefined);
+  error.name = 'EventStreamProtocolError';
+  return error;
+}
+
+function invalidateCredentialGeneration(credentialGeneration, message) {
+  if (credentialGeneration !== undefined && credentialGeneration !== apiCredentialGeneration) return false;
+  requireCredential(message);
+  return true;
+}
+
+function invalidateCredentialForResponse(response, message) {
+  return invalidateCredentialGeneration(responseCredentialGenerations.get(response), message);
+}
+
+function invalidateCredentialForError(error, message) {
+  return invalidateCredentialGeneration(error?.credentialGeneration, message);
+}
+
+function requireCredential(message = '生产 API 需要有效的 Bearer 凭据。') {
+  replaceApiCredential('');
+  stopJobEvents();
+  setAuthState('required', `${message} 凭据不会写入浏览器存储。`);
+  if (elements.model) {
+    elements.model.className = 'health-chip offline';
+    elements.model.querySelector('b').textContent = 'API KEY REQUIRED';
+    elements.model.title = '输入生产 API Key 后重新连接。';
+  }
+}
+
+async function checkHealth() {
+  elements.health.className = 'health-chip checking';
+  elements.health.querySelector('b').textContent = '正在检查 API';
+  try {
+    const response = await fetch('/health', { cache: 'no-store' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    elements.health.className = 'health-chip online';
+    elements.health.querySelector('b').textContent = 'API ONLINE';
+  } catch {
+    elements.health.className = 'health-chip offline';
+    elements.health.querySelector('b').textContent = 'API OFFLINE';
+  }
+}
+
+async function loadModelCatalog() {
+  if (!elements.model) return false;
+  const requestGeneration = ++modelCatalogRequestGeneration;
+  elements.model.className = 'health-chip checking';
+  elements.model.querySelector('b').textContent = '正在获取模型';
+  try {
+    const hadCredential = Boolean(apiCredential);
+    const response = await apiFetch('/api/models');
+    const body = await readResponseBody(response);
+    if (requestGeneration !== modelCatalogRequestGeneration) return false;
+    if (!response.ok) {
+      if (response.status === 401) {
+        invalidateCredentialForResponse(
+          response,
+          hadCredential ? 'Bearer 凭据无效或已轮换。' : '生产 API 需要有效的 Bearer 凭据。');
+        return false;
+      }
+      throw apiError(response, body, `HTTP ${response.status}`);
+    }
+    const available = body.selectedModelAvailable === true;
+    elements.model.className = `health-chip ${available ? 'online' : 'offline'}`;
+    elements.model.querySelector('b').textContent = available
+      ? `MODEL ${body.selectedModelId}`
+      : `MODEL 不可用：${body.selectedModelId || '未选中'}`;
+    const routes = Object.entries(body.roleSelections || {}).map(([role, model]) => `${role}: ${model}`).join('；');
+    elements.model.title = `自主路由：${routes || body.selectionReason || '未知'}；服务提供 ${safeArray(body.models).length} 个模型；配置回退：${body.configuredModelId || '无'}`;
+    setAuthState(
+      apiCredential ? 'connected' : 'open',
+      apiCredential
+        ? 'Bearer 凭据已连接，仅保存在当前页面内存中。'
+        : '服务当前未要求 API Key；生产环境应启用认证。');
+    return true;
+  } catch (error) {
+    if (requestGeneration !== modelCatalogRequestGeneration) return false;
+    elements.model.className = 'health-chip offline';
+    elements.model.querySelector('b').textContent = 'MODEL OFFLINE';
+    elements.model.title = error.message || '模型列表获取失败';
+    if (authState === 'unknown') setAuthState('offline', '暂时无法验证 API 凭据。');
+    return false;
+  }
+}
+
+async function connectApiCredential() {
+  const candidate = elements.apiKey.value;
+  elements.apiKey.value = '';
+  if (!candidate) {
+    requireCredential('请输入 API Key。');
+    return;
+  }
+
+  const byteLength = new TextEncoder().encode(candidate).length;
+  if (candidate !== candidate.trim() || candidate.includes(',') || /[\u0000-\u001f\u007f]/.test(candidate) || byteLength < 32 || byteLength > 4096) {
+    requireCredential('API Key 格式无效；必须为 32–4096 UTF-8 字节且不含首尾空白、逗号或控制字符。');
+    return;
+  }
+
+  replaceApiCredential(candidate);
+  setAuthState('checking', '正在验证 Bearer 凭据……');
+  if (!await loadModelCatalog()) return;
+
+  if (running && currentJobId) {
+    connectJobEvents(currentJobId, lastEventSequence);
+  } else {
+    await restoreTabState();
+  }
+}
+
+function clearApiCredential() {
+  replaceApiCredential('');
+  elements.apiKey.value = '';
+  stopJobEvents();
+  setAuthState('required', '凭据已从页面内存清除；刷新页面也不会恢复。');
+  if (running) elements.logText.textContent = 'API 凭据已清除，后台 Job 未取消；重新连接后可恢复实时进度。';
+  void loadModelCatalog().then(available => {
+    if (available && running && currentJobId) connectJobEvents(currentJobId, lastEventSequence);
+  });
+}
+function formatElapsed(ms) {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  return `${String(Math.floor(total / 60)).padStart(2, '0')}:${String(total % 60).padStart(2, '0')}`;
+}
+
+function resetTrack() {
+  $$('.agent-node').forEach(node => {
+    node.classList.remove('active', 'done');
+    $('.node-state', node).textContent = '等待';
+  });
+}
+
+function setStage(stage, finalState) {
+  const stages = stageMessages.map(x => x[0]);
+  const index = Math.max(0, stages.indexOf(stage));
+  currentStage = stages[index];
+  $$('.agent-node').forEach((node, nodeIndex) => {
+    const isTarget = nodeIndex === index;
+    node.classList.toggle('done', finalState === 'success' || nodeIndex < index);
+    node.classList.toggle('active', isTarget && finalState !== 'success');
+    const state = $('.node-state', node);
+    state.textContent = finalState === 'success' || nodeIndex < index
+      ? '完成'
+      : isTarget && finalState === 'failed'
+        ? '失败'
+        : isTarget ? '执行中' : '等待';
+  });
+}
+
+function startRunUi() {
+  running = true;
+  currentResult = null;
+  window.clearInterval(elapsedTimer);
+  runStartedAt = Date.now();
+  elements.runButton.disabled = true;
+  elements.runButton.innerHTML = '<span class="button-icon">◌</span><span>Agent 团队执行中</span><small>请勿关闭页面</small>';
+  elements.results.classList.add('hidden');
+  elements.empty.classList.remove('hidden');
+  elements.empty.innerHTML = '<span class="empty-glyph">···</span><h2>正在执行自动开发流程</h2><p>任务完成后将自动展示计划、Patch、审核结果和验证日志。复杂任务通常需要 1–5 分钟。</p>';
+  elements.sideStatus.textContent = '执行中';
+  elements.sideStatusText.textContent = 'Agent 团队正在协作';
+  resetTrack();
+  currentStage = 'planning';
+  setStage('planning');
+  elements.logText.textContent = stageMessages[0][1];
+  elements.elapsed.textContent = '00:00';
+  elapsedTimer = window.setInterval(() => elements.elapsed.textContent = formatElapsed(Date.now() - runStartedAt), 1000);
+  elements.cancelButton.classList.remove('hidden');
+  elements.cancelButton.disabled = false;
+}
+
+function stopRunUi(succeeded) {
+  running = false;
+  window.clearInterval(elapsedTimer);
+  stopJobEvents();
+  elements.cancelButton.classList.add('hidden');
+  elements.elapsed.textContent = formatElapsed(Date.now() - runStartedAt);
+  elements.runButton.disabled = false;
+  elements.runButton.innerHTML = '<span class="button-icon">▶</span><span>启动自动开发</span><small>CTRL + ENTER</small>';
+  elements.sideStatus.textContent = succeeded ? '执行成功' : '执行失败';
+  elements.sideStatusText.textContent = succeeded ? '所有质量门禁已通过' : '请检查失败原因和日志';
+  if (succeeded) {
+    setStage('validating', 'success');
+    elements.logText.textContent = '工作流完成：计划、代码修改、审核和质量验证均已结束。';
+  } else {
+    setStage(currentStage, 'failed');
+  }
+}
+
+async function runAgent(event) {
+  event.preventDefault();
+  if (running) return;
+  const payload = {
+    task: elements.task.value.trim(),
+    projectPath: elements.projectPath.value.trim(),
+    conversationId: elements.conversationId.value.trim() || null,
+    commitChanges: elements.commit.checked,
+    maxParallelism: Number(elements.parallelism.value),
+    developerCandidateCount: Number(elements.candidateCount.value),
+    requireHumanApproval: false
+  };
+  if (!payload.task || !payload.projectPath) return notify('请填写需求和项目路径。', true);
+
+  startRunUi();
+  try {
+    const body = await fetchJson('/api/jobs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    });
+    if (body.request?.conversationId) {
+      elements.conversationId.value = body.request.conversationId;
+      writeTabState('coding-agent:conversation-id', body.request.conversationId);
+    }
+    beginJob(body);
+    notify(`后台任务已创建：${body.jobId}`);
+  } catch (error) {
+    showRunError(error);
+  }
+}
+
+function beginJob(job) {
+  currentJobId = job.jobId;
+  completingJob = false;
+  lastEventSequence = 0;
+  writeTabState('coding-agent:active-job', currentJobId);
+  writeTabState('coding-agent:last-job', currentJobId);
+  elements.sideStatusText.textContent = `JOB ${currentJobId}`;
+  connectJobEvents(currentJobId, 0);
+}
+
+function cancelEventStreamReconnectWait() {
+  const wait = eventStreamReconnectWait;
+  eventStreamReconnectWait = null;
+  if (wait) wait.cancel();
+}
+
+function stopJobEvents() {
+  eventStreamGeneration += 1;
+  if (eventStreamAbortController) eventStreamAbortController.abort();
+  eventStreamAbortController = null;
+  cancelEventStreamReconnectWait();
+}
+
+function waitForEventStreamReconnect(delayMilliseconds, generation) {
+  cancelEventStreamReconnectWait();
+  return new Promise(resolve => {
+    let settled = false;
+    const wait = { timer: null, cancel: null };
+    const settle = shouldReconnect => {
+      if (settled) return;
+      settled = true;
+      wait.timer.disarm();
+      if (eventStreamReconnectWait === wait) eventStreamReconnectWait = null;
+      resolve(shouldReconnect && generation === eventStreamGeneration);
+    };
+    wait.timer = createEventStreamReconnectTimer(
+      delayMilliseconds,
+      () => settle(true),
+      window.setTimeout.bind(window),
+      window.clearTimeout.bind(window));
+    wait.cancel = () => settle(false);
+    eventStreamReconnectWait = wait;
+    if (generation !== eventStreamGeneration) {
+      wait.cancel();
+      return;
+    }
+    wait.timer.arm();
+  });
+}
+
+function connectJobEvents(jobId, after = 0) {
+  stopJobEvents();
+  lastEventSequence = Number.isSafeInteger(after) && after >= 0 ? after : 0;
+  const generation = eventStreamGeneration;
+  void consumeJobEvents(jobId, generation);
+}
+
+async function consumeJobEvents(jobId, generation) {
+  let reconnectDelay = 500;
+  while (running && currentJobId === jobId && generation === eventStreamGeneration) {
+    let controller = null;
+    let connectWatchdog = null;
+    let inactivityWatchdog = null;
+    let watchdogReason = null;
+    let streamObservedFrame = false;
+    let reconnectRetryAfterMilliseconds = null;
+    let reconnectErrorMessage = '实时事件流已关闭';
+    try {
+      controller = new AbortController();
+      eventStreamAbortController = controller;
+      const abortForWatchdog = reason => {
+        watchdogReason = reason;
+        if (!controller.signal.aborted) controller.abort();
+      };
+      connectWatchdog = createEventStreamWatchdog(
+        eventStreamConnectTimeoutMilliseconds,
+        () => abortForWatchdog('connect_timeout'),
+        window.setTimeout.bind(window),
+        window.clearTimeout.bind(window));
+      connectWatchdog.arm();
+      const response = await apiFetch(`/api/jobs/${jobId}/events?after=${lastEventSequence}`, {
+        headers: { Accept: 'text/event-stream' },
+        signal: controller.signal
+      });
+      connectWatchdog.disarm();
+      inactivityWatchdog = createEventStreamWatchdog(
+        eventStreamInactivityTimeoutMilliseconds,
+        () => abortForWatchdog('inactivity_timeout'),
+        window.setTimeout.bind(window),
+        window.clearTimeout.bind(window));
+      inactivityWatchdog.arm();
+      if (!response.ok) {
+        const body = await readResponseBody(response);
+        throw apiError(response, body, `实时事件连接失败：HTTP ${response.status}`);
+      }
+      const contentType = response.headers.get('content-type');
+      if (!isEventStreamContentType(contentType)) {
+        throw eventStreamProtocolError('实时事件端点返回了非 SSE 响应。');
+      }
+      if (!response.body) throw eventStreamProtocolError('浏览器未提供可读取的 SSE 响应流。');
+
+      await readEventStream(
+        response.body,
+        envelope => {
+          const decision = validateProgressEnvelope(envelope, jobId, lastEventSequence);
+          if (decision.disposition === 'stale') return;
+          lastEventSequence = decision.sequence;
+          const progress = envelope.payload.progress;
+          applyProgress(progress);
+          if (/^job\.(completed|failed|cancelled)$/.test(progress?.eventType || '')) void completeJob(jobId);
+        },
+        malformedEvent => {
+          const decision = validateMalformedEventId(malformedEvent.id, lastEventSequence);
+          if (decision.disposition === 'stale') return;
+          lastEventSequence = decision.sequence;
+          elements.logText.textContent = `已跳过损坏的实时事件 #${decision.sequence}，后续事件仍会继续处理。`;
+        },
+        () => inactivityWatchdog.arm(),
+        () => { streamObservedFrame = true; });
+      inactivityWatchdog.disarm();
+
+      if (!running || currentJobId !== jobId || generation !== eventStreamGeneration) return;
+      if (await inspectJob(jobId)) return;
+    } catch (caughtError) {
+      let error = caughtError;
+      if (generation !== eventStreamGeneration) return;
+      if (error?.name === 'AbortError' && watchdogReason === null) return;
+      if (watchdogReason === 'connect_timeout') error = new Error('实时事件连接在 15 秒内未建立。');
+      if (watchdogReason === 'inactivity_timeout') error = new Error('实时事件连接连续 30 秒没有收到任何数据。');
+      const failureDisposition = classifyEventStreamFailure(
+        error?.status ?? null,
+        error?.retryable ?? null,
+        error?.name === 'SseEventContractError'
+          || error?.name === 'EventStreamProtocolError'
+          || error?.invalidRetryableHint === true);
+      if (failureDisposition === 'reauthenticate') {
+        invalidateCredentialForError(error, 'SSE 连接的 Bearer 凭据无效或已轮换。');
+        elements.logText.textContent = '实时连接已暂停；后台 Job 未取消。输入新凭据后将从最后事件序号恢复。';
+        return;
+      }
+      if (failureDisposition === 'job_missing') {
+        removeTabState('coding-agent:active-job');
+        stopRunUi(false);
+        elements.logText.textContent = '后台 Job 已不在权威存储中，实时恢复已停止，避免无限重连。';
+        notify('后台 Job 已过期、被删除或不再可读取。', true);
+        return;
+      }
+      if (failureDisposition === 'stop') {
+        stopJobEvents();
+        const status = Number.isSafeInteger(error?.status) ? ` HTTP ${error.status}` : '';
+        elements.logText.textContent = `实时连接因不可重试的${status || '协议'}错误已暂停；后台 Job 未取消。请检查部署、权限或协议版本后重新连接。`;
+        notify(error?.message || '实时事件协议失败，已停止自动重连。', true);
+        return;
+      }
+      reconnectRetryAfterMilliseconds = error?.retryAfterMilliseconds ?? null;
+      reconnectErrorMessage = error?.message || '实时连接中断';
+    } finally {
+      connectWatchdog?.disarm();
+      inactivityWatchdog?.disarm();
+      if (eventStreamAbortController === controller) eventStreamAbortController = null;
+    }
+
+    const reconnectPlan = planEventStreamReconnect(
+      reconnectDelay,
+      streamObservedFrame,
+      reconnectRetryAfterMilliseconds,
+      Math.random());
+    elements.logText.textContent = `${reconnectErrorMessage}，${Math.round(reconnectPlan.waitMilliseconds / 100) / 10} 秒后从事件 #${lastEventSequence} 恢复。`;
+    if (!await waitForEventStreamReconnect(reconnectPlan.waitMilliseconds, generation)
+      || generation !== eventStreamGeneration) return;
+    reconnectDelay = reconnectPlan.nextBaseDelayMilliseconds;
+  }
+}
+
+async function readEventStream(stream, onEvent, onMalformedEvent, onActivity, onFrame) {
+  const reader = stream.getReader();
+  const decoder = new TextDecoder('utf-8', { fatal: true });
+  let buffer = '';
+  let pendingCarriageReturn = false;
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value?.byteLength > 0) onActivity();
+      let decodedChunk;
+      try {
+        decodedChunk = decoder.decode(value || new Uint8Array(), { stream: !done });
+      } catch (error) {
+        throw eventStreamProtocolError('实时事件流包含无效的 UTF-8。', error);
+      }
+      const normalizedChunk = normalizeEventStreamTextChunk(
+        decodedChunk,
+        pendingCarriageReturn,
+        done);
+      pendingCarriageReturn = normalizedChunk.pendingCarriageReturn;
+      buffer += normalizedChunk.text;
+      let boundary;
+      while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+        if (boundary > maximumSseEventCharacters) {
+          throw eventStreamProtocolError('实时事件超过浏览器安全上限。');
+        }
+        const block = buffer.slice(0, boundary);
+        dispatchEventBlock(block, onEvent, onMalformedEvent);
+        if (block.length > 0) onFrame();
+        buffer = buffer.slice(boundary + 2);
+      }
+      if (buffer.length > maximumSseEventCharacters) {
+        throw eventStreamProtocolError('实时事件缓冲区超过浏览器安全上限。');
+      }
+      if (done) return;
+    }
+  } catch (error) {
+    try { await reader.cancel(); } catch { /* the original stream failure remains authoritative */ }
+    throw error;
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+function dispatchEventBlock(block, onEvent, onMalformedEvent) {
+  let eventName = 'message';
+  let id = '';
+  const data = [];
+  for (const line of block.split('\n')) {
+    if (!line || line.startsWith(':')) continue;
+    const separator = line.indexOf(':');
+    const field = separator < 0 ? line : line.slice(0, separator);
+    let value = separator < 0 ? '' : line.slice(separator + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field === 'event') eventName = value;
+    else if (field === 'id' && !value.includes('\0')) id = value;
+    else if (field === 'data') data.push(value);
+  }
+  if (eventName !== 'progress' || data.length === 0) return;
+  let payload;
+  try {
+    payload = JSON.parse(data.join('\n'));
+  } catch {
+    const error = eventStreamProtocolError('实时事件包含无效的 JSON。');
+    if (!onMalformedEvent) throw error;
+    onMalformedEvent({ id, error });
+    return;
+  }
+  onEvent({ id, payload });
+}
+
+function applyProgress(progress) {
+  if (!progress) return;
+  const status = String(progress.status || '').toLowerCase();
+  const stage = status.includes('planning') || status.includes('pending') ? 'planning'
+    : status.includes('develop') ? 'developing'
+    : status.includes('review') ? 'reviewing'
+    : status.includes('validat') || status.includes('integrat') || status.includes('succeed') ? 'validating'
+    : null;
+  if (stage) setStage(stage);
+  const role = progress.role ? `[${progress.role}] ` : '';
+  elements.logText.textContent = `${role}${progress.message || progress.eventType}`;
+  elements.sideStatus.textContent = status.includes('cancel') ? '正在取消' : '执行中';
+}
+
+async function inspectJob(jobId) {
+  if (!running || currentJobId !== jobId || completingJob) return false;
+  const job = await fetchJson(`/api/jobs/${jobId}`);
+  if (job.isTerminal) {
+    await completeJob(jobId, job);
+    return true;
+  }
+  return false;
+}
+
+async function completeJob(jobId, knownJob = null) {
+  if (completingJob || currentJobId !== jobId) return;
+  completingJob = true;
+  try {
+    const job = knownJob || await fetchJson(`/api/jobs/${jobId}`);
+    if (!job.isTerminal) { completingJob = false; return; }
+    removeTabState('coding-agent:active-job');
+    const result = job.result;
+    const succeeded = String(job.status).toLowerCase() === 'succeeded' && result;
+    stopRunUi(Boolean(succeeded));
+    if (result) {
+      currentResult = result;
+      renderResult(result);
+      elements.results.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else {
+      elements.empty.classList.remove('hidden');
+      elements.empty.innerHTML = `<span class="empty-glyph">!</span><h2>任务未生成结果</h2><p>${escapeHtml(job.failureReason || job.currentMessage)}</p>`;
+    }
+    notify(succeeded ? '自动开发任务已成功完成。' : (job.failureReason || '任务未通过质量门禁。'), !succeeded);
+  } catch (error) {
+    completingJob = false;
+    if (!running || currentJobId !== jobId) return;
+    if (error?.status === 401) {
+      invalidateCredentialForError(error, 'Bearer 凭据无效或已轮换。');
+      elements.logText.textContent = '最终状态读取已暂停；后台 Job 未取消。重新连接后将继续恢复。';
+      return;
+    }
+    elements.logText.textContent = '最终状态暂时无法读取；实时通道将继续重试，不会把后台 Job 误判为失败。';
+    notify(error.message || '最终状态读取失败，稍后自动重试。', true);
+  }
+}
+
+async function cancelCurrentJob() {
+  if (!currentJobId || !running) return;
+  elements.cancelButton.disabled = true;
+  try {
+    await fetchJson(`/api/jobs/${currentJobId}/cancel`, { method: 'POST' });
+    elements.logText.textContent = '已发送取消信号，正在安全停止并回滚未完成的集成。';
+  } catch (error) {
+    elements.cancelButton.disabled = false;
+    if (error?.status === 401) {
+      elements.logText.textContent = '取消请求未获认证；后台 Job 未取消。重新连接凭据后可再次取消。';
+    }
+    notify(error.message, true);
+  }
+}
+
+async function retryLastJob() {
+  if (!currentJobId || running) return notify('没有可重试的 Job。', true);
+  startRunUi();
+  try {
+    const body = await fetchJson(`/api/jobs/${currentJobId}/retry`, { method: 'POST' });
+    beginJob(body);
+  } catch (error) { showRunError(error); }
+}
+
+function showRunError(error) {
+  if (error?.status === 401) invalidateCredentialForError(error, 'Bearer 凭据无效或已轮换。');
+  stopRunUi(false);
+  elements.logText.textContent = `执行失败：${error.message}`;
+  elements.empty.classList.remove('hidden');
+  elements.empty.innerHTML = `<span class="empty-glyph">!</span><h2>任务执行失败</h2><p>${escapeHtml(error.message)}</p>`;
+  notify(error.message, true);
+}
+
+async function readResponseBody(response) {
+  const contentType = response.headers.get('content-type') || '';
+  const text = await response.text();
+  if (!text) return {};
+  if (!contentType.includes('json')) return { detail: text };
+  try { return JSON.parse(text); } catch { return { detail: '服务端返回了无效的 JSON 响应。' }; }
+}
+
+async function fetchJson(url, options = {}) {
+  const response = await apiFetch(url, options);
+  const body = await readResponseBody(response);
+  if (!response.ok) {
+    if (response.status === 401) invalidateCredentialForResponse(response, 'Bearer 凭据无效或已轮换。');
+    throw apiError(response, body);
+  }
+  return body;
+}
+
+function renderResult(result) {
+  const succeeded = isSucceeded(result.status) && result.validation?.isSuccessful !== false;
+  elements.empty.classList.add('hidden');
+  elements.results.classList.remove('hidden');
+  const banner = $('#resultBanner');
+  banner.classList.toggle('failed', !succeeded);
+  $('.result-symbol', banner).textContent = succeeded ? '✓' : '!';
+  $('#resultTitle').textContent = succeeded ? '自动开发完成' : '工作流未完全通过';
+  $('#resultSubtitle').textContent = `RUN ${result.runId || 'N/A'} · ${statusText(result.status).toUpperCase()}`;
+  renderMetrics(result);
+  renderConversation(result.conversationId);
+  renderPlan(result.plan || {});
+  renderPatchSelections(result.patchSelections);
+  renderChanges(result.changes);
+  renderReviews(result.reviews);
+  renderValidation(result.validation || {});
+}
+
+
+async function renderConversation(conversationId) {
+  const container = $('#conversationMessages');
+  const summary = $('#conversationSummary');
+  if (!conversationId) {
+    summary.textContent = '未启用共享会话';
+    container.innerHTML = '<p>当前结果没有 Conversation ID。</p>';
+    return;
+  }
+  summary.textContent = `Conversation ${conversationId}`;
+  try {
+    const messages = await fetchJson(`/api/conversations/${conversationId}/messages?after=0&limit=100`);
+    container.innerHTML = safeArray(messages).length ? safeArray(messages).map(message => `
+      <article class="review-card">
+        <div class="review-status"><b>${escapeHtml(message.role || 'Agent')}</b><span>#${escapeHtml(message.sequence ?? '')}${message.recipientRole ? ` → ${escapeHtml(message.recipientRole)}` : ' → ALL'}</span></div>
+        <p>${escapeHtml(message.content || '')}</p>
+        <small>${escapeHtml(message.type || 'AgentMessage')} · ${escapeHtml(message.timestamp || '')}</small>
+      </article>`).join('') : '<p>暂无共享消息。</p>';
+  } catch (error) {
+    container.innerHTML = `<p>${escapeHtml(error.message || '无法读取共享消息')}</p>`;
+  }
+}
+
+function renderMetrics(result) {
+  const started = result.startedAt ? new Date(result.startedAt) : null;
+  const completed = result.completedAt ? new Date(result.completedAt) : null;
+  const duration = started && completed ? formatElapsed(completed - started) : elements.elapsed.textContent;
+  const fileCount = safeArray(result.changes).reduce((sum, patch) => sum + safeArray(patch.changes).length, 0);
+  const approved = safeArray(result.reviews).filter(x => x.approved).length;
+  const steps = safeArray(result.plan?.steps).length;
+  const candidateTotal = safeArray(result.patchSelections).reduce((sum, selection) => sum + safeArray(selection.candidates).length, 0);
+  const metrics = [
+    ['运行状态', statusText(result.status), result.validation?.isSuccessful ? '质量门禁通过' : '查看详细结果'],
+    ['计划任务', steps, '模块化工作项'],
+    ['候选方案', candidateTotal, `${safeArray(result.patchSelections).length} 次 Patch 选优`],
+    ['文件变更', fileCount, `${safeArray(result.changes).length} 个 Patch 集合`],
+    ['审核通过', `${approved}/${safeArray(result.reviews).length}`, `${result.reviewIterations ?? 0} 次审核迭代`],
+    ['LLM 调用', result.llmCalls ?? 0, '单次运行硬预算计数'],
+    ['总耗时', duration, `${result.buildFixIterations ?? 0} 次编译修复`]
+  ];
+  $('#metricGrid').innerHTML = metrics.map(([label, value, note]) => `<article class="metric"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong><small>${escapeHtml(note)}</small></article>`).join('');
+}
+
+function renderPlan(plan) {
+  $('#planSummary').textContent = plan.summary || plan.goal || '未返回计划摘要';
+  const steps = safeArray(plan.steps);
+  $('#planSteps').innerHTML = steps.length ? steps.map((step, index) => `
+    <article class="plan-step">
+      <span class="ordinal">${String(index + 1).padStart(2, '0')}</span>
+      <div><h3>${escapeHtml(step.title)}</h3><p>${escapeHtml(step.description)}</p></div>
+      <span class="role-pill">${escapeHtml(step.requiredRole || 'Developer')}</span>
+      <div class="criteria">${safeArray(step.acceptanceCriteria).map(x => `<span>✓ ${escapeHtml(x)}</span>`).join('')}</div>
+    </article>`).join('') : '<p class="muted">没有计划步骤。</p>';
+  renderList('#assumptions', plan.assumptions, '无额外假设');
+  renderList('#risks', plan.risks, '未识别到显著风险');
+}
+
+function renderList(selector, values, empty) {
+  const items = safeArray(values);
+  $(selector).innerHTML = items.length ? items.map(x => `<li>${escapeHtml(x)}</li>`).join('') : `<li>${escapeHtml(empty)}</li>`;
+}
+
+function renderPatchSelections(selections) {
+  const items = safeArray(selections);
+  const fallbackCount = items.filter(item => item.usedFallback).length;
+  $('#selectionSummary').textContent = items.length
+    ? `${items.length} 次选优 · ${fallbackCount} 次确定性回退`
+    : '本次运行没有候选选优记录';
+  $('#selectionCards').innerHTML = items.length ? items.map(selection => {
+    const candidates = safeArray(selection.candidates);
+    const scores = new Map(safeArray(selection.scores).map(score => [score.candidateId, score]));
+    return `<article class="review-card">
+      <div class="review-status"><b>${escapeHtml(selection.workItemId)}</b><span class="${selection.usedFallback ? 'rejected' : 'approved'}">${selection.usedFallback ? 'DETERMINISTIC FALLBACK' : 'JUDGE SELECTED'}</span></div>
+      <p><strong>${escapeHtml(selection.selectedCandidateId)}</strong> · 第 ${escapeHtml(selection.attempt)} 轮</p>
+      <p>${escapeHtml(selection.summary || '已完成候选选择')}</p>
+      <ul>${candidates.map(candidate => {
+        const judgeScore = scores.get(candidate.candidateId);
+        const state = candidate.candidateId === selection.selectedCandidateId ? '✓' : candidate.isValid ? '○' : '✕';
+        const scoreText = judgeScore ? `Judge ${judgeScore.totalScore}` : `Deterministic ${Number(candidate.deterministicScore || 0).toFixed(1)}`;
+        return `<li><b>${state} ${escapeHtml(candidate.candidateId)}</b> ${escapeHtml(candidate.strategy)} — ${escapeHtml(scoreText)}${candidate.isValid ? '' : ` · ${escapeHtml(safeArray(candidate.validationErrors).join('; '))}`}</li>`;
+      }).join('')}</ul>
+    </article>`;
+  }).join('') : '<p>单候选兼容模式或尚无选优记录。</p>';
+}
+
+function renderChanges(changeSets) {
+  const patches = safeArray(changeSets);
+  $('#changeSets').innerHTML = patches.length ? patches.map(patch => `
+    <article class="change-set">
+      <header class="change-head">
+        <span class="role-avatar">${escapeHtml(initials(patch.authorRole))}</span>
+        <div><h3>${escapeHtml(patch.authorRole || 'DeveloperAgent')}</h3><p>${escapeHtml(patch.summary || patch.workItemId)}</p></div>
+        <span class="change-count">${safeArray(patch.changes).length} FILES</span>
+      </header>
+      ${safeArray(patch.changes).map(file => `
+        <details class="file-patch">
+          <summary><span class="operation ${String(file.operation || '').toLowerCase()}">${escapeHtml(file.operation)}</span><span>${escapeHtml(file.filePath)}</span><small>查看 DIFF ＋</small></summary>
+          <pre class="diff">${escapeHtml(file.unifiedDiff || file.reason || '无 Diff 内容')}</pre>
+        </details>`).join('')}
+    </article>`).join('') : '<p>没有产生代码变更。</p>';
+}
+
+function renderReviews(reviews) {
+  const items = safeArray(reviews);
+  $('#reviewSummary').textContent = `${items.filter(x => x.approved).length}/${items.length} 次审核通过`;
+  $('#reviewCards').innerHTML = items.length ? items.map((review, index) => `
+    <article class="review-card">
+      <div class="review-status"><b>${escapeHtml(review.reviewerRole || `Reviewer ${index + 1}`)}</b><span class="${review.approved ? 'approved' : 'rejected'}">${review.approved ? '✓ APPROVED' : '✕ CHANGES REQUESTED'}</span></div>
+      <p>${escapeHtml(review.summary || '未提供审核摘要')}</p>
+      ${safeArray(review.issues).length ? `<ul>${review.issues.map(issue => `<li><b>${escapeHtml(issue.filePath)}</b> ${escapeHtml(issue.problem)} — ${escapeHtml(issue.suggestion)}</li>`).join('')}</ul>` : '<p class="approved">未发现阻断问题</p>'}
+    </article>`).join('') : '<p>没有审核记录。</p>';
+}
+
+function renderValidation(validation) {
+  const commands = [['Restore', validation.restore], ['Build', validation.build], ['Test', validation.test]];
+  $('#validationCards').innerHTML = commands.map(([name, command]) => {
+    if (!command) return `<article class="validation-card"><header class="validation-head"><h3>${name}</h3><span>SKIPPED</span></header><pre class="command-output">没有执行记录</pre></article>`;
+    const success = command.isSuccess === true || isSucceeded(command.status);
+    const output = [command.standardOutput, command.standardError].filter(Boolean).join('\n');
+    return `<article class="validation-card"><header class="validation-head"><h3>${name}</h3><span class="${success ? '' : 'failed'}">${escapeHtml(command.status)}</span></header><div class="validation-meta"><span>EXIT ${command.exitCode ?? '-'}</span><span>${escapeHtml(command.duration || '')}</span></div><pre class="command-output">${escapeHtml(output || `${command.fileName || ''} ${command.arguments || ''}`)}</pre></article>`;
+  }).join('');
+}
+
+function downloadResult() {
+  if (!currentResult) return notify('当前没有可下载的结果。', true);
+  const blob = new Blob([JSON.stringify(currentResult, null, 2)], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `coding-agent-${currentResult.runId || 'result'}.json`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+async function copyRunId() {
+  if (!currentResult?.runId) return;
+  await navigator.clipboard.writeText(currentResult.runId);
+  notify('Run ID 已复制。');
+}
+
+async function copyConversationId() {
+  const conversationId = currentResult?.conversationId || elements.conversationId.value.trim();
+  if (!conversationId) return notify('当前没有会话 ID。', true);
+  await navigator.clipboard.writeText(conversationId);
+  notify('会话 ID 已复制；新任务填写该 ID 即可加入同一协作会话。');
+}
+
+async function restoreTabState() {
+  const activeJobId = readTabState('coding-agent:active-job');
+  if (activeJobId) {
+    try {
+      const job = await fetchJson(`/api/jobs/${activeJobId}`);
+      currentJobId = activeJobId;
+      if (job.isTerminal) {
+        removeTabState('coding-agent:active-job');
+        if (job.result) {
+          currentResult = job.result;
+          renderResult(job.result);
+          elements.sideStatus.textContent = '历史结果';
+          elements.sideStatusText.textContent = `JOB ${activeJobId}`;
+        }
+        return true;
+      }
+      startRunUi();
+      beginJob(job);
+      elements.logText.textContent = job.currentMessage || '已恢复后台任务连接。';
+      return true;
+    } catch (error) {
+      if (error?.status === 401) {
+        invalidateCredentialForError(error, 'Bearer 凭据无效或已轮换。');
+        return false;
+      }
+      if (error?.status === 404) removeTabState('coding-agent:active-job');
+    }
+  }
+
+  const lastJobId = readTabState('coding-agent:last-job');
+  if (!lastJobId || lastJobId === activeJobId) return false;
+  try {
+    const job = await fetchJson(`/api/jobs/${lastJobId}`);
+    currentJobId = lastJobId;
+    if (job.result) {
+      currentResult = job.result;
+      renderResult(job.result);
+      elements.sideStatus.textContent = '历史结果';
+      elements.sideStatusText.textContent = `JOB ${lastJobId}`;
+      return true;
+    }
+  } catch (error) {
+    if (error?.status === 401) invalidateCredentialForError(error, 'Bearer 凭据无效或已轮换。');
+    else if (error?.status === 404) removeTabState('coding-agent:last-job');
+  }
+  return false;
+}
+
+async function initializeControlPlane() {
+  await checkHealth();
+  if (await loadModelCatalog()) await restoreTabState();
+}
+
+elements.form.addEventListener('submit', runAgent);
+$('#downloadButton').addEventListener('click', downloadResult);
+$('#copyRunButton').addEventListener('click', copyRunId);
+$('#copyConversationButton').addEventListener('click', copyConversationId);
+elements.cancelButton.addEventListener('click', cancelCurrentJob);
+elements.retryButton.addEventListener('click', retryLastJob);
+elements.connectApiKeyButton.addEventListener('click', connectApiCredential);
+elements.clearApiKeyButton.addEventListener('click', clearApiCredential);
+elements.apiKey.addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+  void connectApiCredential();
+});
+$('#themeButton').addEventListener('click', () => document.body.classList.toggle('compact'));
+document.addEventListener('keydown', event => {
+  if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') elements.form.requestSubmit();
+});
+$$('.nav a').forEach(link => link.addEventListener('click', () => {
+  $$('.nav a').forEach(x => x.classList.remove('active'));
+  link.classList.add('active');
+}));
+
+elements.conversationId.value = readTabState('coding-agent:conversation-id') || '';
+setAuthState('unknown', '正在检测 API 是否要求凭据……');
+void initializeControlPlane();
+window.setInterval(checkHealth, 30000);
+window.setInterval(() => {
+  if (authState !== 'checking') void loadModelCatalog();
+}, 300000);
+window.addEventListener('beforeunload', stopJobEvents);
+
+

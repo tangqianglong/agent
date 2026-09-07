@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../CodingAgent.EventArchive/AssemblyInfo.cs" Link="AssemblyInfo.cs" />
+    <Compile Include="../CodingAgent.EventArchive/EventArchiveCreator.cs" Link="EventArchiveCreator.cs" />
+    <Compile Include="../CodingAgent.EventArchive/EventArchiveCrypto.cs" Link="EventArchiveCrypto.cs" />
+    <Compile Include="../CodingAgent.EventArchive/EventArchiveExceptions.cs" Link="EventArchiveExceptions.cs" />
+    <Compile Include="../CodingAgent.EventArchive/EventArchiveJson.cs" Link="EventArchiveJson.cs" />
+    <Compile Include="../CodingAgent.EventArchive/EventArchiveModels.cs" Link="EventArchiveModels.cs" />
+    <Compile Include="../CodingAgent.EventArchive/EventArchivePathSafety.cs" Link="EventArchivePathSafety.cs" />
+    <Compile Include="../CodingAgent.EventArchive/EventArchiveSource.cs" Link="EventArchiveSource.cs" />
+    <Compile Include="../CodingAgent.EventArchive/EventArchiveVerificationEvidence.cs" Link="EventArchiveVerificationEvidence.cs" />
+    <Compile Include="../CodingAgent.EventArchive/EventArchiveVerificationEvidenceCompatibilityPolicy.cs" Link="EventArchiveVerificationEvidenceCompatibilityPolicy.cs" />
+    <Compile Include="../CodingAgent.EventArchive/EventArchiveVerificationEvidenceVerifier.cs" Link="EventArchiveVerificationEvidenceVerifier.cs" />
+    <Compile Include="../CodingAgent.EventArchive/EventArchiveVerifier.cs" Link="EventArchiveVerifier.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../src/CodingAgent.Domain/CodingAgent.Domain.csproj" />
+    <ProjectReference Include="../CodingAgent.EventRetention.Core/CodingAgent.EventRetention.Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: coding-agent-workspace
+  namespace: coding-agent-system
+spec:
+  # The production platform must provide this reviewed CSI-backed StorageClass. The repository does
+  # not create or mutate cluster-scoped storage infrastructure; absence therefore leaves the claim
+  # Pending instead of silently selecting a changing default StorageClass.
+  storageClassName: coding-agent-workspace-rwop
+  # Developer-session cleanup custody is Worker-local. Until SQL-backed cleanup fencing exists,
+  # production storage must be attachable to only one Pod cluster-wide. The selected StorageClass
+  # must therefore be CSI-backed and support ReadWriteOncePod; do not downgrade this to RWO or RWX.
+  accessModes:
+    - ReadWriteOncePod
+  resources:
+    requests:
+      storage: 200Gi
+  volumeMode: Filesystem

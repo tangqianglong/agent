@@ -1,0 +1,450 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coding-agent-api
+  namespace: coding-agent-system
+  labels:
+    app.kubernetes.io/name: coding-agent
+    app.kubernetes.io/component: api
+  annotations:
+    coding-agent.openai.com/process-role: api
+spec:
+  # Replica ownership belongs exclusively to coding-agent-api HPA. Keeping this field absent
+  # prevents declarative re-apply from resetting a live autoscaled replica count.
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 900
+  minReadySeconds: 15
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: coding-agent
+      app.kubernetes.io/component: api
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: coding-agent
+        app.kubernetes.io/component: api
+    spec:
+      serviceAccountName: coding-agent-api
+      # Queue API replicas ahead of ordinary workloads without evicting existing Pods.
+      priorityClassName: coding-agent-api-critical
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 120
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        runAsGroup: 1654
+        fsGroup: 1654
+        fsGroupChangePolicy: OnRootMismatch
+        supplementalGroupsPolicy: Strict
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        kubernetes.io/os: linux
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    app.kubernetes.io/name: coding-agent
+                    app.kubernetes.io/component: api
+      # Production API replicas must occupy two independently eligible zones and nodes.
+      # Eligibility honors node selection and untolerated taints, while pod-template-hash keeps
+      # topology accounting revision-local during rolling updates. If either second domain is
+      # unavailable, fail closed with a Pending replica rather than silently co-locating both
+      # public/operator endpoints in one failure domain.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          minDomains: 2
+          topologyKey: topology.kubernetes.io/zone
+          whenUnsatisfiable: DoNotSchedule
+          nodeAffinityPolicy: Honor
+          nodeTaintsPolicy: Honor
+          matchLabelKeys:
+            - pod-template-hash
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: coding-agent
+              app.kubernetes.io/component: api
+        - maxSkew: 1
+          minDomains: 2
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeAffinityPolicy: Honor
+          nodeTaintsPolicy: Honor
+          matchLabelKeys:
+            - pod-template-hash
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: coding-agent
+              app.kubernetes.io/component: api
+      # Secret volumes are symlink-based and fsGroup-readable. Copy the dedicated API OTLP
+      # client identity into a private tmpfs as stable UID/GID 1654 regular files before startup.
+      initContainers:
+        - name: materialize-otlp-client-tls
+          image: registry.example.invalid/coding-agent-api@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -ceu
+            - |
+              source_directory=/var/run/coding-agent/otlp-client-source
+              destination_directory=/var/run/coding-agent/otlp-client
+              umask 077
+              test -d "${source_directory}"
+              test -d "${destination_directory}"
+              test -z "$(find "${destination_directory}" -mindepth 1 -maxdepth 1 -print -quit)"
+              for name in ca.pem cert.pem key.pem; do
+                source_path="${source_directory}/${name}"
+                destination_path="${destination_directory}/${name}"
+                test -f "${source_path}"
+                test -s "${source_path}"
+                install -m 0400 -- "${source_path}" "${destination_path}"
+                test -f "${destination_path}"
+                test ! -L "${destination_path}"
+                test "$(stat -c '%u:%g:%a' "${destination_path}")" = "1654:1654:400"
+              done
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+              ephemeral-storage: 1Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+              ephemeral-storage: 16Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1654
+            runAsGroup: 1654
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: otlp-client-tls-source
+              mountPath: /var/run/coding-agent/otlp-client-source
+              readOnly: true
+            - name: otlp-client-tls-material
+              mountPath: /var/run/coding-agent/otlp-client
+        - name: materialize-operator-server-tls
+          # Native sidecar: publish one pinned Kubernetes Secret generation into a private
+          # tmpfs, then atomically switch the current symlink. The application never mounts
+          # or traverses Kubernetes' projected Secret symlinks directly.
+          restartPolicy: Always
+          image: registry.example.invalid/coding-agent-api@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command:
+            - /usr/local/libexec/materialize-operator-tls
+          startupProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -ec
+                - |
+                  test -L /var/run/coding-agent/operator-server/current
+                  test -f /var/run/coding-agent/operator-server/current/cert.pem
+                  test -f /var/run/coding-agent/operator-server/current/key.pem
+                  test -f /var/run/coding-agent/operator-server/current/ca.pem
+                  test -f /var/run/coding-agent/operator-server/current/generation
+                  test "$(wc -c < /var/run/coding-agent/operator-server/current/generation)" -eq 65
+                  grep -Eq '^[0-9a-f]{64}$' /var/run/coding-agent/operator-server/current/generation
+            periodSeconds: 1
+            timeoutSeconds: 1
+            failureThreshold: 60
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+              ephemeral-storage: 1Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+              ephemeral-storage: 16Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1654
+            runAsGroup: 1654
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          volumeMounts:
+            - name: operator-server-tls-source
+              mountPath: /var/run/coding-agent/operator-server-source
+              readOnly: true
+            - name: operator-server-tls-material
+              mountPath: /var/run/coding-agent/operator-server
+      containers:
+        - name: coding-agent
+          # Mandatory replacement: publish and deploy only an attested application image digest.
+          image: registry.example.invalid/coding-agent-api@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          terminationMessagePolicy: FallbackToLogsOnError
+          envFrom:
+            - configMapRef:
+                name: coding-agent-config
+            - configMapRef:
+                name: coding-agent-api-config
+          env:
+            - name: AgentHost__Role
+              value: Api
+            - name: AgentJobs__WorkerId
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: OpenTelemetry__ServiceName
+              value: coding-agent-api
+            - name: OpenTelemetry__ServiceInstanceId
+              # The application appends a process-start UUID so a container restart inside the same Pod
+              # cannot reuse the previous process's service.instance.id.
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: AgentApi__Credentials__0__ApiKey
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: agent-api-credential-0-api-key
+            - name: AgentApi__Credentials__0__CredentialIdSha256
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: agent-api-credential-0-credential-id-sha256
+            - name: AgentApi__Credentials__0__TenantIdSha256
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: agent-api-credential-0-tenant-id-sha256
+            - name: AgentApi__Credentials__0__PrincipalIdSha256
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: agent-api-credential-0-principal-id-sha256
+            - name: AgentApi__Credentials__1__ApiKey
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: agent-api-credential-1-api-key
+            - name: AgentApi__Credentials__1__CredentialIdSha256
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: agent-api-credential-1-credential-id-sha256
+            - name: AgentApi__Credentials__1__TenantIdSha256
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: agent-api-credential-1-tenant-id-sha256
+            - name: AgentApi__Credentials__1__PrincipalIdSha256
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: agent-api-credential-1-principal-id-sha256
+            - name: AgentCommandApprovalOperator__Credentials__0__ApiKey
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: command-approval-operator-credential-0-api-key
+            - name: AgentCommandApprovalOperator__Credentials__0__CredentialIdSha256
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: command-approval-operator-credential-0-credential-id-sha256
+            - name: AgentCommandApprovalOperator__Credentials__0__ActorSha256
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: command-approval-operator-credential-0-actor-sha256
+            - name: AgentCommandApprovalOperator__Credentials__0__NotBeforeUtc
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: command-approval-operator-credential-0-not-before-utc
+            - name: AgentCommandApprovalOperator__Credentials__0__ExpiresAtUtc
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: command-approval-operator-credential-0-expires-at-utc
+            - name: AgentCommandApprovalOperator__Credentials__0__RevokedAtUtc
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: command-approval-operator-credential-0-revoked-at-utc
+                  optional: true
+            - name: SourceMutationLock__BindingSigningKeys__0
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: source-binding-signing-key
+            - name: SourceMutationLock__BindingSigningKeys__1
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: source-binding-signing-key-next
+                  optional: true
+            - name: ConnectionStrings__CodingAgent
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: sqlserver-api-connection-string
+            - name: ConnectionStrings__CodingAgentCommandApprovalOperator
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: sqlserver-command-approval-operator-connection-string
+            - name: OpenTelemetry__Otlp__Headers
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-api-secrets
+                  key: otlp-headers
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: management-http
+              containerPort: 8081
+              protocol: TCP
+            - name: operator-https
+              containerPort: 8443
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: management-http
+              httpHeaders:
+                - name: Host
+                  value: coding-agent.coding-agent-system.svc
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: management-http
+              httpHeaders:
+                - name: Host
+                  value: coding-agent.coding-agent-system.svc
+            periodSeconds: 10
+            timeoutSeconds: 7
+            failureThreshold: 3
+            successThreshold: 1
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: management-http
+              httpHeaders:
+                - name: Host
+                  value: coding-agent.coding-agent-system.svc
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          lifecycle:
+            preStop:
+              exec:
+                command: ["/bin/sh", "-ec", "sleep 15"]
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+              ephemeral-storage: 512Mi
+            limits:
+              cpu: "2"
+              memory: 2Gi
+              ephemeral-storage: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: temp
+              mountPath: /tmp
+            - name: otlp-client-tls-material
+              mountPath: /var/run/secrets/coding-agent/otlp-client
+              readOnly: true
+            - name: operator-server-tls-material
+              mountPath: /var/run/secrets/coding-agent/operator-server
+              readOnly: true
+            # Secret keys are mounted one file at a time so the application never traverses
+            # Kubernetes' symlink-based projected directory. subPath does not hot-reload: publish
+            # a new immutable, versioned object and roll both Deployments for every route change.
+            - name: deployment-route-artifacts
+              mountPath: /opt/coding-agent/deployment-route/evidence.json
+              subPath: evidence.json
+              readOnly: true
+            - name: deployment-route-artifacts
+              mountPath: /opt/coding-agent/deployment-route/signature.json
+              subPath: signature.json
+              readOnly: true
+            - name: deployment-route-artifacts
+              mountPath: /opt/coding-agent/deployment-route/trust-bundle.json
+              subPath: trust-bundle.json
+              readOnly: true
+            - name: deployment-route-artifacts
+              mountPath: /opt/coding-agent/deployment-route/replay-manifest.json
+              subPath: replay-manifest.json
+              readOnly: true
+      volumes:
+        - name: temp
+          emptyDir:
+            sizeLimit: 512Mi
+        # The source projection is visible only to the init container. Rotate by publishing a
+        # new immutable, versioned API identity Secret and rolling this Deployment.
+        - name: otlp-client-tls-source
+          secret:
+            secretName: coding-agent-api-otlp-client-tls-v0000
+            optional: false
+            defaultMode: 288
+            items:
+              - key: ca.pem
+                path: ca.pem
+                mode: 288
+              - key: cert.pem
+                path: cert.pem
+                mode: 288
+              - key: key.pem
+                path: key.pem
+                mode: 288
+        - name: otlp-client-tls-material
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Mi
+        # The mutable fixed-name operator Secret is projected only into the least-privileged native
+        # sidecar. Kubernetes updates ..data atomically; the sidecar pins one ..data target at a time.
+        - name: operator-server-tls-source
+          secret:
+            secretName: coding-agent-operator-server-tls
+            optional: false
+            defaultMode: 288
+            items:
+              - key: ca.pem
+                path: ca.pem
+                mode: 288
+              - key: cert.pem
+                path: cert.pem
+                mode: 288
+              - key: key.pem
+                path: key.pem
+                mode: 288
+        - name: operator-server-tls-material
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Mi
+        # External release automation must create this immutable, public-verification-material
+        # object. Change the versioned name to force a Pod-template rollout; never update it in place.
+        - name: deployment-route-artifacts
+          secret:
+            secretName: coding-agent-deployment-route-v0000
+            optional: false
+            defaultMode: 292

@@ -1,0 +1,116 @@
+{
+  "schema": "coding-agent-command-process-settlement-observability-policy/v1",
+  "policyId": "command-process-settlement",
+  "reviewedAsOf": "2026-09-01",
+  "scope": {
+    "meterName": "CodingAgent",
+    "meterVersion": "1.0.0",
+    "processRoles": [
+      "Worker"
+    ]
+  },
+  "pipeline": {
+    "transport": "otlp-grpc-mtls",
+    "metricExportIntervalSeconds": 60,
+    "metricTemporality": "Cumulative",
+    "backendMetricNameMappingRequired": true,
+    "maximumTelemetrySilenceSeconds": 180,
+    "silenceDisposition": "not-healthy"
+  },
+  "dimensions": {
+    "outcome": [
+      "terminated",
+      "termination-unconfirmed",
+      "output-read-limit-exceeded",
+      "output-drain-timeout",
+      "output-drain-failed",
+      "cleanup-completed",
+      "cleanup-failed",
+      "cleanup-timeout"
+    ]
+  },
+  "instrument": {
+    "name": "coding_agent.command_process_settlement.attempts",
+    "kind": "counter",
+    "unit": "{attempt}",
+    "allowedAttributes": [
+      "outcome"
+    ],
+    "semantics": "Bounded local command process termination, output-drain, and cleanup settlement observations."
+  },
+  "alerts": [
+    {
+      "id": "command-process-termination-unconfirmed",
+      "severity": "critical",
+      "match": {
+        "outcome": "termination-unconfirmed"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#66-command-process-settlement"
+    },
+    {
+      "id": "command-process-output-read-limit-exceeded",
+      "severity": "warning",
+      "match": {
+        "outcome": "output-read-limit-exceeded"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 300,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#66-command-process-settlement"
+    },
+    {
+      "id": "command-process-output-drain-timeout",
+      "severity": "critical",
+      "match": {
+        "outcome": "output-drain-timeout"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#66-command-process-settlement"
+    },
+    {
+      "id": "command-process-output-drain-failed",
+      "severity": "critical",
+      "match": {
+        "outcome": "output-drain-failed"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#66-command-process-settlement"
+    },
+    {
+      "id": "command-process-cleanup-failed",
+      "severity": "critical",
+      "match": {
+        "outcome": "cleanup-failed"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#66-command-process-settlement"
+    },
+    {
+      "id": "command-process-cleanup-timeout",
+      "severity": "critical",
+      "match": {
+        "outcome": "cleanup-timeout"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#66-command-process-settlement"
+    }
+  ],
+  "interpretationConstraints": [
+    "Metrics are observations, never process termination, output settlement, cleanup, or command-result authority.",
+    "A telemetry observer failure must not skip cleanup, replace a fixed command result, or stop later settlement observations.",
+    "Backend adapters must preserve only the reviewed outcome values and exact OTLP instrument mapping.",
+    "PID, process, container, workspace, command, argument, path, identity, exception, message, and free-form attributes are forbidden.",
+    "A local process exit does not prove remote container side effects are settled; durable reconciliation remains independent."
+  ]
+}

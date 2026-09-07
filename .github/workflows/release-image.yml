@@ -1,0 +1,1968 @@
+name: release-production-images
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NUGET_SIGNATURE_VERIFICATION: "true"
+  NUGET_CERT_REVOCATION_MODE: online
+  DOCKER_ACCEPTANCE_INSTANCE_ID: release-image-${{ github.run_id }}-${{ github.run_attempt }}
+
+concurrency:
+  group: release-production-images-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  quality-gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+    permissions:
+      contents: read
+    env:
+      BASH_ENV: ""
+      ENV: ""
+      SQL_SA_PASSWORD: "CodingAgent_Release_2026!Only"
+      NUGET_PACKAGES: ${{ github.workspace }}/.coding-agent-nuget-${{ github.run_id }}-${{ github.run_attempt }}-quality-gate/packages
+      NUGET_HTTP_CACHE_PATH: ${{ github.workspace }}/.coding-agent-nuget-${{ github.run_id }}-${{ github.run_attempt }}-quality-gate/http-cache
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest@sha256:0730f3689a6dcc33beaf8f466376ac056d7483a2272dcbd3bcc36d3a6df05437
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: "CodingAgent_Release_2026!Only"
+        ports:
+          - 1433:1433
+
+    steps:
+      - name: Require protected immutable SemVer tag
+        env:
+          RELEASE_REF: ${{ github.ref }}
+          RELEASE_REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          semver_tag='^refs/tags/v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          if [[ ! "${RELEASE_REF}" =~ ${semver_tag} ]]; then
+            echo "Release workflow requires a vMAJOR.MINOR.PATCH SemVer tag without build metadata; refusing ${RELEASE_REF}." >&2
+            exit 1
+          fi
+          release_version="${RELEASE_REF#refs/tags/v}"
+          if (( ${#release_version} > 128 )); then
+            echo "Release version cannot be represented by an OCI distribution tag: ${#release_version} characters exceeds 128." >&2
+            exit 1
+          fi
+          if [[ "${RELEASE_REF_PROTECTED}" != "true" ]]; then
+            echo "Release tag ${RELEASE_REF} is not protected by GitHub branch protection or a ruleset." >&2
+            exit 1
+          fi
+
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Validate repository text hygiene
+        run: python3 tools/ci/validate_repository_text_hygiene.py .
+
+      - name: Validate fail-closed Trivy installation contract
+        run: |
+          python3 tools/ci/validate_trivy_install_contract.py .
+          python3 -m unittest tools.ci.tests.test_trivy_install_contract
+
+      - name: Validate deterministic .NET SDK identity
+        run: python3 tools/ci/validate_dotnet_sdk_identity.py .
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          global-json-file: global.json
+
+      # v5, pinned to an immutable commit.
+      - name: Install Node.js for browser control-plane contract tests
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: "24.12.0"
+          check-latest: false
+          package-manager-cache: false
+
+      - name: Validate browser control-plane JavaScript contracts
+        run: |
+          node --check src/CodingAgent.Api/wwwroot/sse-event-contract.js
+          node --check src/CodingAgent.Api/wwwroot/app.js
+          node --test tools/ci/tests/browser_sse_event_contract.test.cjs
+
+      - name: Wait for SQL Server
+        run: |
+          for attempt in $(seq 1 90); do
+            if (echo > /dev/tcp/127.0.0.1/1433) >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "SQL Server did not become reachable within 180 seconds." >&2
+          exit 1
+
+      - name: Prepare fresh NuGet restore caches
+        run: |
+          set -euo pipefail
+          cache_root="${NUGET_PACKAGES%/packages}"
+          expected_root="${GITHUB_WORKSPACE}/.coding-agent-nuget-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+          if [[ "${cache_root}" != "${expected_root}" || "${NUGET_HTTP_CACHE_PATH}" != "${cache_root}/http-cache" ]]; then
+            echo "NuGet cache paths do not match the required run/job-isolated root." >&2
+            exit 1
+          fi
+          if [[ -e "${cache_root}" || -L "${cache_root}" ]]; then
+            echo "NuGet cache root already exists; refusing ambient cache reuse: ${cache_root}" >&2
+            exit 1
+          fi
+          install -d -m 0700 -- "${cache_root}"
+          install -d -m 0700 -- "${NUGET_PACKAGES}" "${NUGET_HTTP_CACHE_PATH}"
+          if [[ ! -d "${NUGET_PACKAGES}" || -L "${NUGET_PACKAGES}" || ! -d "${NUGET_HTTP_CACHE_PATH}" || -L "${NUGET_HTTP_CACHE_PATH}" ]]; then
+            echo "NuGet cache paths must be private regular directories." >&2
+            exit 1
+          fi
+
+      - name: Validate NuGet restore invocation boundary
+        run: python3 tools/ci/validate_nuget_restore_boundary.py .
+
+      - name: Restore release source
+        run: dotnet restore CodingAgent.slnx --nologo --configfile NuGet.Config --locked-mode --no-http-cache
+
+      - name: Reject vulnerable NuGet dependencies
+        run: |
+          mkdir -p artifacts
+          dotnet list CodingAgent.slnx package --vulnerable --include-transitive --format json \
+            > artifacts/release-nuget-vulnerability-audit.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("artifacts/release-nuget-vulnerability-audit.json").read_text())
+          findings = []
+
+          def visit(value, project="unknown"):
+              if isinstance(value, dict):
+                  project = value.get("path", project)
+                  vulnerabilities = value.get("vulnerabilities")
+                  if vulnerabilities:
+                      findings.append((project, value.get("id", "unknown"), vulnerabilities))
+                  for child in value.values():
+                      visit(child, project)
+              elif isinstance(value, list):
+                  for child in value:
+                      visit(child, project)
+
+          visit(report)
+          if findings:
+              for project, package, vulnerabilities in findings:
+                  print(f"{project}: {package}: {vulnerabilities}")
+              raise SystemExit("Release NuGet vulnerability gate failed.")
+          print("Release NuGet vulnerability gate passed.")
+          PY
+
+      - name: Verify formatting
+        run: dotnet format CodingAgent.slnx --verify-no-changes --no-restore
+
+      - name: Build release source with warnings as errors
+        run: dotnet build CodingAgent.slnx --configuration Release --no-restore --nologo -warnaserror
+
+      - name: Run mandatory SQL-backed release tests
+        env:
+          CODING_AGENT_REQUIRE_SQL_TESTS: "true"
+          CODING_AGENT_SQL_TEST_MASTER_CONNECTION: "Server=127.0.0.1,1433;Database=master;User Id=sa;Password=${{ env.SQL_SA_PASSWORD }};Encrypt=false;TrustServerCertificate=true;Connect Timeout=30"
+        run: >-
+          dotnet test CodingAgent.slnx --configuration Release --no-build --no-restore --nologo
+          --logger "console;verbosity=minimal"
+
+      - name: Run release validator regression tests
+        run: python3 -m unittest discover -s tools/ci/tests -p "test_*.py"
+
+      - name: Validate backend-neutral observability alert policy contract
+        run: python3 tools/ci/validate_observability_alert_policy.py .
+
+      - name: Validate SQL deadlock retry observability policy contract
+        run: python3 tools/ci/validate_sql_deadlock_observability_policy.py .
+
+      - name: Validate authoritative reaper outcome observability policy contract
+        run: python3 tools/ci/validate_reaper_outcome_observability_policy.py .
+
+      - name: Validate durable-command lifecycle observability policy contract
+        run: python3 tools/ci/validate_durable_command_lifecycle_observability_policy.py .
+
+      - name: Validate command process settlement observability policy contract
+        run: python3 tools/ci/validate_command_process_settlement_observability_policy.py .
+
+      - name: Validate durable lease-loss observability policy contract
+        run: python3 tools/ci/validate_durable_lease_loss_observability_policy.py .
+
+      - name: Validate job-run completion observability policy contract
+        run: python3 tools/ci/validate_job_run_completion_observability_policy.py .
+      - name: Validate queue-wait observability policy
+        run: python3 tools/ci/validate_queue_wait_observability_policy.py .
+      - name: Validate restricted-workspace materialization observability policy
+        run: python3 tools/ci/validate_restricted_workspace_materialization_observability_policy.py .
+
+      - name: Validate restricted-workspace materialization live acceptance evidence contract
+        run: python3 tools/ci/validate_restricted_workspace_materialization_live_acceptance.py .
+
+      - name: Validate restricted-workspace materialization live attestation provenance contract
+        run: python3 tools/ci/validate_restricted_workspace_materialization_live_attestation.py .
+
+      - name: Validate job-submission observability policy
+        run: python3 tools/ci/validate_job_submission_observability_policy.py .
+
+      - name: Validate run-recovery observability policy
+        run: python3 tools/ci/validate_run_recovery_observability_policy.py .
+
+      - name: Validate multi-plane telemetry pipeline health policy contract
+        run: python3 tools/ci/validate_telemetry_pipeline_health_policy.py .
+
+      - name: Validate listener connection admission alert policy contract
+        run: python3 tools/ci/validate_listener_connection_admission_policy.py .
+
+      - name: Validate API failure-domain availability policy contract
+        run: python3 tools/ci/validate_api_failure_domain_availability_policy.py .
+
+      - name: Validate API failure-domain live acceptance evidence contract
+        run: python3 tools/ci/validate_api_failure_domain_live_acceptance.py .
+
+      - name: Validate SQL HA/DR live acceptance evidence contract
+        run: python3 tools/ci/validate_sql_ha_dr_live_acceptance.py .
+
+      - name: Validate namespace resource governance policy contract
+        run: python3 tools/ci/validate_namespace_resource_governance_policy.py .
+
+      - name: Validate namespace ResourceQuota alert policy contract
+        run: python3 tools/ci/validate_namespace_resource_governance_alert_policy.py .
+
+      - name: Validate namespace governance live acceptance evidence contract
+        run: python3 tools/ci/validate_namespace_resource_governance_live_acceptance.py .
+
+      - name: Validate egress proxy live acceptance evidence contract
+        run: python3 tools/ci/validate_egress_proxy_live_acceptance.py .
+
+      - name: Validate Collector persistent-queue reliable-delivery adapter contract
+        run: python3 tools/ci/validate_collector_reliable_delivery_policy.py .
+
+      - name: Validate release pushed-digest production-gate contract
+        run: python3 tools/ci/validate_release_production_gate.py .github/workflows/release-image.yml
+
+      - name: Lint GitHub Actions workflows with checksum-pinned actionlint
+        run: bash tools/ci/lint_github_actions.sh .
+
+      - name: Lint production shell scripts with checksum-pinned ShellCheck
+        run: bash tools/ci/lint_shell_scripts.sh .
+
+      - name: Validate Kubernetes v1.36 production manifest contract
+        env:
+          CODING_AGENT_KUBERNETES_TOOL_CACHE: ${{ runner.temp }}/coding-agent-kubernetes-tool-cache
+          CODING_AGENT_KUBERNETES_ARTIFACT_ATTEMPT_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+        run: bash tools/ci/validate_kubernetes_manifests.sh .
+
+      - name: Finalize and verify Kubernetes manifest evidence
+        id: kubernetes_artifact_upload_contract
+        if: always()
+        env:
+          CODING_AGENT_KUBERNETES_ARTIFACT_ATTEMPT_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+        run: >-
+          python3 tools/ci/kubernetes_artifact_contract.py finalize
+          --repository-root .
+          --attempt-id "${CODING_AGENT_KUBERNETES_ARTIFACT_ATTEMPT_ID}"
+
+      - name: Validate Kubernetes v1.36 real API server admission
+        env:
+          CODING_AGENT_KUBERNETES_CLUSTER_ADMISSION_ARTIFACT_ATTEMPT_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-cluster-admission
+        run: bash tools/ci/validate_kubernetes_cluster_admission.sh .
+
+      - name: Finalize and verify Kubernetes cluster admission evidence
+        id: kubernetes_cluster_admission_artifact_upload_contract
+        if: always()
+        env:
+          CODING_AGENT_KUBERNETES_CLUSTER_ADMISSION_ARTIFACT_ATTEMPT_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-cluster-admission
+        run: >-
+          python3 tools/ci/kubernetes_cluster_admission_artifact_contract.py finalize
+          --repository-root .
+          --attempt-id "${CODING_AGENT_KUBERNETES_CLUSTER_ADMISSION_ARTIFACT_ATTEMPT_ID}"
+
+      - name: Validate immutable Ubuntu snapshot package contract
+        run: python3 tools/ci/validate_ubuntu_snapshot_contract.py .
+
+      - name: Upload release quality evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-quality-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/release-nuget-vulnerability-audit.json
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 30
+
+      - name: Upload verified Kubernetes cluster admission evidence
+        if: always() && steps.kubernetes_cluster_admission_artifact_upload_contract.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-quality-kubernetes-cluster-admission-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/kubernetes-cluster-admission/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 30
+
+      - name: Upload verified Kubernetes manifest evidence
+        if: always() && steps.kubernetes_artifact_upload_contract.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-quality-kubernetes-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/kubernetes/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 30
+
+  publish:
+    needs: quality-gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+    permissions:
+      contents: read
+      # Push only untagged candidates consumed by downstream gates.
+      # Promote only the already-verified digest to the immutable tag.
+      packages: write # Push only untagged candidates consumed by downstream gates.
+    env:
+      BASH_ENV: ""
+      ENV: ""
+      # Buildx creates default provenance unless it is disabled explicitly. Production
+      # attestations are generated only after the exact pushed sandbox digest passes.
+      BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
+      UBUNTU_SNAPSHOT: "20260819T000000Z"
+      UBUNTU_BASE_SOURCES_SHA256: "9a4af756e974a7a6b0a447705d1d12366cfa4d860d8722b652d69d8e1b44e34f"
+      CA_CERTIFICATES_VERSION: "20260601~24.04.1"
+      GIT_VERSION: "1:2.43.0-1ubuntu7.3"
+      UTIL_LINUX_VERSION: "2.39.3-9ubuntu6.5"
+    outputs:
+      app_image: ${{ steps.image.outputs.app }}
+      app_digest: ${{ steps.app-build.outputs.digest }}
+      sandbox_image: ${{ steps.image.outputs.sandbox }}
+      sandbox_digest: ${{ steps.sandbox-build.outputs.digest }}
+      evidence_artifact_id: ${{ steps.upload-pushed-candidate-evidence.outputs.artifact-id }}
+      evidence_artifact_digest: ${{ steps.upload-pushed-candidate-evidence.outputs.artifact-digest }}
+      trivy_tooling_artifact_id: ${{ steps.upload-trivy-tooling.outputs.artifact-id }}
+      trivy_tooling_artifact_digest: ${{ steps.upload-trivy-tooling.outputs.artifact-digest }}
+
+    steps:
+      - name: Check out release source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+
+      - name: Prepare exact Trivy installer tooling artifact
+        run: |
+          set -euo pipefail
+          install -d -m 0700 -- artifacts/release-trivy-tooling
+          cp --no-clobber -- tools/ci/install_verified_trivy.sh artifacts/release-trivy-tooling/install_verified_trivy.sh
+          cp --no-clobber -- tools/ci/extract_verified_tool_archive.py artifacts/release-trivy-tooling/extract_verified_tool_archive.py
+          printf '%s  %s\n' "a29d7d3eba9d436487e0c0989afea5980db28fe61e22ecf5d0fe68eaa2492607" artifacts/release-trivy-tooling/install_verified_trivy.sh | sha256sum --check --strict --status -
+          printf '%s  %s\n' "c053fa468ac28351510189022c236e7b25d644f01027b8e76788bec43b9d8485" artifacts/release-trivy-tooling/extract_verified_tool_archive.py | sha256sum --check --strict --status -
+
+      - name: Upload exact Trivy installer tooling
+        id: upload-trivy-tooling
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-trivy-tooling-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/release-trivy-tooling/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 1
+
+      - name: Derive immutable source build metadata
+        id: source
+        run: |
+          set -euo pipefail
+          source_commit="$(git rev-parse --verify 'HEAD^{commit}')"
+          if [[ ! "${source_commit}" =~ ^[0-9a-f]{40}$ || "${source_commit}" != "${GITHUB_SHA}" ]]; then
+            echo "Checked-out source commit does not exactly match the release event commit: ${source_commit} != ${GITHUB_SHA}." >&2
+            exit 1
+          fi
+
+          source_date_epoch="$(git show --no-patch --format=%ct "${source_commit}")"
+          if [[ ! "${source_date_epoch}" =~ ^[1-9][0-9]{8,11}$ ]]; then
+            echo "Release commit has an invalid SOURCE_DATE_EPOCH: ${source_date_epoch}." >&2
+            exit 1
+          fi
+          source_created="$(date --utc --date="@${source_date_epoch}" +'%Y-%m-%dT%H:%M:%SZ')"
+          if [[ "$(date --utc --date="${source_created}" +%s)" != "${source_date_epoch}" ]]; then
+            echo "Release commit timestamp did not round-trip through canonical UTC form." >&2
+            exit 1
+          fi
+
+          echo "commit=${source_commit}" >> "${GITHUB_OUTPUT}"
+          echo "source-date-epoch=${source_date_epoch}" >> "${GITHUB_OUTPUT}"
+          echo "created=${source_created}" >> "${GITHUB_OUTPUT}"
+
+      - name: Compute lowercase registry names
+        id: image
+        run: |
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "app=${repository}" >> "${GITHUB_OUTPUT}"
+          echo "sandbox=${repository}-sandbox" >> "${GITHUB_OUTPUT}"
+
+      - name: Start primary explicit entitlement-free BuildKit daemon
+        id: buildkit-primary
+        env:
+          BUILDKIT_CONTAINER: coding-agent-primary-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py start
+          --container "${BUILDKIT_CONTAINER}"
+          --github-output "${GITHUB_OUTPUT}"
+
+      - name: Set up primary remote Docker Buildx client
+        id: buildx-primary
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        with:
+          version: v0.36.1
+          name: coding-agent-primary-${{ github.run_id }}-${{ github.run_attempt }}
+          driver: remote
+          endpoint: docker-container://${{ steps.buildkit-primary.outputs.container }}
+          use: false
+          install: false
+          cache-binary: false
+          cleanup: true
+
+      - name: Verify primary remote BuildKit entitlement boundary
+        env:
+          BUILDKIT_CONTAINER: ${{ steps.buildkit-primary.outputs.container }}
+          BUILDX_BUILDER: ${{ steps.buildx-primary.outputs.name }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py verify
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+          --workspace "${GITHUB_WORKSPACE}"
+          --evidence-dir artifacts/published-images
+          --label primary
+
+      - name: Log in to GHCR for publish
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push untagged unattested app candidate by digest
+        id: app-build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          builder: ${{ steps.buildx-primary.outputs.name }}
+          context: .
+          file: Dockerfile
+          outputs: type=image,name=${{ steps.image.outputs.app }},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true,oci-mediatypes=true,compatibility-version=30
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.created=${{ steps.source.outputs.created }}
+            io.coding-agent.build.ubuntu-snapshot=${{ env.UBUNTU_SNAPSHOT }}
+            io.coding-agent.build.ubuntu-packages=ca-certificates=${{ env.CA_CERTIFICATES_VERSION }};git=${{ env.GIT_VERSION }}
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          no-cache: true
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.source.outputs.source-date-epoch }}
+            UBUNTU_SNAPSHOT=${{ env.UBUNTU_SNAPSHOT }}
+            UBUNTU_BASE_SOURCES_SHA256=${{ env.UBUNTU_BASE_SOURCES_SHA256 }}
+            CA_CERTIFICATES_VERSION=${{ env.CA_CERTIFICATES_VERSION }}
+            GIT_VERSION=${{ env.GIT_VERSION }}
+            VCS_REF=${{ steps.source.outputs.commit }}
+            BUILD_DATE=${{ steps.source.outputs.created }}
+            VERSION=${{ github.ref_name }}
+            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Build and push untagged unattested sandbox candidate by digest
+        id: sandbox-build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          builder: ${{ steps.buildx-primary.outputs.name }}
+          context: .
+          file: Dockerfile.sandbox
+          outputs: type=image,name=${{ steps.image.outputs.sandbox }},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true,oci-mediatypes=true,compatibility-version=30
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.created=${{ steps.source.outputs.created }}
+            org.opencontainers.image.title=Coding Agent Command Sandbox
+            io.coding-agent.build.ubuntu-snapshot=${{ env.UBUNTU_SNAPSHOT }}
+            io.coding-agent.build.ubuntu-packages=util-linux=${{ env.UTIL_LINUX_VERSION }}
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          no-cache: true
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.source.outputs.source-date-epoch }}
+            UBUNTU_SNAPSHOT=${{ env.UBUNTU_SNAPSHOT }}
+            UBUNTU_BASE_SOURCES_SHA256=${{ env.UBUNTU_BASE_SOURCES_SHA256 }}
+            UTIL_LINUX_VERSION=${{ env.UTIL_LINUX_VERSION }}
+
+      - name: Start independent reproducibility explicit entitlement-free BuildKit daemon
+        id: buildkit-repro
+        env:
+          BUILDKIT_CONTAINER: coding-agent-repro-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py start
+          --container "${BUILDKIT_CONTAINER}"
+          --github-output "${GITHUB_OUTPUT}"
+
+      - name: Set up independent reproducibility remote Docker Buildx client
+        id: buildx-repro
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        with:
+          version: v0.36.1
+          name: coding-agent-repro-${{ github.run_id }}-${{ github.run_attempt }}
+          driver: remote
+          endpoint: docker-container://${{ steps.buildkit-repro.outputs.container }}
+          use: false
+          install: false
+          cache-binary: false
+          cleanup: true
+
+      - name: Verify independent reproducibility remote BuildKit entitlement boundary
+        env:
+          BUILDKIT_CONTAINER: ${{ steps.buildkit-repro.outputs.container }}
+          BUILDX_BUILDER: ${{ steps.buildx-repro.outputs.name }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py verify
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+          --workspace "${GITHUB_WORKSPACE}"
+          --evidence-dir artifacts/published-images
+          --label repro
+
+      - name: Rebuild and push app candidate with independent builder and no cache
+        id: app-rebuild
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          builder: ${{ steps.buildx-repro.outputs.name }}
+          context: .
+          file: Dockerfile
+          outputs: type=image,name=${{ steps.image.outputs.app }},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true,oci-mediatypes=true,compatibility-version=30
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.created=${{ steps.source.outputs.created }}
+            io.coding-agent.build.ubuntu-snapshot=${{ env.UBUNTU_SNAPSHOT }}
+            io.coding-agent.build.ubuntu-packages=ca-certificates=${{ env.CA_CERTIFICATES_VERSION }};git=${{ env.GIT_VERSION }}
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          no-cache: true
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.source.outputs.source-date-epoch }}
+            UBUNTU_SNAPSHOT=${{ env.UBUNTU_SNAPSHOT }}
+            UBUNTU_BASE_SOURCES_SHA256=${{ env.UBUNTU_BASE_SOURCES_SHA256 }}
+            CA_CERTIFICATES_VERSION=${{ env.CA_CERTIFICATES_VERSION }}
+            GIT_VERSION=${{ env.GIT_VERSION }}
+            VCS_REF=${{ steps.source.outputs.commit }}
+            BUILD_DATE=${{ steps.source.outputs.created }}
+            VERSION=${{ github.ref_name }}
+            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Rebuild and push sandbox candidate with independent builder and no cache
+        id: sandbox-rebuild
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          builder: ${{ steps.buildx-repro.outputs.name }}
+          context: .
+          file: Dockerfile.sandbox
+          outputs: type=image,name=${{ steps.image.outputs.sandbox }},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true,oci-mediatypes=true,compatibility-version=30
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.commit }}
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.created=${{ steps.source.outputs.created }}
+            org.opencontainers.image.title=Coding Agent Command Sandbox
+            io.coding-agent.build.ubuntu-snapshot=${{ env.UBUNTU_SNAPSHOT }}
+            io.coding-agent.build.ubuntu-packages=util-linux=${{ env.UTIL_LINUX_VERSION }}
+          platforms: linux/amd64
+          provenance: false
+          sbom: false
+          no-cache: true
+          build-args: |
+            SOURCE_DATE_EPOCH=${{ steps.source.outputs.source-date-epoch }}
+            UBUNTU_SNAPSHOT=${{ env.UBUNTU_SNAPSHOT }}
+            UBUNTU_BASE_SOURCES_SHA256=${{ env.UBUNTU_BASE_SOURCES_SHA256 }}
+            UTIL_LINUX_VERSION=${{ env.UTIL_LINUX_VERSION }}
+
+      - name: Verify independent no-cache rebuild digest equality
+        env:
+          PRIMARY_BUILDER: ${{ steps.buildx-primary.outputs.name }}
+          REPRO_BUILDER: ${{ steps.buildx-repro.outputs.name }}
+          APP_IMAGE: ${{ steps.image.outputs.app }}
+          APP_PRIMARY_DIGEST: ${{ steps.app-build.outputs.digest }}
+          APP_REBUILD_DIGEST: ${{ steps.app-rebuild.outputs.digest }}
+          SANDBOX_IMAGE: ${{ steps.image.outputs.sandbox }}
+          SANDBOX_PRIMARY_DIGEST: ${{ steps.sandbox-build.outputs.digest }}
+          SANDBOX_REBUILD_DIGEST: ${{ steps.sandbox-rebuild.outputs.digest }}
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+          SOURCE_DATE_EPOCH: ${{ steps.source.outputs.source-date-epoch }}
+          SOURCE_CREATED: ${{ steps.source.outputs.created }}
+          BUILDKIT_IMAGE: moby/buildkit:v0.32.2@sha256:28a898719c18a33f4e8000685287fa36fd0dd9560c6440227d3a732d79bb41d8
+          UBUNTU_SNAPSHOT: ${{ env.UBUNTU_SNAPSHOT }}
+          UBUNTU_BASE_SOURCES_SHA256: ${{ env.UBUNTU_BASE_SOURCES_SHA256 }}
+          CA_CERTIFICATES_VERSION: ${{ env.CA_CERTIFICATES_VERSION }}
+          GIT_VERSION: ${{ env.GIT_VERSION }}
+          UTIL_LINUX_VERSION: ${{ env.UTIL_LINUX_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/published-images
+
+          validate_builder() {
+            local label="$1"
+            local builder="$2"
+            if [[ ! "${builder}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$ ]]; then
+              echo "${label} builder has an unsafe or empty name: ${builder}" >&2
+              exit 1
+            fi
+          }
+
+          validate_digest() {
+            local label="$1"
+            local digest="$2"
+            if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "${label} is not an exact lower-case sha256 digest: ${digest}" >&2
+              exit 1
+            fi
+          }
+
+          validate_builder primary "${PRIMARY_BUILDER}"
+          validate_builder reproducibility "${REPRO_BUILDER}"
+          if [[ "${PRIMARY_BUILDER}" == "${REPRO_BUILDER}" ]]; then
+            echo "Primary and reproducibility builds unexpectedly resolved to the same builder." >&2
+            exit 1
+          fi
+          validate_digest app-primary "${APP_PRIMARY_DIGEST}"
+          validate_digest app-rebuild "${APP_REBUILD_DIGEST}"
+          validate_digest sandbox-primary "${SANDBOX_PRIMARY_DIGEST}"
+          validate_digest sandbox-rebuild "${SANDBOX_REBUILD_DIGEST}"
+
+          docker buildx inspect --bootstrap "${PRIMARY_BUILDER}" > artifacts/published-images/primary-builder-inspect.txt
+          docker buildx inspect --bootstrap "${REPRO_BUILDER}" > artifacts/published-images/repro-builder-inspect.txt
+
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          app_equal = os.environ["APP_PRIMARY_DIGEST"] == os.environ["APP_REBUILD_DIGEST"]
+          sandbox_equal = os.environ["SANDBOX_PRIMARY_DIGEST"] == os.environ["SANDBOX_REBUILD_DIGEST"]
+          evidence = {
+              "schema": "coding-agent-build-reproducibility/v2",
+              "source": {
+                  "commit": os.environ["SOURCE_COMMIT"],
+                  "sourceDateEpoch": int(os.environ["SOURCE_DATE_EPOCH"]),
+                  "created": os.environ["SOURCE_CREATED"],
+              },
+              "ubuntuApt": {
+                  "snapshot": os.environ["UBUNTU_SNAPSHOT"],
+                  "baseSourcesSha256": os.environ["UBUNTU_BASE_SOURCES_SHA256"],
+                  "source": f'https://snapshot.ubuntu.com/ubuntu/{os.environ["UBUNTU_SNAPSHOT"]}/',
+                  "manifestPath": "/usr/share/coding-agent/manifests/ubuntu-packages.tsv",
+                  "signatureVerificationDisabled": False,
+                  "checkValidUntil": True,
+                  "appRequestedPackages": {
+                      "ca-certificates": os.environ["CA_CERTIFICATES_VERSION"],
+                      "git": os.environ["GIT_VERSION"],
+                  },
+                  "sandboxRequestedPackages": {
+                      "util-linux": os.environ["UTIL_LINUX_VERSION"],
+                  },
+              },
+              "builder": {
+                  "buildxVersion": "v0.36.1",
+                  "buildkitImage": os.environ["BUILDKIT_IMAGE"],
+                  "primary": os.environ["PRIMARY_BUILDER"],
+                  "rebuild": os.environ["REPRO_BUILDER"],
+                  "independentBuildersVerified": os.environ["PRIMARY_BUILDER"] != os.environ["REPRO_BUILDER"],
+                  "noCacheRebuild": True,
+                  "platform": "linux/amd64",
+                  "rewriteTimestamp": True,
+                  "ociMediaTypes": True,
+                  "compatibilityVersion": "30",
+              },
+              "app": {
+                  "image": os.environ["APP_IMAGE"],
+                  "primaryDigest": os.environ["APP_PRIMARY_DIGEST"],
+                  "rebuildDigest": os.environ["APP_REBUILD_DIGEST"],
+                  "digestEqualityVerified": app_equal,
+              },
+              "sandbox": {
+                  "image": os.environ["SANDBOX_IMAGE"],
+                  "primaryDigest": os.environ["SANDBOX_PRIMARY_DIGEST"],
+                  "rebuildDigest": os.environ["SANDBOX_REBUILD_DIGEST"],
+                  "digestEqualityVerified": sandbox_equal,
+              },
+              "digestEqualityVerified": app_equal and sandbox_equal,
+              "scope": "One same-runner, same-checkout, same-registry-snapshot comparison; not cross-time bit-for-bit reproducibility.",
+          }
+          Path("artifacts/published-images/reproducibility.json").write_text(
+              json.dumps(evidence, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          if not evidence["digestEqualityVerified"]:
+              raise SystemExit("Independent no-cache rebuild digest mismatch; refusing registry inspection, scanning, signing, or promotion.")
+          PY
+
+      - name: Validate pushed digest identities and registry availability
+        env:
+          APP_IMAGE: ${{ steps.image.outputs.app }}
+          APP_DIGEST: ${{ steps.app-build.outputs.digest }}
+          APP_REBUILD_DIGEST: ${{ steps.app-rebuild.outputs.digest }}
+          SANDBOX_IMAGE: ${{ steps.image.outputs.sandbox }}
+          SANDBOX_DIGEST: ${{ steps.sandbox-build.outputs.digest }}
+          SANDBOX_REBUILD_DIGEST: ${{ steps.sandbox-rebuild.outputs.digest }}
+          PRIMARY_BUILDER: ${{ steps.buildx-primary.outputs.name }}
+          REPRO_BUILDER: ${{ steps.buildx-repro.outputs.name }}
+          SOURCE_COMMIT: ${{ steps.source.outputs.commit }}
+          SOURCE_DATE_EPOCH: ${{ steps.source.outputs.source-date-epoch }}
+          SOURCE_CREATED: ${{ steps.source.outputs.created }}
+          BUILDKIT_IMAGE: moby/buildkit:v0.32.2@sha256:28a898719c18a33f4e8000685287fa36fd0dd9560c6440227d3a732d79bb41d8
+          UBUNTU_SNAPSHOT: ${{ env.UBUNTU_SNAPSHOT }}
+          UBUNTU_BASE_SOURCES_SHA256: ${{ env.UBUNTU_BASE_SOURCES_SHA256 }}
+          CA_CERTIFICATES_VERSION: ${{ env.CA_CERTIFICATES_VERSION }}
+          GIT_VERSION: ${{ env.GIT_VERSION }}
+          UTIL_LINUX_VERSION: ${{ env.UTIL_LINUX_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/published-images
+
+          validate_subject() {
+            local name="$1"
+            local image="$2"
+            local digest="$3"
+            if [[ "${image}" != ghcr.io/* || "${image}" != "${image,,}" || "${image}" == *[[:space:]@]* ]]; then
+              echo "${name} image repository is not a bounded lower-case GHCR name: ${image}" >&2
+              exit 1
+            fi
+            if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "${name} build did not return an exact lower-case sha256 digest: ${digest}" >&2
+              exit 1
+            fi
+            docker buildx imagetools inspect "${image}@${digest}" > "artifacts/published-images/${name}-registry-inspect.txt"
+          }
+
+          validate_subject app "${APP_IMAGE}" "${APP_DIGEST}"
+          validate_subject sandbox "${SANDBOX_IMAGE}" "${SANDBOX_DIGEST}"
+
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          source_date_epoch = os.environ["SOURCE_DATE_EPOCH"]
+          if not source_date_epoch.isdigit() or int(source_date_epoch) <= 0:
+              raise SystemExit("Published-image evidence received an invalid SOURCE_DATE_EPOCH.")
+          app_equal = os.environ["APP_DIGEST"] == os.environ["APP_REBUILD_DIGEST"]
+          sandbox_equal = os.environ["SANDBOX_DIGEST"] == os.environ["SANDBOX_REBUILD_DIGEST"]
+          builders_independent = os.environ["PRIMARY_BUILDER"] != os.environ["REPRO_BUILDER"]
+          if not (app_equal and sandbox_equal and builders_independent):
+              raise SystemExit("Published-image evidence cannot be emitted without independent builder digest equality.")
+
+          subjects = {
+              "schema": "coding-agent-published-image-subjects/v4",
+              "source": {
+                  "commit": os.environ["SOURCE_COMMIT"],
+                  "sourceDateEpoch": int(source_date_epoch),
+                  "created": os.environ["SOURCE_CREATED"],
+              },
+              "ubuntuApt": {
+                  "snapshot": os.environ["UBUNTU_SNAPSHOT"],
+                  "baseSourcesSha256": os.environ["UBUNTU_BASE_SOURCES_SHA256"],
+                  "source": f'https://snapshot.ubuntu.com/ubuntu/{os.environ["UBUNTU_SNAPSHOT"]}/',
+                  "manifestPath": "/usr/share/coding-agent/manifests/ubuntu-packages.tsv",
+                  "signatureVerificationDisabled": False,
+                  "checkValidUntil": True,
+                  "appRequestedPackages": {
+                      "ca-certificates": os.environ["CA_CERTIFICATES_VERSION"],
+                      "git": os.environ["GIT_VERSION"],
+                  },
+                  "sandboxRequestedPackages": {
+                      "util-linux": os.environ["UTIL_LINUX_VERSION"],
+                  },
+              },
+              "builder": {
+                  "buildxVersion": "v0.36.1",
+                  "buildkitImage": os.environ["BUILDKIT_IMAGE"],
+                  "primary": os.environ["PRIMARY_BUILDER"],
+                  "rebuild": os.environ["REPRO_BUILDER"],
+                  "independentBuildersVerified": builders_independent,
+                  "noCacheRebuild": True,
+                  "platform": "linux/amd64",
+                  "rewriteTimestamp": True,
+                  "ociMediaTypes": True,
+                  "compatibilityVersion": "30",
+              },
+              "app": {
+                  "image": os.environ["APP_IMAGE"],
+                  "digest": os.environ["APP_DIGEST"],
+                  "rebuildDigest": os.environ["APP_REBUILD_DIGEST"],
+                  "digestEqualityVerified": app_equal,
+                  "reference": f'{os.environ["APP_IMAGE"]}@{os.environ["APP_DIGEST"]}',
+              },
+              "sandbox": {
+                  "image": os.environ["SANDBOX_IMAGE"],
+                  "digest": os.environ["SANDBOX_DIGEST"],
+                  "rebuildDigest": os.environ["SANDBOX_REBUILD_DIGEST"],
+                  "digestEqualityVerified": sandbox_equal,
+                  "reference": f'{os.environ["SANDBOX_IMAGE"]}@{os.environ["SANDBOX_DIGEST"]}',
+              },
+              "digestEqualityVerified": app_equal and sandbox_equal,
+          }
+          Path("artifacts/published-images/subjects.json").write_text(
+              json.dumps(subjects, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Verify fixed Ubuntu snapshot package manifests in pushed images
+        env:
+          APP_IMAGE: ${{ steps.image.outputs.app }}
+          APP_DIGEST: ${{ steps.app-build.outputs.digest }}
+          SANDBOX_IMAGE: ${{ steps.image.outputs.sandbox }}
+          SANDBOX_DIGEST: ${{ steps.sandbox-build.outputs.digest }}
+          UBUNTU_SNAPSHOT: ${{ env.UBUNTU_SNAPSHOT }}
+          CA_CERTIFICATES_VERSION: ${{ env.CA_CERTIFICATES_VERSION }}
+          GIT_VERSION: ${{ env.GIT_VERSION }}
+          UTIL_LINUX_VERSION: ${{ env.UTIL_LINUX_VERSION }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/published-images
+          app_reference="${APP_IMAGE}@${APP_DIGEST}"
+          sandbox_reference="${SANDBOX_IMAGE}@${SANDBOX_DIGEST}"
+          docker pull --platform linux/amd64 "${app_reference}"
+          docker pull --platform linux/amd64 "${sandbox_reference}"
+          docker run --rm --platform linux/amd64 --entrypoint /usr/bin/cat \
+            "${app_reference}" /usr/share/coding-agent/manifests/ubuntu-packages.tsv \
+            > artifacts/published-images/app-ubuntu-packages.tsv
+          docker run --rm --platform linux/amd64 --entrypoint /usr/bin/cat \
+            "${sandbox_reference}" /usr/share/coding-agent/manifests/ubuntu-packages.tsv \
+            > artifacts/published-images/sandbox-ubuntu-packages.tsv
+          python3 tools/ci/validate_ubuntu_package_manifest.py \
+            artifacts/published-images/app-ubuntu-packages.tsv \
+            --snapshot "${UBUNTU_SNAPSHOT}" \
+            --package "ca-certificates=${CA_CERTIFICATES_VERSION}@all" \
+            --package "git=${GIT_VERSION}@amd64"
+          python3 tools/ci/validate_ubuntu_package_manifest.py \
+            artifacts/published-images/sandbox-ubuntu-packages.tsv \
+            --snapshot "${UBUNTU_SNAPSHOT}" \
+            --package "util-linux=${UTIL_LINUX_VERSION}@amd64"
+
+      - name: Install hash-pinned safely extracted Trivy
+        run: bash tools/ci/install_verified_trivy.sh
+
+      - name: Scan pushed app and sandbox digests before production gate
+        env:
+          APP_IMAGE: ${{ steps.image.outputs.app }}
+          APP_DIGEST: ${{ steps.app-build.outputs.digest }}
+          SANDBOX_IMAGE: ${{ steps.image.outputs.sandbox }}
+          SANDBOX_DIGEST: ${{ steps.sandbox-build.outputs.digest }}
+        run: |
+          trivy image \
+            --severity HIGH,CRITICAL \
+            --exit-code 1 \
+            --ignore-unfixed \
+            --format json \
+            --output artifacts/published-images/app-vulnerability-scan.json \
+            "${APP_IMAGE}@${APP_DIGEST}"
+          trivy image \
+            --severity HIGH,CRITICAL \
+            --exit-code 1 \
+            --ignore-unfixed \
+            --format json \
+            --output artifacts/published-images/sandbox-vulnerability-scan.json \
+            "${SANDBOX_IMAGE}@${SANDBOX_DIGEST}"
+
+      - name: Capture primary remote BuildKit evidence
+        if: always()
+        env:
+          BUILDKIT_CONTAINER: coding-agent-primary-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+          BUILDX_BUILDER: coding-agent-primary-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py capture
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+          --workspace "${GITHUB_WORKSPACE}"
+          --evidence-dir artifacts/published-images
+          --label primary
+
+      - name: Remove primary remote Buildx and BuildKit resources
+        if: always()
+        env:
+          BUILDKIT_CONTAINER: coding-agent-primary-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+          BUILDX_BUILDER: coding-agent-primary-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py cleanup
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+
+      - name: Capture independent reproducibility remote BuildKit evidence
+        if: always()
+        env:
+          BUILDKIT_CONTAINER: coding-agent-repro-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+          BUILDX_BUILDER: coding-agent-repro-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py capture
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+          --workspace "${GITHUB_WORKSPACE}"
+          --evidence-dir artifacts/published-images
+          --label repro
+
+      - name: Remove independent reproducibility remote Buildx and BuildKit resources
+        if: always()
+        env:
+          BUILDKIT_CONTAINER: coding-agent-repro-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+          BUILDX_BUILDER: coding-agent-repro-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py cleanup
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+
+      - name: Finalize exact pushed-candidate artifact custody
+        id: finalize-pushed-candidate-evidence
+        if: always()
+        env:
+          EVIDENCE_ARTIFACT_NAME: release-pushed-image-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          SOURCE_COMMIT: ${{ github.sha }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/release_artifact_custody.py finalize
+          --workspace "${GITHUB_WORKSPACE}"
+          --evidence-dir artifacts/published-images
+          --contract pushed-image-v1
+          --artifact-name "${EVIDENCE_ARTIFACT_NAME}"
+          --source-commit "${SOURCE_COMMIT}"
+          --run-id "${RUN_ID}"
+          --run-attempt "${RUN_ATTEMPT}"
+
+      - name: Upload finalized untagged pushed-candidate evidence
+        id: upload-pushed-candidate-evidence
+        if: always() && steps.finalize-pushed-candidate-evidence.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-pushed-image-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/published-images/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 30
+
+      - name: Validate immutable pushed-candidate artifact outputs
+        id: validate-pushed-candidate-artifact-outputs
+        if: always() && steps.upload-pushed-candidate-evidence.outcome == 'success'
+        env:
+          EVIDENCE_ARTIFACT_ID: ${{ steps.upload-pushed-candidate-evidence.outputs.artifact-id }}
+          EVIDENCE_ARTIFACT_DIGEST: ${{ steps.upload-pushed-candidate-evidence.outputs.artifact-digest }}
+          EVIDENCE_ARTIFACT_URL: ${{ steps.upload-pushed-candidate-evidence.outputs.artifact-url }}
+        run: |
+          set -euo pipefail
+          [[ "${EVIDENCE_ARTIFACT_ID}" =~ ^[1-9][0-9]{0,19}$ ]]
+          [[ "${EVIDENCE_ARTIFACT_DIGEST}" =~ ^[0-9a-f]{64}$ ]]
+          expected_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts/${EVIDENCE_ARTIFACT_ID}"
+          [[ "${EVIDENCE_ARTIFACT_URL}" == "${expected_url}" ]]
+
+      - name: Prepare isolated pushed-candidate artifact verification destination
+        id: prepare-pushed-candidate-artifact-verification
+        if: always() && steps.validate-pushed-candidate-artifact-outputs.outcome == 'success'
+        env:
+          VERIFY_DIRECTORY: ${{ runner.temp }}/release-pushed-image-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          expected_directory="${RUNNER_TEMP}/release-pushed-image-evidence-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          [[ "${VERIFY_DIRECTORY}" == "${expected_directory}" ]]
+          [[ ! -e "${VERIFY_DIRECTORY}" && ! -L "${VERIFY_DIRECTORY}" ]]
+          install -d -m 0700 -- "${VERIFY_DIRECTORY}"
+
+      - name: Download immutable pushed-candidate artifact by ID
+        id: download-pushed-candidate-evidence
+        if: always() && steps.prepare-pushed-candidate-artifact-verification.outcome == 'success'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ steps.upload-pushed-candidate-evidence.outputs.artifact-id }}
+          path: ${{ runner.temp }}/release-pushed-image-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Verify downloaded pushed-candidate artifact custody
+        id: verify-downloaded-pushed-candidate-evidence
+        if: always() && steps.download-pushed-candidate-evidence.outcome == 'success'
+        run: >-
+          python3 tools/ci/release_artifact_custody.py verify
+          --workspace "${RUNNER_TEMP}"
+          --evidence-dir "release-pushed-image-evidence-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          --contract pushed-image-v1
+          --artifact-name "release-pushed-image-evidence-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          --source-commit "${GITHUB_SHA}"
+          --run-id "${GITHUB_RUN_ID}"
+          --run-attempt "${GITHUB_RUN_ATTEMPT}"
+
+  pushed-sandbox-production-gate:
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+    permissions:
+      contents: read
+      # Pull the exact pushed sandbox digest for the runtime gate.
+      packages: read # Pull only the exact sandbox digest for the runtime gate.
+    env:
+      BASH_ENV: ""
+      ENV: ""
+      SANDBOX_IMAGE: ${{ needs.publish.outputs.sandbox_image }}
+      SANDBOX_DIGEST: ${{ needs.publish.outputs.sandbox_digest }}
+      CODING_AGENT_DOCKER_TEST_IMAGE: ${{ needs.publish.outputs.sandbox_image }}@${{ needs.publish.outputs.sandbox_digest }}
+      NUGET_PACKAGES: ${{ github.workspace }}/.coding-agent-nuget-${{ github.run_id }}-${{ github.run_attempt }}-pushed-sandbox-production-gate/packages
+      NUGET_HTTP_CACHE_PATH: ${{ github.workspace }}/.coding-agent-nuget-${{ github.run_id }}-${{ github.run_attempt }}-pushed-sandbox-production-gate/http-cache
+
+    steps:
+      - name: Check out the exact release source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Validate deterministic .NET SDK identity
+        run: python3 tools/ci/validate_dotnet_sdk_identity.py .
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          global-json-file: global.json
+
+      - name: Prepare fresh NuGet restore caches
+        run: |
+          set -euo pipefail
+          cache_root="${NUGET_PACKAGES%/packages}"
+          expected_root="${GITHUB_WORKSPACE}/.coding-agent-nuget-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+          if [[ "${cache_root}" != "${expected_root}" || "${NUGET_HTTP_CACHE_PATH}" != "${cache_root}/http-cache" ]]; then
+            echo "NuGet cache paths do not match the required run/job-isolated root." >&2
+            exit 1
+          fi
+          if [[ -e "${cache_root}" || -L "${cache_root}" ]]; then
+            echo "NuGet cache root already exists; refusing ambient cache reuse: ${cache_root}" >&2
+            exit 1
+          fi
+          install -d -m 0700 -- "${cache_root}"
+          install -d -m 0700 -- "${NUGET_PACKAGES}" "${NUGET_HTTP_CACHE_PATH}"
+          if [[ ! -d "${NUGET_PACKAGES}" || -L "${NUGET_PACKAGES}" || ! -d "${NUGET_HTTP_CACHE_PATH}" || -L "${NUGET_HTTP_CACHE_PATH}" ]]; then
+            echo "NuGet cache paths must be private regular directories." >&2
+            exit 1
+          fi
+
+      - name: Validate NuGet restore invocation boundary
+        run: python3 tools/ci/validate_nuget_restore_boundary.py .
+
+      - name: Restore pushed-digest gate source
+        run: dotnet restore CodingAgent.slnx --nologo --configfile NuGet.Config --locked-mode --no-http-cache
+
+      - name: Build pushed-digest gate tests with warnings as errors
+        run: >-
+          dotnet build tests/CodingAgent.IntegrationTests/CodingAgent.IntegrationTests.csproj
+          --configuration Release
+          --no-restore
+          --nologo
+          -warnaserror
+
+      - name: Log in to GHCR with read-only package access
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Pull and inspect the exact pushed sandbox digest
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/docker-acceptance
+
+          if [[ "${SANDBOX_IMAGE}" != ghcr.io/* || "${SANDBOX_IMAGE}" != "${SANDBOX_IMAGE,,}" || "${SANDBOX_IMAGE}" == *[[:space:]@]* ]]; then
+            echo "Sandbox repository is not a bounded lower-case GHCR name: ${SANDBOX_IMAGE}" >&2
+            exit 1
+          fi
+          if [[ ! "${SANDBOX_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Sandbox output is not an exact lower-case sha256 digest: ${SANDBOX_DIGEST}" >&2
+            exit 1
+          fi
+          if [[ "${CODING_AGENT_DOCKER_TEST_IMAGE}" != "${SANDBOX_IMAGE}@${SANDBOX_DIGEST}" ]]; then
+            echo "Docker acceptance subject does not match the published sandbox output." >&2
+            exit 1
+          fi
+
+          docker pull --platform linux/amd64 "${CODING_AGENT_DOCKER_TEST_IMAGE}"
+          docker image inspect "${CODING_AGENT_DOCKER_TEST_IMAGE}" > artifacts/docker-acceptance/sandbox-image-inspect.json
+          local_image_id="$(docker image inspect --format '{{.Id}}' "${CODING_AGENT_DOCKER_TEST_IMAGE}")"
+          if [[ ! "${local_image_id}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "Pulled sandbox has no immutable local image content ID: ${local_image_id}" >&2
+            exit 1
+          fi
+          printf 'CODING_AGENT_DOCKER_TEST_LOCAL_IMAGE_ID=%s\n' "${local_image_id}" >> "${GITHUB_ENV}"
+          docker version > artifacts/docker-acceptance/docker-version.txt
+
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          raw = subprocess.check_output(
+              ["docker", "info", "--format", "{{json .ID}}"],
+              text=True,
+              stderr=subprocess.DEVNULL,
+          )
+          daemon_id = json.loads(raw)
+          if (
+              not isinstance(daemon_id, str)
+              or not daemon_id
+              or len(daemon_id) > 256
+              or any(ord(character) < 32 or ord(character) == 127 for character in daemon_id)
+          ):
+              raise SystemExit("Docker acceptance daemon identity is invalid.")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
+              environment.write(f"CODING_AGENT_DOCKER_TEST_DAEMON_ID={daemon_id}\n")
+          PY
+
+      - name: Remove registry credentials before repository tests
+        if: always()
+        run: docker logout ghcr.io
+
+      - name: Validate exact pushed sandbox reference evidence
+        run: >-
+          python3 tools/ci/validate_pushed_image_reference.py
+          --image-inspect artifacts/docker-acceptance/sandbox-image-inspect.json
+          --expected-reference "${CODING_AGENT_DOCKER_TEST_IMAGE}"
+          --output artifacts/docker-acceptance/pushed-image-reference.json
+
+      - name: Run mandatory Docker durable lifecycle against pushed digest
+        env:
+          CODING_AGENT_REQUIRE_DOCKER_TESTS: "true"
+          CODING_AGENT_DOCKER_TEST_WORKSPACE: ${{ runner.temp }}/coding-agent-docker-tests
+          CODING_AGENT_DOCKER_TEST_INSTANCE_ID: ${{ env.DOCKER_ACCEPTANCE_INSTANCE_ID }}
+          CODING_AGENT_DOCKER_TEST_RUNTIME_PROBE_OUTPUT: ${{ github.workspace }}/artifacts/docker-acceptance/sandbox-runtime-probe.json
+        run: >-
+          dotnet test tests/CodingAgent.IntegrationTests/CodingAgent.IntegrationTests.csproj
+          --configuration Release
+          --no-build
+          --no-restore
+          --nologo
+          --filter "FullyQualifiedName~CodingAgent.IntegrationTests.DockerDurableCommandLifecycleTests"
+          --settings tests/docker-acceptance.runsettings
+          --logger "console;verbosity=normal"
+          --logger "trx;LogFileName=docker-durable-lifecycle.trx"
+          --results-directory artifacts/docker-acceptance
+
+      - name: Validate pushed-digest Docker acceptance evidence
+        if: always()
+        env:
+          DOCKER_ACCEPTANCE_INSTANCE_ID: ${{ env.DOCKER_ACCEPTANCE_INSTANCE_ID }}
+        run: >-
+          python3 tools/ci/validate_docker_acceptance.py
+          --trx artifacts/docker-acceptance/docker-durable-lifecycle.trx
+          --expected-tests tests/docker-acceptance-tests.txt
+          --image-inspect artifacts/docker-acceptance/sandbox-image-inspect.json
+          --runtime-probe artifacts/docker-acceptance/sandbox-runtime-probe.json
+          --expected-image "${CODING_AGENT_DOCKER_TEST_LOCAL_IMAGE_ID}"
+          --expected-image-reference "${CODING_AGENT_DOCKER_TEST_IMAGE}"
+          --expected-daemon-id "${CODING_AGENT_DOCKER_TEST_DAEMON_ID}"
+          --expected-container-user "1654:1654"
+          --expected-memory-bytes 1073741824
+          --expected-pids-limit 128
+          --expected-cpu-millicores 1000
+          --expected-tmpfs-bytes 134217728
+          --instance-id "${DOCKER_ACCEPTANCE_INSTANCE_ID}"
+          --output artifacts/docker-acceptance/validated-evidence.json
+
+      - name: Audit pushed-digest Docker acceptance resource leaks
+        if: always()
+        env:
+          DOCKER_ACCEPTANCE_INSTANCE_ID: ${{ env.DOCKER_ACCEPTANCE_INSTANCE_ID }}
+        run: >-
+          python3 tools/ci/audit_docker_acceptance_leaks.py
+          --artifact-dir artifacts/docker-acceptance
+          --instance-id "${DOCKER_ACCEPTANCE_INSTANCE_ID}"
+          --acceptance-evidence artifacts/docker-acceptance/validated-evidence.json
+
+      - name: Upload pushed-digest production-gate evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-pushed-sandbox-gate-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/docker-acceptance/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 30
+
+  sign:
+    needs:
+      - publish
+      - pushed-sandbox-production-gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+    permissions:
+      contents: read
+      actions: read # Download only the exact Trivy tooling artifact by immutable ID.
+      # Write signatures for the reviewed immutable digest subjects.
+      packages: write # Write signatures for the reviewed immutable digest subjects.
+      # OIDC is required only for keyless signing and attestation identity.
+      id-token: write # Mint only the keyless signing and attestation identity.
+      # Publish provenance and SBOM attestations for the exact digest.
+      attestations: write # Publish provenance and SBOM for the exact digest.
+    env:
+      BASH_ENV: ""
+      ENV: ""
+      APP_IMAGE: ${{ needs.publish.outputs.app_image }}
+      APP_DIGEST: ${{ needs.publish.outputs.app_digest }}
+      SANDBOX_IMAGE: ${{ needs.publish.outputs.sandbox_image }}
+      SANDBOX_DIGEST: ${{ needs.publish.outputs.sandbox_digest }}
+
+    steps:
+      - name: Log in to GHCR for signing
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Prepare isolated Trivy tooling download destination
+        env:
+          TRIVY_TOOLING_DIRECTORY: ${{ runner.temp }}/release-trivy-tooling-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          expected="${RUNNER_TEMP}/release-trivy-tooling-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          [[ "${TRIVY_TOOLING_DIRECTORY}" == "${expected}" ]]
+          [[ ! -e "${TRIVY_TOOLING_DIRECTORY}" && ! -L "${TRIVY_TOOLING_DIRECTORY}" ]]
+          install -d -m 0700 -- "${TRIVY_TOOLING_DIRECTORY}"
+
+      - name: Download exact Trivy tooling artifact by ID
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.publish.outputs.trivy_tooling_artifact_id }}
+          path: ${{ runner.temp }}/release-trivy-tooling-${{ github.run_id }}-${{ github.run_attempt }}
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Verify and run exact Trivy installer tooling
+        env:
+          TRIVY_TOOLING_ARTIFACT_ID: ${{ needs.publish.outputs.trivy_tooling_artifact_id }}
+          TRIVY_TOOLING_ARTIFACT_DIGEST: ${{ needs.publish.outputs.trivy_tooling_artifact_digest }}
+          TRIVY_TOOLING_DIRECTORY: ${{ runner.temp }}/release-trivy-tooling-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          [[ "${TRIVY_TOOLING_ARTIFACT_ID}" =~ ^[1-9][0-9]{0,19}$ ]]
+          [[ "${TRIVY_TOOLING_ARTIFACT_DIGEST}" =~ ^[0-9a-f]{64}$ ]]
+          python3 - <<'PY'
+          import hashlib
+          import os
+          import stat
+          from pathlib import Path
+
+          root = Path(os.environ["TRIVY_TOOLING_DIRECTORY"])
+          expected = {
+              "install_verified_trivy.sh": "a29d7d3eba9d436487e0c0989afea5980db28fe61e22ecf5d0fe68eaa2492607",
+              "extract_verified_tool_archive.py": "c053fa468ac28351510189022c236e7b25d644f01027b8e76788bec43b9d8485",
+          }
+          entries = {entry.name: entry for entry in root.iterdir()}
+          if set(entries) != set(expected):
+              raise SystemExit("Trivy tooling artifact layout drifted.")
+          for name, digest in expected.items():
+              path = entries[name]
+              metadata = path.lstat()
+              if not stat.S_ISREG(metadata.st_mode) or path.is_symlink() or metadata.st_nlink != 1:
+                  raise SystemExit(f"Trivy tooling member is not a regular single-link file: {name}")
+              payload = path.read_bytes()
+              if not payload or len(payload) > 131072 or hashlib.sha256(payload).hexdigest() != digest:
+                  raise SystemExit(f"Trivy tooling member identity drifted: {name}")
+          PY
+          bash "${TRIVY_TOOLING_DIRECTORY}/install_verified_trivy.sh"
+
+      - name: Generate SBOMs for the gated immutable digests
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/release-attestations
+          trivy image \
+            --format cyclonedx \
+            --output artifacts/release-attestations/app-sbom.cdx.json \
+            "${APP_IMAGE}@${APP_DIGEST}"
+          trivy image \
+            --format cyclonedx \
+            --output artifacts/release-attestations/sandbox-sbom.cdx.json \
+            "${SANDBOX_IMAGE}@${SANDBOX_DIGEST}"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          subjects = {
+              "schema": "coding-agent-gated-attestation-subjects/v1",
+              "app": f'{os.environ["APP_IMAGE"]}@{os.environ["APP_DIGEST"]}',
+              "sandbox": f'{os.environ["SANDBOX_IMAGE"]}@{os.environ["SANDBOX_DIGEST"]}',
+          }
+          Path("artifacts/release-attestations/subjects.json").write_text(
+              json.dumps(subjects, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      - name: Attest gated app build provenance
+        id: app-provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ env.APP_IMAGE }}
+          subject-digest: ${{ env.APP_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest gated app SBOM
+        id: app-sbom
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ env.APP_IMAGE }}
+          subject-digest: ${{ env.APP_DIGEST }}
+          sbom-path: ${{ github.workspace }}/artifacts/release-attestations/app-sbom.cdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest gated sandbox build provenance
+        id: sandbox-provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ env.SANDBOX_IMAGE }}
+          subject-digest: ${{ env.SANDBOX_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest gated sandbox SBOM
+        id: sandbox-sbom
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ env.SANDBOX_IMAGE }}
+          subject-digest: ${{ env.SANDBOX_DIGEST }}
+          sbom-path: ${{ github.workspace }}/artifacts/release-attestations/sandbox-sbom.cdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Install checksum-pinned GitHub CLI for attestation verification
+        run: |
+          set -euo pipefail
+          version="2.97.0"
+          archive="gh_${version}_linux_amd64.tar.gz"
+          archive_expected="a2c9b8497e1f85b1ad0dfcb78b5a622e098801b8e461e459e88e1ee12f018112"
+          binary_expected="141507c337e8b202ad398550c3b73d72f5af92e86f71665214538a81efd4c409"
+          curl --fail --silent --show-error --location \
+            --proto '=https' \
+            --proto-redir '=https' \
+            --tlsv1.2 \
+            "https://github.com/cli/cli/releases/download/v${version}/${archive}" \
+            --output "${archive}"
+          echo "${archive_expected}  ${archive}" | sha256sum --check --strict
+          tar --extract --gzip --file "${archive}"
+          echo "${binary_expected}  gh_${version}_linux_amd64/bin/gh" | sha256sum --check --strict
+          sudo install --mode 0755 "gh_${version}_linux_amd64/bin/gh" /usr/local/bin/gh
+          echo "${binary_expected}  /usr/local/bin/gh" | sha256sum --check --strict
+          test "$(stat --format='%u:%g:%a:%F' /usr/local/bin/gh)" = "0:0:755:regular file"
+          /usr/local/bin/gh version | grep --fixed-strings "gh version ${version} "
+          printf '%s\n' '/usr/local/bin' >> "${GITHUB_PATH}"
+
+      - name: Verify current and registry-published GitHub attestations
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_PROVENANCE_BUNDLE: ${{ steps.app-provenance.outputs.bundle-path }}
+          APP_SBOM_BUNDLE: ${{ steps.app-sbom.outputs.bundle-path }}
+          SANDBOX_PROVENANCE_BUNDLE: ${{ steps.sandbox-provenance.outputs.bundle-path }}
+          SANDBOX_SBOM_BUNDLE: ${{ steps.sandbox-sbom.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          echo "141507c337e8b202ad398550c3b73d72f5af92e86f71665214538a81efd4c409  /usr/local/bin/gh" | sha256sum --check --strict
+          test "$(stat --format='%u:%g:%a:%F' /usr/local/bin/gh)" = "0:0:755:regular file"
+          /usr/local/bin/gh version | grep --fixed-strings "gh version 2.97.0 "
+          mkdir -p artifacts/release-attestations
+          signer_workflow="${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}/.github/workflows/release-image.yml"
+          provenance_type="https://slsa.dev/provenance/v1"
+          sbom_type="https://cyclonedx.org/bom"
+
+          verify_current_bundle() {
+            local name="$1"
+            local image="$2"
+            local digest="$3"
+            local predicate_type="$4"
+            local bundle="$5"
+            if [[ -z "${bundle}" || ! -f "${bundle}" ]]; then
+              echo "Current ${name} attestation bundle is missing: ${bundle}" >&2
+              exit 1
+            fi
+            /usr/local/bin/gh attestation verify "oci://${image}@${digest}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --bundle "${bundle}" \
+              --predicate-type "${predicate_type}" \
+              --signer-workflow "${signer_workflow}" \
+              --source-ref "${GITHUB_REF}" \
+              --source-digest "${GITHUB_SHA}" \
+              --deny-self-hosted-runners \
+              --format json \
+              > "artifacts/release-attestations/${name}-current-verification.json"
+          }
+
+          verify_registry_bundle() {
+            local name="$1"
+            local image="$2"
+            local digest="$3"
+            local predicate_type="$4"
+            /usr/local/bin/gh attestation verify "oci://${image}@${digest}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --bundle-from-oci \
+              --predicate-type "${predicate_type}" \
+              --signer-workflow "${signer_workflow}" \
+              --source-ref "${GITHUB_REF}" \
+              --source-digest "${GITHUB_SHA}" \
+              --deny-self-hosted-runners \
+              --format json \
+              > "artifacts/release-attestations/${name}-registry-verification.json"
+          }
+
+          verify_current_bundle app-provenance "${APP_IMAGE}" "${APP_DIGEST}" "${provenance_type}" "${APP_PROVENANCE_BUNDLE}"
+          verify_current_bundle app-sbom "${APP_IMAGE}" "${APP_DIGEST}" "${sbom_type}" "${APP_SBOM_BUNDLE}"
+          verify_current_bundle sandbox-provenance "${SANDBOX_IMAGE}" "${SANDBOX_DIGEST}" "${provenance_type}" "${SANDBOX_PROVENANCE_BUNDLE}"
+          verify_current_bundle sandbox-sbom "${SANDBOX_IMAGE}" "${SANDBOX_DIGEST}" "${sbom_type}" "${SANDBOX_SBOM_BUNDLE}"
+
+          verify_registry_bundle app-provenance "${APP_IMAGE}" "${APP_DIGEST}" "${provenance_type}"
+          verify_registry_bundle app-sbom "${APP_IMAGE}" "${APP_DIGEST}" "${sbom_type}"
+          verify_registry_bundle sandbox-provenance "${SANDBOX_IMAGE}" "${SANDBOX_DIGEST}" "${provenance_type}"
+          verify_registry_bundle sandbox-sbom "${SANDBOX_IMAGE}" "${SANDBOX_DIGEST}" "${sbom_type}"
+
+      - name: Install checksum-verified keyless cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+        with:
+          cosign-release: "v3.1.3"
+
+      - name: Sign immutable app and sandbox digests with GitHub OIDC
+        run: |
+          cosign sign --yes "${APP_IMAGE}@${APP_DIGEST}"
+          cosign sign --yes "${SANDBOX_IMAGE}@${SANDBOX_DIGEST}"
+
+      - name: Verify the just-created signature identities
+        run: |
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release-image.yml@${GITHUB_REF}"
+          issuer="https://token.actions.githubusercontent.com"
+          cosign verify \
+            --certificate-oidc-issuer "${issuer}" \
+            --certificate-identity "${identity}" \
+            "${APP_IMAGE}@${APP_DIGEST}"
+          cosign verify \
+            --certificate-oidc-issuer "${issuer}" \
+            --certificate-identity "${identity}" \
+            "${SANDBOX_IMAGE}@${SANDBOX_DIGEST}"
+
+      - name: Collect post-gate attestation bundles
+        if: always()
+        env:
+          APP_PROVENANCE_BUNDLE: ${{ steps.app-provenance.outputs.bundle-path }}
+          APP_SBOM_BUNDLE: ${{ steps.app-sbom.outputs.bundle-path }}
+          SANDBOX_PROVENANCE_BUNDLE: ${{ steps.sandbox-provenance.outputs.bundle-path }}
+          SANDBOX_SBOM_BUNDLE: ${{ steps.sandbox-sbom.outputs.bundle-path }}
+        run: |
+          mkdir -p artifacts/release-attestations
+          copy_bundle() {
+            local source="$1"
+            local destination="$2"
+            if [[ -n "${source}" && -f "${source}" ]]; then
+              cp "${source}" "artifacts/release-attestations/${destination}"
+            fi
+          }
+          copy_bundle "${APP_PROVENANCE_BUNDLE}" app-provenance.bundle.json
+          copy_bundle "${APP_SBOM_BUNDLE}" app-sbom.bundle.json
+          copy_bundle "${SANDBOX_PROVENANCE_BUNDLE}" sandbox-provenance.bundle.json
+          copy_bundle "${SANDBOX_SBOM_BUNDLE}" sandbox-sbom.bundle.json
+
+      - name: Upload post-gate signing and attestation evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-signing-attestation-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/release-attestations/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 30
+  promote:
+    needs:
+      - publish
+      - sign
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+    permissions:
+      packages: write # Promote only the verified digest to the immutable tag.
+    env:
+      BASH_ENV: ""
+      ENV: ""
+      APP_IMAGE: ${{ needs.publish.outputs.app_image }}
+      APP_DIGEST: ${{ needs.publish.outputs.app_digest }}
+      SANDBOX_IMAGE: ${{ needs.publish.outputs.sandbox_image }}
+      SANDBOX_DIGEST: ${{ needs.publish.outputs.sandbox_digest }}
+
+    steps:
+      - name: Install checksum-pinned Docker Buildx client for tag promotion
+        run: |
+          set -euo pipefail
+          version="v0.36.1"
+          binary="buildx-${version}.linux-amd64"
+          expected="48af8a397ebd60178778bf63611dbcebe5f5e7a9be90eb9147b24b9587455778"
+          curl --fail --silent --show-error --location \
+            "https://github.com/docker/buildx/releases/download/${version}/${binary}" \
+            --output "${binary}"
+          echo "${expected}  ${binary}" | sha256sum --check --strict
+          sudo install --directory --mode 0755 /usr/local/lib/docker/cli-plugins
+          sudo install --mode 0755 "${binary}" /usr/local/lib/docker/cli-plugins/docker-buildx
+          docker buildx version | grep --fixed-strings \
+            "github.com/docker/buildx v0.36.1 1d8dde89b8aba914e05e45366770736fea1fd690"
+
+      - name: Log in to GHCR for post-signing tag promotion
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Promote verified digests after fail-closed tag preflight
+        env:
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_PASSWORD: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/release-promotion
+
+          release_version="${GITHUB_REF_NAME#v}"
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          if [[ ! "${release_version}" =~ ${semver} || ${#release_version} -gt 128 ]]; then
+            echo "Protected release ref cannot be represented as a bounded OCI distribution tag: ${GITHUB_REF_NAME}." >&2
+            exit 1
+          fi
+          sha_tag="sha-${GITHUB_SHA}"
+          export RELEASE_VERSION="${release_version}"
+          export RELEASE_SHA_TAG="${sha_tag}"
+
+          validate_subject() {
+            local name="$1"
+            local image="$2"
+            local digest="$3"
+
+            if [[ "${image}" != ghcr.io/* || "${image}" != "${image,,}" || "${image}" == *[[:space:]@]* ]]; then
+              echo "${name} image repository is not a bounded lower-case GHCR name: ${image}" >&2
+              exit 1
+            fi
+            if [[ ! "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "${name} promotion source is not an exact lower-case sha256 digest: ${digest}" >&2
+              exit 1
+            fi
+          }
+
+          preflight_release_tag() {
+            local name="$1"
+            local tag_kind="$2"
+            local image="$3"
+            local tag="$4"
+            local expected_digest="$5"
+            local evidence_path="artifacts/release-promotion/${name}-${tag_kind}-preflight.json"
+
+            python3 - "${name}" "${tag_kind}" "${image}" "${tag}" "${expected_digest}" "${evidence_path}" <<'PY'
+          import base64
+          import json
+          import os
+          import re
+          import socket
+          import sys
+          import time
+          from dataclasses import dataclass
+          from pathlib import Path
+          from urllib.error import HTTPError, URLError
+          from urllib.parse import quote, urlencode
+          from urllib.request import Request, urlopen
+
+          TRANSIENT_STATUS = {408, 425, 429, 500, 502, 503, 504}
+          ACCEPT = ", ".join(
+              (
+                  "application/vnd.oci.image.index.v1+json",
+                  "application/vnd.oci.image.manifest.v1+json",
+                  "application/vnd.docker.distribution.manifest.list.v2+json",
+                  "application/vnd.docker.distribution.manifest.v2+json",
+              )
+          )
+          IMAGE = re.compile(
+              r"ghcr\.io/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*"
+              r"(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)+\Z"
+          )
+          TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}\Z")
+          DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+
+
+          @dataclass(frozen=True)
+          class RegistryFailure(Exception):
+              phase: str
+              category: str
+              status: int | None = None
+              attempts: int = 0
+
+
+          def request(
+              phase: str,
+              method: str,
+              url: str,
+              headers: dict[str, str],
+              allowed_status: set[int],
+              read_body: bool,
+          ) -> tuple[int, object, bytes, int]:
+              for attempt in range(1, 4):
+                  try:
+                      request_value = Request(url, headers=headers, method=method)
+                      with urlopen(request_value, timeout=15) as response:
+                          status = response.status
+                          if status not in allowed_status:
+                              raise RegistryFailure(phase, "unexpected-http-status", status, attempt)
+                          body = response.read(65537) if read_body else b""
+                          if len(body) > 65536:
+                              raise RegistryFailure(phase, "oversized-response", status, attempt)
+                          return status, response.headers, body, attempt
+                  except HTTPError as error:
+                      status = error.code
+                      response_headers = error.headers
+                      error.close()
+                      if status in allowed_status:
+                          return status, response_headers, b"", attempt
+                      if status in TRANSIENT_STATUS and attempt < 3:
+                          time.sleep(attempt)
+                          continue
+                      raise RegistryFailure(phase, "http-error", status, attempt) from None
+                  except RegistryFailure:
+                      raise
+                  except (URLError, TimeoutError, socket.timeout):
+                      if attempt < 3:
+                          time.sleep(attempt)
+                          continue
+                      raise RegistryFailure(phase, "transport-error", None, attempt) from None
+              raise AssertionError("bounded registry retry loop exhausted without a result")
+
+
+          name, tag_kind, image, tag, expected_digest, evidence_raw = sys.argv[1:]
+          evidence_path = Path(evidence_raw)
+          evidence = {
+              "schema": "coding-agent-release-tag-preflight/v1",
+              "subject": name,
+              "tagKind": tag_kind,
+              "reference": f"{image}:{tag}",
+              "expectedDigest": expected_digest,
+              "state": "error",
+              "httpStatus": None,
+              "observedDigest": None,
+              "attempts": 0,
+          }
+
+
+          def persist() -> None:
+              evidence_path.parent.mkdir(parents=True, exist_ok=True)
+              temporary = evidence_path.with_name(evidence_path.name + ".tmp")
+              with temporary.open("x", encoding="utf-8", newline="\n") as stream:
+                  json.dump(evidence, stream, indent=2, sort_keys=True)
+                  stream.write("\n")
+              os.replace(temporary, evidence_path)
+
+
+          try:
+              if name not in {"app", "sandbox"} or tag_kind not in {"semver", "sha"}:
+                  raise RegistryFailure("input", "invalid-subject", None, 0)
+              if IMAGE.fullmatch(image) is None or TAG.fullmatch(tag) is None:
+                  raise RegistryFailure("input", "invalid-reference", None, 0)
+              if DIGEST.fullmatch(expected_digest) is None:
+                  raise RegistryFailure("input", "invalid-digest", None, 0)
+
+              username = os.environ.get("GHCR_USERNAME", "")
+              password = os.environ.get("GHCR_PASSWORD", "")
+              if (
+                  not username
+                  or not password
+                  or len(username) > 256
+                  or len(password) > 4096
+                  or any(ord(character) < 0x21 or ord(character) > 0x7E for character in username + password)
+              ):
+                  raise RegistryFailure("credential", "invalid-credential-shape", None, 0)
+
+              repository = image.removeprefix("ghcr.io/")
+              query = urlencode(
+                  {
+                      "service": "ghcr.io",
+                      "scope": f"repository:{repository}:pull",
+                  }
+              )
+              basic = base64.b64encode(f"{username}:{password}".encode("ascii")).decode("ascii")
+              token_status, _, token_body, token_attempts = request(
+                  "token",
+                  "GET",
+                  f"https://ghcr.io/token?{query}",
+                  {
+                      "Accept": "application/json",
+                      "Authorization": f"Basic {basic}",
+                      "User-Agent": "coding-agent-release-tag-preflight/1",
+                  },
+                  {200},
+                  True,
+              )
+              try:
+                  token_document = json.loads(token_body)
+              except (UnicodeDecodeError, json.JSONDecodeError):
+                  raise RegistryFailure("token", "invalid-json", token_status, token_attempts) from None
+              token_candidates = [
+                  value
+                  for key in ("token", "access_token")
+                  if isinstance((value := token_document.get(key)), str) and value
+              ] if isinstance(token_document, dict) else []
+              if len(set(token_candidates)) != 1:
+                  raise RegistryFailure("token", "missing-or-ambiguous-token", token_status, token_attempts)
+              bearer = token_candidates[0]
+              if len(bearer) > 32768 or any(
+                  ord(character) < 0x21 or ord(character) > 0x7E for character in bearer
+              ):
+                  raise RegistryFailure("token", "invalid-token-shape", token_status, token_attempts)
+
+              manifest_url = (
+                  f"https://ghcr.io/v2/{quote(repository, safe='/')}/manifests/{quote(tag, safe='')}"
+              )
+              manifest_status, manifest_headers, _, manifest_attempts = request(
+                  "manifest",
+                  "HEAD",
+                  manifest_url,
+                  {
+                      "Accept": ACCEPT,
+                      "Authorization": f"Bearer {bearer}",
+                      "User-Agent": "coding-agent-release-tag-preflight/1",
+                  },
+                  {200, 404},
+                  False,
+              )
+              evidence["httpStatus"] = manifest_status
+              evidence["attempts"] = manifest_attempts
+              if manifest_status == 404:
+                  evidence["state"] = "absent"
+                  persist()
+                  print(f"Tag preflight permits absent reference {image}:{tag}.")
+                  raise SystemExit(0)
+
+              digest_values = manifest_headers.get_all("Docker-Content-Digest", [])
+              if len(digest_values) != 1:
+                  raise RegistryFailure(
+                      "manifest", "missing-or-duplicate-content-digest", manifest_status, manifest_attempts
+                  )
+              observed_digest = digest_values[0].strip()
+              evidence["observedDigest"] = observed_digest
+              if DIGEST.fullmatch(observed_digest) is None:
+                  raise RegistryFailure(
+                      "manifest", "invalid-content-digest", manifest_status, manifest_attempts
+                  )
+              if observed_digest != expected_digest:
+                  evidence["state"] = "conflict"
+                  persist()
+                  print(
+                      f"Refusing to overwrite existing tag {image}:{tag}: it resolves to "
+                      f"{observed_digest}, not {expected_digest}.",
+                      file=sys.stderr,
+                  )
+                  raise SystemExit(1)
+
+              evidence["state"] = "already-target"
+              persist()
+              print(f"Tag preflight permits idempotent reference {image}:{tag}.")
+          except RegistryFailure as error:
+              evidence["failurePhase"] = error.phase
+              evidence["failureCategory"] = error.category
+              evidence["httpStatus"] = error.status
+              evidence["attempts"] = error.attempts
+              persist()
+              status = "none" if error.status is None else str(error.status)
+              print(
+                  f"Tag preflight failed closed during {error.phase} "
+                  f"({error.category}, HTTP {status}, attempts {error.attempts}).",
+                  file=sys.stderr,
+              )
+              raise SystemExit(1)
+          PY
+          }
+
+          preflight_subject() {
+            local name="$1"
+            local image="$2"
+            local digest="$3"
+            preflight_release_tag "${name}" semver "${image}" "${release_version}" "${digest}"
+            preflight_release_tag "${name}" sha "${image}" "${sha_tag}" "${digest}"
+          }
+
+          verify_promoted_tag() {
+            local name="$1"
+            local tag_kind="$2"
+            local reference="$3"
+            local expected_digest="$4"
+            local evidence_path="artifacts/release-promotion/${name}-${tag_kind}-inspect.txt"
+            local actual_digest
+
+            docker buildx imagetools inspect "${reference}" > "${evidence_path}"
+            actual_digest="$(
+              docker buildx imagetools inspect \
+                --format '{{json .Manifest.Digest}}' \
+                "${reference}" \
+                | python3 -c 'import json, sys; value = json.load(sys.stdin); print(value if isinstance(value, str) else "")'
+            )"
+            if [[ "${actual_digest}" != "${expected_digest}" ]]; then
+              echo "Promoted tag ${reference} resolved to ${actual_digest}, expected ${expected_digest}." >&2
+              exit 1
+            fi
+          }
+
+          promote_subject() {
+            local name="$1"
+            local image="$2"
+            local digest="$3"
+            local semver_reference="${image}:${release_version}"
+            local sha_reference="${image}:${sha_tag}"
+
+            docker buildx imagetools create \
+              --prefer-index=false \
+              --tag "${semver_reference}" \
+              --tag "${sha_reference}" \
+              "${image}@${digest}"
+
+            verify_promoted_tag "${name}" semver "${semver_reference}" "${digest}"
+            verify_promoted_tag "${name}" sha "${sha_reference}" "${digest}"
+          }
+
+          validate_subject app "${APP_IMAGE}" "${APP_DIGEST}"
+          validate_subject sandbox "${SANDBOX_IMAGE}" "${SANDBOX_DIGEST}"
+
+          # All four lookups complete before the first mutable registry write. A 404 is
+          # the only absence signal; auth, rate-limit, service, and transport failures block.
+          preflight_subject app "${APP_IMAGE}" "${APP_DIGEST}"
+          preflight_subject sandbox "${SANDBOX_IMAGE}" "${SANDBOX_DIGEST}"
+
+          promote_subject app "${APP_IMAGE}" "${APP_DIGEST}"
+          promote_subject sandbox "${SANDBOX_IMAGE}" "${SANDBOX_DIGEST}"
+
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          subjects = {}
+          for name in ("app", "sandbox"):
+              image = os.environ[f"{name.upper()}_IMAGE"]
+              digest = os.environ[f"{name.upper()}_DIGEST"]
+              preflight = {}
+              for tag_kind in ("semver", "sha"):
+                  path = Path(f"artifacts/release-promotion/{name}-{tag_kind}-preflight.json")
+                  result = json.loads(path.read_text(encoding="utf-8"))
+                  tag = (
+                      os.environ["RELEASE_VERSION"]
+                      if tag_kind == "semver"
+                      else os.environ["RELEASE_SHA_TAG"]
+                  )
+                  state = result.get("state")
+                  state_is_consistent = (
+                      state == "absent"
+                      and result.get("httpStatus") == 404
+                      and result.get("observedDigest") is None
+                  ) or (
+                      state == "already-target"
+                      and result.get("httpStatus") == 200
+                      and result.get("observedDigest") == digest
+                  )
+                  if (
+                      result.get("schema") != "coding-agent-release-tag-preflight/v1"
+                      or result.get("subject") != name
+                      or result.get("tagKind") != tag_kind
+                      or result.get("reference") != f"{image}:{tag}"
+                      or result.get("expectedDigest") != digest
+                      or not isinstance(result.get("attempts"), int)
+                      or not 1 <= result["attempts"] <= 3
+                      or not state_is_consistent
+                      or "failurePhase" in result
+                      or "failureCategory" in result
+                  ):
+                      raise SystemExit(f"Invalid successful tag preflight evidence: {path}")
+                  preflight[tag_kind] = result
+              subjects[name] = {
+                  "source": f"{image}@{digest}",
+                  "digest": digest,
+                  "tags": [
+                      f'{image}:{os.environ["RELEASE_VERSION"]}',
+                      f'{image}:{os.environ["RELEASE_SHA_TAG"]}',
+                  ],
+                  "preflight": preflight,
+              }
+
+          evidence = {
+              "schema": "coding-agent-release-tag-promotion/v2",
+              "sourceRef": os.environ["GITHUB_REF"],
+              "sourceCommit": os.environ["GITHUB_SHA"],
+              "subjects": subjects,
+              "tagOverwritePreflightVerified": True,
+              "digestEqualityVerified": True,
+              "limitations": [
+                  "Registry preflight and tag creation are not an atomic compare-and-swap operation.",
+                  "Deployments must use immutable digest references rather than convenience tags.",
+              ],
+          }
+          promotion_path = Path("artifacts/release-promotion/promotion.json")
+          temporary = promotion_path.with_name(promotion_path.name + ".tmp")
+          with temporary.open("x", encoding="utf-8", newline="\n") as stream:
+              json.dump(evidence, stream, indent=2, sort_keys=True)
+              stream.write("\n")
+          os.replace(temporary, promotion_path)
+          PY
+
+      - name: Publish immutable deployment references
+        run: |
+          {
+            echo "## Production images"
+            echo
+            echo "Application: \`${APP_IMAGE}@${APP_DIGEST}\`"
+            echo
+            echo "Command sandbox: \`${SANDBOX_IMAGE}@${SANDBOX_DIGEST}\`"
+            echo
+            echo "The SemVer and source-SHA convenience tags were created only after the exact digests passed all gates, received provenance/SBOM attestations, passed keyless signature verification, and passed an authenticated fail-closed GHCR overwrite preflight. The preflight only treats HTTP 404 as absence and is not an atomic registry compare-and-swap guarantee. Deployments must continue to use the digest references above."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload verified tag-promotion evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: release-tag-promotion-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/release-promotion/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 30

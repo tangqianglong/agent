@@ -1,0 +1,223 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny
+  namespace: coding-agent-system
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api-ingress
+  namespace: coding-agent-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: coding-agent
+      app.kubernetes.io/component: api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # namespaceSelector and podSelector in the same peer are ANDed. Do not split
+        # them into separate list entries and do not restore same-namespace wildcard access.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: ingress-nginx
+              app.kubernetes.io/component: controller
+      ports:
+        - protocol: TCP
+          port: 8080
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-operator-ingress
+  namespace: coding-agent-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: coding-agent
+      app.kubernetes.io/component: api
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        # Keep both selectors in one peer: this is namespace AND workload identity, not OR.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: coding-agent-operator-gateway
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: coding-agent-operator-gateway
+              app.kubernetes.io/component: gateway
+      ports:
+        - protocol: TCP
+          port: 8443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-api-egress
+  namespace: coding-agent-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: coding-agent
+      app.kubernetes.io/component: api
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: opentelemetry-collector
+      ports:
+        - protocol: TCP
+          port: 4317
+    # Fail-closed placeholder. Replace TEST-NET-1 with the actual SQL Server CIDR.
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.0/24
+      ports:
+        - protocol: TCP
+          port: 1433
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-worker-egress
+  namespace: coding-agent-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: coding-agent
+      app.kubernetes.io/component: worker
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: coding-agent-docker-sandbox
+      ports:
+        - protocol: TCP
+          port: 2376
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: observability
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: opentelemetry-collector
+      ports:
+        - protocol: TCP
+          port: 4317
+    # Model-provider traffic must use an explicitly operated CONNECT egress proxy.
+    # The base intentionally does not create this namespace, Service, or proxy workload:
+    # an uncustomized deployment therefore fails closed instead of receiving public egress.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: coding-agent-egress
+          podSelector:
+            matchLabels:
+              app.kubernetes.io/name: coding-agent-egress-proxy
+              app.kubernetes.io/component: proxy
+      ports:
+        - protocol: TCP
+          port: 3128
+    # Fail-closed placeholder. Replace TEST-NET-1 with the actual SQL Server CIDR.
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.0/24
+      ports:
+        - protocol: TCP
+          port: 1433
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-docker-sandbox-ingress
+  namespace: coding-agent-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: coding-agent-docker-sandbox
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: coding-agent
+              app.kubernetes.io/component: worker
+      ports:
+        - protocol: TCP
+          port: 2376
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-sql-migration-egress
+  namespace: coding-agent-system
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: coding-agent-sql-migration
+  policyTypes:
+    - Egress
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    # Fail-closed placeholder. Replace TEST-NET-1 with the actual SQL Server CIDR.
+    - to:
+        - ipBlock:
+            cidr: 192.0.2.0/24
+      ports:
+        - protocol: TCP
+          port: 1433

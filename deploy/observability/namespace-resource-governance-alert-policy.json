@@ -1,0 +1,224 @@
+{
+  "schema": "coding-agent-namespace-resource-governance-alert-policy/v1",
+  "policyId": "namespace-resourcequota-saturation-drift-and-telemetry-fail-closed",
+  "reviewedAsOf": "2026-09-01",
+  "scope": {
+    "namespace": "coding-agent-system",
+    "resourceQuota": "coding-agent-namespace-budget",
+    "sourceMetric": "kube_resourcequota",
+    "sourceMetricStability": "STABLE",
+    "requiredMetricLabels": [
+      "namespace",
+      "resourcequota",
+      "resource",
+      "type"
+    ],
+    "quotaTypes": [
+      "hard",
+      "used"
+    ]
+  },
+  "pipeline": {
+    "source": "kube-state-metrics",
+    "resourceQuotasResourceEnabledRequired": true,
+    "backendMetricNameMappingRequired": true,
+    "duplicateSeriesReduction": "max-without-instance-job",
+    "joinLabels": [
+      "namespace",
+      "resourcequota",
+      "resource"
+    ],
+    "maximumTelemetrySilenceSeconds": 180,
+    "silenceDisposition": "not-healthy",
+    "independentNotificationRouteRequired": true,
+    "alertEngineSelfMonitoringRequired": true
+  },
+  "labelPolicy": {
+    "allowedAlertLabels": [
+      "cluster",
+      "namespace",
+      "resourcequota",
+      "resource",
+      "type",
+      "severity",
+      "alert"
+    ],
+    "forbiddenAlertLabels": [
+      "object",
+      "pod",
+      "user",
+      "tenant",
+      "credential",
+      "exception",
+      "message",
+      "path",
+      "request",
+      "free-form"
+    ]
+  },
+  "canonicalHard": {
+    "count/pods": "8",
+    "requests.cpu": "4",
+    "requests.memory": "6Gi",
+    "requests.ephemeral-storage": "4Gi",
+    "limits.cpu": "12",
+    "limits.memory": "18Gi",
+    "limits.ephemeral-storage": "8Gi",
+    "requests.storage": "400Gi",
+    "count/persistentvolumeclaims": "2",
+    "count/configmaps": "12",
+    "count/secrets": "32",
+    "count/serviceaccounts": "6",
+    "count/services": "6",
+    "count/deployments.apps": "4",
+    "count/replicasets.apps": "16",
+    "count/jobs.batch": "4",
+    "count/networkpolicies.networking.k8s.io": "12",
+    "count/resourcequotas": "1",
+    "count/limitranges": "1",
+    "services.loadbalancers": "0",
+    "services.nodeports": "0"
+  },
+  "ratioMonitoring": {
+    "eligibleResources": [
+      "count/pods",
+      "requests.cpu",
+      "requests.memory",
+      "requests.ephemeral-storage",
+      "limits.cpu",
+      "limits.memory",
+      "limits.ephemeral-storage",
+      "requests.storage",
+      "count/persistentvolumeclaims",
+      "count/configmaps",
+      "count/secrets",
+      "count/serviceaccounts",
+      "count/services",
+      "count/deployments.apps",
+      "count/replicasets.apps",
+      "count/jobs.batch",
+      "count/networkpolicies.networking.k8s.io"
+    ],
+    "hardMustBeGreaterThanZero": true,
+    "warningRatio": 0.8,
+    "warningForSeconds": 900,
+    "criticalRatio": 0.9,
+    "criticalForSeconds": 300,
+    "fullyUsedRatio": 1.0,
+    "fullyUsedForSeconds": 120,
+    "exceededRatio": 1.0,
+    "exceededComparison": "greater-than",
+    "exceededForSeconds": 120,
+    "higherSeveritySuppressesLower": true
+  },
+  "protectedState": {
+    "expectedUsed": {
+      "count/resourcequotas": "1",
+      "count/limitranges": "1",
+      "services.loadbalancers": "0",
+      "services.nodeports": "0"
+    },
+    "comparison": "exact",
+    "forSeconds": 120,
+    "severity": "critical"
+  },
+  "alerts": [
+    {
+      "id": "namespace-quota-sustained-warning",
+      "severity": "warning",
+      "condition": "eligible-used-divided-by-hard-greater-than-or-equal",
+      "threshold": 0.8,
+      "forSeconds": 900,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#57-namespace-resourcequota-saturation-drift-and-telemetry"
+    },
+    {
+      "id": "namespace-quota-near-capacity-critical",
+      "severity": "critical",
+      "condition": "eligible-used-divided-by-hard-greater-than-or-equal",
+      "threshold": 0.9,
+      "forSeconds": 300,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#57-namespace-resourcequota-saturation-drift-and-telemetry"
+    },
+    {
+      "id": "namespace-quota-fully-used-critical",
+      "severity": "critical",
+      "condition": "eligible-used-divided-by-hard-equal",
+      "threshold": 1.0,
+      "forSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#57-namespace-resourcequota-saturation-drift-and-telemetry"
+    },
+    {
+      "id": "namespace-quota-exceeded-critical",
+      "severity": "critical",
+      "condition": "eligible-used-divided-by-hard-greater-than",
+      "threshold": 1.0,
+      "forSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#57-namespace-resourcequota-saturation-drift-and-telemetry"
+    },
+    {
+      "id": "namespace-quota-hard-drift-critical",
+      "severity": "critical",
+      "condition": "observed-hard-missing-extra-or-not-equal-canonical",
+      "forSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#57-namespace-resourcequota-saturation-drift-and-telemetry"
+    },
+    {
+      "id": "namespace-quota-protected-state-drift-critical",
+      "severity": "critical",
+      "condition": "protected-used-not-equal-expected",
+      "forSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#57-namespace-resourcequota-saturation-drift-and-telemetry"
+    },
+    {
+      "id": "namespace-quota-telemetry-stale-critical",
+      "severity": "critical",
+      "condition": "required-hard-or-used-series-absent",
+      "forSeconds": 180,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#57-namespace-resourcequota-saturation-drift-and-telemetry"
+    }
+  ],
+  "adapterEvidence": {
+    "repositoryBaseContainsBackendSpecificRules": false,
+    "liveBackendAdapterRequired": true,
+    "requiredSyntheticFaults": [
+      "eligible-resource-warning-ratio",
+      "eligible-resource-critical-ratio",
+      "eligible-resource-fully-used",
+      "eligible-resource-exceeded",
+      "canonical-hard-value-drift",
+      "canonical-hard-series-missing",
+      "protected-used-state-drift",
+      "hard-series-silence",
+      "used-series-silence",
+      "duplicate-scrape-series",
+      "alert-engine-or-notification-route-failure"
+    ],
+    "requiredFields": [
+      "cluster_uid_kubernetes_version_and_namespace_uid",
+      "kube_state_metrics_image_digest_and_configuration",
+      "exact_source_metric_to_backend_query_mapping",
+      "hard_used_join_and_duplicate_series_reduction",
+      "resource_name_and_quantity_normalization",
+      "warning_critical_full_exceeded_and_drift_rule_definitions",
+      "missing_data_behavior_and_alert_engine_self_monitoring",
+      "synthetic_fault_timeline_and_notification_evidence",
+      "owner_approver_and_review_timestamp"
+    ]
+  },
+  "interpretationConstraints": [
+    "ResourceQuota status.used is namespace observed usage; it is not node, scheduler, storage, network, SQL, or workload capacity proof.",
+    "A fully used series can explain likely admission pressure but is not an admission rejection receipt; correlate API-server audit or event evidence.",
+    "Hard values equal to zero are excluded from ratios and must be checked by exact protected-state rules.",
+    "Missing hard or used telemetry is not-healthy and must never be interpreted as zero usage or available capacity.",
+    "Alerts and adapters must never delete, patch, raise, or otherwise mutate ResourceQuota or LimitRange objects automatically.",
+    "Only namespace, resourcequota, resource, type, cluster identity, severity, and fixed alert identity labels are allowed; object, pod, user, tenant, credential, exception, and free-form labels are forbidden.",
+    "Repository policy validation is not a live backend adapter or production acceptance; live fault injection and notification evidence remain pending."
+  ]
+}

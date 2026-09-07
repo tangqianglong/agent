@@ -1,0 +1,40 @@
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: "/"
+    rebase-strategy: disabled
+    cooldown:
+      default-days: 7
+    schedule:
+      interval: weekly
+      day: monday
+      time: "02:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 10
+    labels: ["dependencies", "security-review"]
+
+  - package-ecosystem: github-actions
+    directory: "/"
+    rebase-strategy: disabled
+    cooldown:
+      default-days: 7
+    schedule:
+      interval: weekly
+      day: monday
+      time: "02:30"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "ci", "security-review"]
+
+  - package-ecosystem: docker
+    directory: "/"
+    rebase-strategy: disabled
+    cooldown:
+      default-days: 7
+    schedule:
+      interval: weekly
+      day: monday
+      time: "03:00"
+      timezone: Asia/Shanghai
+    open-pull-requests-limit: 5
+    labels: ["dependencies", "container", "security-review"]

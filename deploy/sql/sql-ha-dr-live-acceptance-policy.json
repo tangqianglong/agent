@@ -1,0 +1,104 @@
+{
+  "schema": "coding-agent-sql-ha-dr-live-acceptance-policy/v1",
+  "minimumEngineVersion": "SQL Server 2022 or provider-managed equivalent",
+  "providerModes": [
+    "sql-server-availability-group",
+    "azure-sql-zone-redundant",
+    "provider-managed-zone-redundant"
+  ],
+  "binding": {
+    "targetEnvironmentIdentityRequired": true,
+    "providerControlPlaneIdentityRequired": true,
+    "sqlEndpointIdentityRequired": true,
+    "databaseGuidRequired": true,
+    "sourceCommitRequired": true,
+    "changeIdentityRequired": true,
+    "schemaBundleDigestRequired": true,
+    "runtimePrincipalPolicyDigestRequired": true,
+    "haPolicyDigestRequired": true,
+    "backupPitrPolicyDigestRequired": true,
+    "encryptionRecoveryPolicyDigestRequired": true,
+    "releasedImageDigestRequired": true,
+    "livePolicyDigestRequired": true
+  },
+  "steadyState": {
+    "singleWritablePrimaryRequired": true,
+    "minimumHealthyReplicas": 2,
+    "minimumFailureDomains": 2,
+    "primaryFencingRequired": true,
+    "fullRecoveryModelRequired": true,
+    "pageChecksumRequired": true,
+    "encryptedTransportRequired": true,
+    "certificateValidationRequired": true,
+    "backupEncryptionRequired": true
+  },
+  "objectives": {
+    "plannedFailoverMaximumRtoMs": 120000,
+    "plannedFailoverMaximumRpoMs": 0,
+    "abruptPrimaryLossMaximumRtoMs": 300000,
+    "abruptPrimaryLossMaximumRpoMs": 5000,
+    "clientRecoveryMaximumMs": 300000,
+    "restoreDrillMaximumMs": 3600000,
+    "maximumEvidenceAgeHours": 24,
+    "maximumScenarioDurationSeconds": 7200,
+    "maximumClockSkewSeconds": 300
+  },
+  "requiredScenarios": [
+    {"id": "planned-failover-zero-data-loss", "outcome": "new-primary-writable", "maximumRtoMs": 120000, "maximumRpoMs": 0, "connectionRecoveryRequired": true, "unknownOutcomeRequired": false, "restoreRequired": false, "pitrRequired": false, "checkdbRequired": false, "encryptionRecoveryRequired": false, "failbackRequired": false},
+    {"id": "abrupt-primary-loss-bounded-recovery", "outcome": "replacement-primary-writable", "maximumRtoMs": 300000, "maximumRpoMs": 5000, "connectionRecoveryRequired": true, "unknownOutcomeRequired": false, "restoreRequired": false, "pitrRequired": false, "checkdbRequired": false, "encryptionRecoveryRequired": false, "failbackRequired": false},
+    {"id": "client-pool-recovery", "outcome": "fresh-and-pooled-connections-recovered", "maximumRtoMs": 300000, "maximumRpoMs": 5000, "connectionRecoveryRequired": true, "unknownOutcomeRequired": false, "restoreRequired": false, "pitrRequired": false, "checkdbRequired": false, "encryptionRecoveryRequired": false, "failbackRequired": false},
+    {"id": "in-flight-commit-unknown-outcome", "outcome": "manual-reconciliation-required", "maximumRtoMs": 300000, "maximumRpoMs": 5000, "connectionRecoveryRequired": true, "unknownOutcomeRequired": true, "restoreRequired": false, "pitrRequired": false, "checkdbRequired": false, "encryptionRecoveryRequired": false, "failbackRequired": false},
+    {"id": "single-writable-primary-fencing", "outcome": "former-primary-fenced", "maximumRtoMs": 300000, "maximumRpoMs": 5000, "connectionRecoveryRequired": false, "unknownOutcomeRequired": false, "restoreRequired": false, "pitrRequired": false, "checkdbRequired": false, "encryptionRecoveryRequired": false, "failbackRequired": false},
+    {"id": "lease-project-lock-ledger-invariants", "outcome": "application-invariants-preserved", "maximumRtoMs": 300000, "maximumRpoMs": 5000, "connectionRecoveryRequired": false, "unknownOutcomeRequired": false, "restoreRequired": false, "pitrRequired": false, "checkdbRequired": false, "encryptionRecoveryRequired": false, "failbackRequired": false},
+    {"id": "failback-and-resynchronization", "outcome": "replicas-resynchronized", "maximumRtoMs": 300000, "maximumRpoMs": 0, "connectionRecoveryRequired": true, "unknownOutcomeRequired": false, "restoreRequired": false, "pitrRequired": false, "checkdbRequired": false, "encryptionRecoveryRequired": false, "failbackRequired": true},
+    {"id": "checksum-full-backup", "outcome": "checksum-backup-readable", "maximumRtoMs": 3600000, "maximumRpoMs": 0, "connectionRecoveryRequired": false, "unknownOutcomeRequired": false, "restoreRequired": false, "pitrRequired": false, "checkdbRequired": false, "encryptionRecoveryRequired": false, "failbackRequired": false},
+    {"id": "isolated-full-restore", "outcome": "isolated-database-restored", "maximumRtoMs": 3600000, "maximumRpoMs": 0, "connectionRecoveryRequired": false, "unknownOutcomeRequired": false, "restoreRequired": true, "pitrRequired": false, "checkdbRequired": false, "encryptionRecoveryRequired": false, "failbackRequired": false},
+    {"id": "isolated-point-in-time-restore", "outcome": "target-commit-boundary-restored", "maximumRtoMs": 3600000, "maximumRpoMs": 300000, "connectionRecoveryRequired": false, "unknownOutcomeRequired": false, "restoreRequired": true, "pitrRequired": true, "checkdbRequired": false, "encryptionRecoveryRequired": false, "failbackRequired": false},
+    {"id": "restored-database-integrity-check", "outcome": "dbcc-checkdb-clean", "maximumRtoMs": 3600000, "maximumRpoMs": 0, "connectionRecoveryRequired": false, "unknownOutcomeRequired": false, "restoreRequired": true, "pitrRequired": false, "checkdbRequired": true, "encryptionRecoveryRequired": false, "failbackRequired": false},
+    {"id": "encryption-key-certificate-recovery", "outcome": "encrypted-backup-restored-with-recovered-key", "maximumRtoMs": 3600000, "maximumRpoMs": 0, "connectionRecoveryRequired": false, "unknownOutcomeRequired": false, "restoreRequired": true, "pitrRequired": false, "checkdbRequired": true, "encryptionRecoveryRequired": true, "failbackRequired": false}
+  ],
+  "alerting": {
+    "pinnedBackendIdentityRequired": true,
+    "pinnedRuleSetRequired": true,
+    "engineSelfMonitoringRequired": true,
+    "independentNotificationPathRequired": true,
+    "requiredFaults": [
+      {"id": "no-healthy-secondary", "alertId": "sql-no-healthy-secondary-critical", "severity": "critical", "minimumObservedForSeconds": 60},
+      {"id": "replication-lag-rpo-breach", "alertId": "sql-replication-rpo-breach-critical", "severity": "critical", "minimumObservedForSeconds": 60},
+      {"id": "multiple-writable-primary", "alertId": "sql-multiple-writable-primary-critical", "severity": "critical", "minimumObservedForSeconds": 0},
+      {"id": "backup-age-breach", "alertId": "sql-backup-age-breach-critical", "severity": "critical", "minimumObservedForSeconds": 300},
+      {"id": "backup-checksum-failure", "alertId": "sql-backup-checksum-failure-critical", "severity": "critical", "minimumObservedForSeconds": 0},
+      {"id": "restore-drill-overdue-or-failed", "alertId": "sql-restore-drill-unhealthy-critical", "severity": "critical", "minimumObservedForSeconds": 300},
+      {"id": "database-integrity-check-failure", "alertId": "sql-integrity-check-failure-critical", "severity": "critical", "minimumObservedForSeconds": 0},
+      {"id": "encryption-recovery-failure", "alertId": "sql-encryption-recovery-failure-critical", "severity": "critical", "minimumObservedForSeconds": 0},
+      {"id": "alert-engine-or-notification-route-failure", "alertId": "sql-ha-dr-alerting-path-unhealthy", "severity": "critical", "minimumObservedForSeconds": 180}
+    ],
+    "canonicalResourcesMayBeMutatedByFaultInjection": false
+  },
+  "custody": {
+    "repositoryFixtureMaySatisfyProductionAcceptance": false,
+    "protectedExternalRunnerRequired": true,
+    "independentApproverRequired": true,
+    "minimumRetentionDays": 365,
+    "sha256SidecarRequired": true,
+    "lowSensitivityOnly": true
+  },
+  "officialReferences": [
+    "https://learn.microsoft.com/en-us/sql/database-engine/availability-groups/windows/failover-and-failover-modes-always-on-availability-groups",
+    "https://learn.microsoft.com/en-us/sql/connect/ado-net/sql/sqlclient-support-high-availability-disaster-recovery",
+    "https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/recovery-models-sql-server",
+    "https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/restore-a-sql-server-database-to-a-point-in-time-full-recovery-model",
+    "https://learn.microsoft.com/en-us/sql/t-sql/statements/restore-statements-verifyonly-transact-sql",
+    "https://learn.microsoft.com/en-us/sql/relational-databases/backup-restore/enable-or-disable-backup-checksums-during-backup-or-restore-sql-server",
+    "https://learn.microsoft.com/en-us/sql/t-sql/database-console-commands/dbcc-checkdb-transact-sql"
+  ],
+  "interpretationConstraints": [
+    "Provider HA configuration and RESTORE VERIFYONLY are intent and media-readability signals, not substitutes for an actual isolated restore and integrity check.",
+    "Planned failover must prove zero RPO; forced or asynchronous failover must never be represented as zero-data-loss without observed proof.",
+    "A commit acknowledgement lost during transport is an unknown outcome and must not be automatically replayed; reconciliation uses the existing idempotency and ledger boundaries.",
+    "The live run must preserve a single writable primary, fencing, leases, project locks, and ledger idempotency without changing the Replay tuple.",
+    "Evidence contains digests, GUIDs, bounded counts, outcomes, and timestamps only; raw endpoints, server names, identities, connection strings, credentials, backup paths, queries, bodies, messages, keys, and certificates are forbidden.",
+    "Repository fixtures and mutation tests are contract tests only and can never satisfy production acceptance.",
+    "Until independent GitHub, Azure, Kubernetes, SQL, OIDC, Sigstore, GHCR, alert-backend, load-balancer, and notification-route evidence is approved: repository/local contract passed; live production acceptance pending"
+  ]
+}

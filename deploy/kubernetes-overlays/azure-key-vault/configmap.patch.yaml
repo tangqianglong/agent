@@ -1,0 +1,19 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coding-agent-worker-config
+data:
+  # Atomic provider switch: the Azure overlay removes the local PEM path and supplies every
+  # Workload Identity, Key Vault and explicit CONNECT-proxy setting in the same rendered object.
+  DeveloperReceiptAuthentication__Provider: azure-key-vault
+  DeveloperReceiptAuthentication__SigningKeyPath: null
+  DeveloperReceiptAuthentication__AzureKeyVaultKeyUri: https://replacevault.vault.azure.net/keys/developer-receipt/00000000000000000000000000000000
+  DeveloperReceiptAuthentication__AzureSigningKeyId: "0000000000000000000000000000000000000000000000000000000000000000"
+  DeveloperReceiptAuthentication__AzureTenantId: 11111111-1111-1111-1111-111111111111
+  DeveloperReceiptAuthentication__AzureClientId: 22222222-2222-2222-2222-222222222222
+  DeveloperReceiptAuthentication__AzureFederatedTokenFilePath: /var/run/secrets/azure/tokens/azure-identity-token
+  DeveloperReceiptAuthentication__AzureEgressProxyEndpoint: http://coding-agent-egress-proxy.coding-agent-egress.svc.cluster.local:3128
+  DeveloperReceiptAuthentication__AzureNetworkTimeoutSeconds: "5"
+  DeveloperReceiptAuthentication__AzureMaxRetries: "2"
+  DeveloperReceiptAuthentication__AzureRetryDelayMilliseconds: "200"
+  DeveloperReceiptAuthentication__AzureMaxRetryDelayMilliseconds: "2000"

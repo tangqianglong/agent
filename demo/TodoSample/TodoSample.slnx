@@ -1,0 +1,8 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/TodoSample.Core/TodoSample.Core.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/TodoSample.Core.Tests/TodoSample.Core.Tests.csproj" />
+  </Folder>
+</Solution>

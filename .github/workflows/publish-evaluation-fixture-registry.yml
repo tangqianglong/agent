@@ -1,0 +1,602 @@
+name: publish-evaluation-fixture-registry
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Successful default-branch workflow run that produced the reviewed fixture artifact
+        required: true
+        type: string
+      source_run_attempt:
+        description: Exact positive run attempt that produced the reviewed fixture artifact
+        required: true
+        type: string
+      source_artifact_id:
+        description: Immutable GitHub artifact ID containing the complete fixture root
+        required: true
+        type: string
+      source_artifact_name:
+        description: Exact reviewed GitHub artifact name
+        required: true
+        type: string
+      source_artifact_digest:
+        description: Exact artifact digest in sha256:<lowercase-hex> form
+        required: true
+        type: string
+      source_commit_sha:
+        description: Exact lowercase 40-character source commit SHA
+        required: true
+        type: string
+      source_workflow_path:
+        description: Reviewed source workflow path such as .github/workflows/fixture-source.yml
+        required: true
+        type: string
+      source_workflow_sha256:
+        description: SHA-256 of the exact reviewed source workflow file at source_commit_sha
+        required: true
+        type: string
+      registry_id:
+        description: Canonical registry identifier
+        required: true
+        type: string
+      registry_version:
+        description: Canonical immutable registry version
+        required: true
+        type: string
+      suite_id:
+        description: Canonical reviewed evaluation suite identifier
+        required: true
+        type: string
+      suite_version:
+        description: Canonical reviewed evaluation suite version
+        required: true
+        type: string
+
+permissions:
+  # Default-deny contents; jobs grant only their reviewed minimum.
+  contents: none # Default-deny contents; jobs grant only their reviewed minimum.
+
+concurrency:
+  group: publish-evaluation-fixture-registry-${{ github.run_id }}-${{ github.run_attempt }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NUGET_SIGNATURE_VERIFICATION: "true"
+  NUGET_CERT_REVOCATION_MODE: online
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  NUGET_XMLDOC_MODE: skip
+
+jobs:
+  preflight:
+    name: Build and test isolated registry publisher
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      NUGET_PACKAGES: ${{ github.workspace }}/.coding-agent-nuget-${{ github.run_id }}-${{ github.run_attempt }}-preflight/packages
+      NUGET_HTTP_CACHE_PATH: ${{ github.workspace }}/.coding-agent-nuget-${{ github.run_id }}-${{ github.run_attempt }}-preflight/http-cache
+    outputs:
+      publisher_artifact_id: ${{ steps.publisher_bundle.outputs.artifact-id }}
+      publisher_artifact_digest: ${{ steps.publisher_bundle.outputs.artifact-digest }}
+      publisher_manifest_sha256: ${{ steps.publisher_manifest.outputs.manifest-sha256 }}
+    steps:
+      - name: Require protected default-branch workflow source
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]
+          [[ "${GITHUB_REF}" == "refs/heads/${DEFAULT_BRANCH}" ]]
+          [[ "${REF_PROTECTED}" == "true" ]]
+          [[ "${WORKFLOW_SHA}" == "${GITHUB_SHA}" ]]
+          [[ "${RUNNER_ENVIRONMENT}" == "github-hosted" ]]
+          [[ "${RUNNER_OS}" == "Linux" ]]
+          [[ "${RUNNER_ARCH}" == "X64" ]]
+
+      # v4, pinned to an immutable commit.
+      - name: Check out exact protected publisher source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Verify checked-out publisher commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse --verify 'HEAD^{commit}')"
+          [[ "${commit}" == "${GITHUB_SHA}" ]]
+
+      # v4, pinned to an immutable commit.
+      - name: Validate deterministic .NET SDK identity
+        run: python3 tools/ci/validate_dotnet_sdk_identity.py .
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          global-json-file: global.json
+
+      - name: Validate repository text hygiene
+        run: python3 tools/ci/validate_repository_text_hygiene.py .
+
+      - name: Prepare fresh NuGet restore caches
+        shell: bash
+        run: |
+          set -euo pipefail
+          cache_root="${NUGET_PACKAGES%/packages}"
+          expected_root="${GITHUB_WORKSPACE}/.coding-agent-nuget-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+          if [[ "${cache_root}" != "${expected_root}" || "${NUGET_HTTP_CACHE_PATH}" != "${cache_root}/http-cache" ]]; then
+            echo "NuGet cache paths do not match the required run/job-isolated root." >&2
+            exit 1
+          fi
+          if [[ -e "${cache_root}" || -L "${cache_root}" ]]; then
+            echo "NuGet cache root already exists; refusing ambient cache reuse: ${cache_root}" >&2
+            exit 1
+          fi
+          install -d -m 0700 -- "${cache_root}"
+          install -d -m 0700 -- "${NUGET_PACKAGES}" "${NUGET_HTTP_CACHE_PATH}"
+          if [[ ! -d "${NUGET_PACKAGES}" || -L "${NUGET_PACKAGES}" || ! -d "${NUGET_HTTP_CACHE_PATH}" || -L "${NUGET_HTTP_CACHE_PATH}" ]]; then
+            echo "NuGet cache paths must be private regular directories." >&2
+            exit 1
+          fi
+
+      - name: Validate NuGet restore invocation boundary
+        run: python3 tools/ci/validate_nuget_restore_boundary.py .
+
+      - name: Restore locked dependency graph
+        run: dotnet restore CodingAgent.slnx --nologo --configfile NuGet.Config --locked-mode --no-http-cache
+
+      - name: Audit NuGet vulnerabilities
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/evaluation-registry-preflight
+          dotnet list CodingAgent.slnx package --vulnerable --include-transitive --format json \
+            > artifacts/evaluation-registry-preflight/nuget-vulnerability-audit.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(
+              Path("artifacts/evaluation-registry-preflight/nuget-vulnerability-audit.json").read_text()
+          )
+          findings = []
+
+          def visit(value, project="unknown"):
+              if isinstance(value, dict):
+                  project = value.get("path", project)
+                  vulnerabilities = value.get("vulnerabilities")
+                  if vulnerabilities:
+                      findings.append((project, value.get("id", "unknown"), vulnerabilities))
+                  for child in value.values():
+                      visit(child, project)
+              elif isinstance(value, list):
+                  for child in value:
+                      visit(child, project)
+
+          visit(report)
+          if findings:
+              for project, package, vulnerabilities in findings:
+                  print(f"{project}: {package}: {vulnerabilities}")
+              raise SystemExit("NuGet vulnerability gate failed.")
+          print("NuGet vulnerability gate passed: no vulnerable direct or transitive packages.")
+          PY
+
+      - name: Run fixture archive extraction policy and mutation tests
+        run: python3 -m unittest tools.ci.tests.test_evaluation_fixture_registry_publication -v
+
+      - name: Build exact Linux evaluation test graph
+        run: >-
+          dotnet build tests/CodingAgent.IntegrationTests/CodingAgent.IntegrationTests.csproj
+          --configuration Release
+          --no-restore
+          --nologo
+          -warnaserror
+
+      - name: Run exact evaluation publisher and custody tests
+        run: >-
+          dotnet test tests/CodingAgent.IntegrationTests/CodingAgent.IntegrationTests.csproj
+          --configuration Release
+          --no-build
+          --no-restore
+          --nologo
+          --filter "FullyQualifiedName~EvaluationCommandTests"
+          --logger "trx;LogFileName=evaluation-command-tests.trx"
+          --results-directory artifacts/evaluation-registry-preflight/test-results
+
+      - name: Publish isolated evaluation registry tool
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet publish tools/CodingAgent.Evaluation/CodingAgent.Evaluation.csproj \
+            --configuration Release \
+            --no-build \
+            --no-restore \
+            --nologo \
+            --output artifacts/evaluation-registry-publisher-bundle \
+            /p:UseAppHost=false \
+            /p:PublishReadyToRun=false
+
+      - name: Create content manifest for publisher bundle
+        id: publisher_manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/ci/evaluation_fixture_registry_publication.py create-publisher-manifest \
+            --bundle-root artifacts/evaluation-registry-publisher-bundle \
+            --output artifacts/evaluation-registry-publisher-bundle/publisher-bundle-manifest.sha256
+          manifest_sha256="sha256:$(sha256sum artifacts/evaluation-registry-publisher-bundle/publisher-bundle-manifest.sha256 | cut -d ' ' -f 1)"
+          echo "manifest-sha256=${manifest_sha256}" >> "${GITHUB_OUTPUT}"
+
+      # v7, pinned to an immutable commit. This bundle is transient and not a production registry.
+      - name: Upload attempt-bound publisher bundle
+        id: publisher_bundle
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: evaluation-registry-publisher-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/evaluation-registry-publisher-bundle/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 1
+
+      # v7, pinned to an immutable commit. Test and vulnerability evidence are not publisher inputs.
+      - name: Upload publisher preflight evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: evaluation-registry-preflight-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/evaluation-registry-preflight/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 14
+
+  publish:
+    name: Publish and attest reviewed fixture registry
+    needs: preflight
+    if: needs.preflight.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment:
+      name: production-evaluation-registry-publisher
+    permissions:
+      # Read immutable build evidence by exact artifact ID.
+      actions: read # Read immutable build evidence by exact artifact ID.
+      # Publish reviewed fixture provenance and SBOM attestations.
+      attestations: write # Publish reviewed fixture provenance and SBOM attestations.
+      contents: read
+      # OIDC is required only for keyless attestation identity.
+      id-token: write # Mint only the keyless fixture attestation identity.
+    steps:
+      - name: Require isolated GitHub-hosted protected publisher
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REF_PROTECTED: ${{ github.ref_protected }}
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]
+          [[ "${GITHUB_REF}" == "refs/heads/${DEFAULT_BRANCH}" ]]
+          [[ "${REF_PROTECTED}" == "true" ]]
+          [[ "${WORKFLOW_SHA}" == "${GITHUB_SHA}" ]]
+          [[ "${RUNNER_ENVIRONMENT}" == "github-hosted" ]]
+          [[ "${RUNNER_OS}" == "Linux" ]]
+          [[ "${RUNNER_ARCH}" == "X64" ]]
+
+      # v4, pinned to an immutable commit.
+      - name: Check out trusted registry publication policy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      # v4, pinned to an immutable commit.
+      - name: Validate deterministic .NET SDK identity
+        run: python3 tools/ci/validate_dotnet_sdk_identity.py .
+
+      - name: Install .NET SDK for verified publisher bundle
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          global-json-file: global.json
+
+      # v8, pinned to an immutable commit. Artifact ID avoids name and pattern ambiguity.
+      - name: Download preflight publisher bundle by immutable ID
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.preflight.outputs.publisher_artifact_id }}
+          path: artifacts/evaluation-registry-publisher-bundle
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Verify complete publisher bundle before execution
+        shell: bash
+        env:
+          PUBLISHER_MANIFEST_SHA256: ${{ needs.preflight.outputs.publisher_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 tools/ci/evaluation_fixture_registry_publication.py verify-publisher-bundle \
+            --bundle-root artifacts/evaluation-registry-publisher-bundle \
+            --manifest artifacts/evaluation-registry-publisher-bundle/publisher-bundle-manifest.sha256 \
+            --expected-manifest-sha256 "${PUBLISHER_MANIFEST_SHA256}"
+
+      - name: Validate reviewed source dispatch bindings
+        shell: bash
+        env:
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ inputs.source_run_attempt }}
+          SOURCE_ARTIFACT_ID: ${{ inputs.source_artifact_id }}
+          SOURCE_ARTIFACT_NAME: ${{ inputs.source_artifact_name }}
+          SOURCE_ARTIFACT_DIGEST: ${{ inputs.source_artifact_digest }}
+          SOURCE_COMMIT_SHA: ${{ inputs.source_commit_sha }}
+          SOURCE_WORKFLOW_PATH: ${{ inputs.source_workflow_path }}
+          SOURCE_WORKFLOW_SHA256: ${{ inputs.source_workflow_sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "${SOURCE_RUN_ID}" =~ ^[1-9][0-9]*$ ]]
+          [[ "${SOURCE_RUN_ATTEMPT}" =~ ^[1-9][0-9]*$ ]]
+          [[ "${SOURCE_ARTIFACT_ID}" =~ ^[1-9][0-9]*$ ]]
+          [[ "${SOURCE_ARTIFACT_NAME}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]{0,255}$ ]]
+          [[ "${SOURCE_ARTIFACT_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "${SOURCE_COMMIT_SHA}" =~ ^[0-9a-f]{40}$ ]]
+          [[ "${SOURCE_WORKFLOW_PATH}" =~ ^\.github/workflows/[A-Za-z0-9][A-Za-z0-9._-]*\.ya?ml$ ]]
+          [[ "${SOURCE_WORKFLOW_SHA256}" =~ ^sha256:[0-9a-f]{64}$ ]]
+
+      - name: Fetch immutable source artifact and workflow metadata
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_ARTIFACT_ID: ${{ inputs.source_artifact_id }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          SOURCE_COMMIT_SHA: ${{ inputs.source_commit_sha }}
+          SOURCE_WORKFLOW_PATH: ${{ inputs.source_workflow_path }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/evaluation-registry-source-metadata
+          curl --fail --silent --show-error \
+            --header "Accept: application/vnd.github+json" \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/artifacts/${SOURCE_ARTIFACT_ID}" \
+            --output artifacts/evaluation-registry-source-metadata/artifact.json
+          curl --fail --silent --show-error \
+            --header "Accept: application/vnd.github+json" \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/runs/${SOURCE_RUN_ID}" \
+            --output artifacts/evaluation-registry-source-metadata/run.json
+          curl --fail --silent --show-error \
+            --header "Accept: application/vnd.github.raw+json" \
+            --header "Authorization: Bearer ${GH_TOKEN}" \
+            --header "X-GitHub-Api-Version: 2022-11-28" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/contents/${SOURCE_WORKFLOW_PATH}?ref=${SOURCE_COMMIT_SHA}" \
+            --output artifacts/evaluation-registry-source-metadata/source-workflow.yml
+          python3 - <<'PY'
+          from pathlib import Path
+          for name in ("artifact.json", "run.json"):
+              path = Path("artifacts/evaluation-registry-source-metadata") / name
+              payload = path.read_bytes().rstrip(b"\r\n") + b"\n"
+              path.write_bytes(payload)
+          PY
+
+      - name: Validate source artifact provenance before downloading fixture bytes
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ inputs.source_run_attempt }}
+          SOURCE_ARTIFACT_ID: ${{ inputs.source_artifact_id }}
+          SOURCE_ARTIFACT_NAME: ${{ inputs.source_artifact_name }}
+          SOURCE_ARTIFACT_DIGEST: ${{ inputs.source_artifact_digest }}
+          SOURCE_COMMIT_SHA: ${{ inputs.source_commit_sha }}
+          SOURCE_WORKFLOW_PATH: ${{ inputs.source_workflow_path }}
+          SOURCE_WORKFLOW_SHA256: ${{ inputs.source_workflow_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 tools/ci/evaluation_fixture_registry_publication.py validate-source \
+            --artifact-metadata artifacts/evaluation-registry-source-metadata/artifact.json \
+            --run-metadata artifacts/evaluation-registry-source-metadata/run.json \
+            --workflow-file artifacts/evaluation-registry-source-metadata/source-workflow.yml \
+            --output artifacts/evaluation-registry-source-metadata/source-artifact.json \
+            --server-url "${GITHUB_SERVER_URL}" \
+            --repository "${GITHUB_REPOSITORY}" \
+            --repository-id "${REPOSITORY_ID}" \
+            --source-run-id "${SOURCE_RUN_ID}" \
+            --source-run-attempt "${SOURCE_RUN_ATTEMPT}" \
+            --source-artifact-id "${SOURCE_ARTIFACT_ID}" \
+            --source-artifact-name "${SOURCE_ARTIFACT_NAME}" \
+            --source-artifact-digest "${SOURCE_ARTIFACT_DIGEST}" \
+            --source-commit-sha "${SOURCE_COMMIT_SHA}" \
+            --default-branch "${DEFAULT_BRANCH}" \
+            --source-workflow-path "${SOURCE_WORKFLOW_PATH}" \
+            --source-workflow-sha256 "${SOURCE_WORKFLOW_SHA256}"
+
+      # v8, pinned to an immutable commit. Keep untrusted source bytes as a raw archive in quarantine.
+      - name: Download provenance-verified fixture archive into quarantine by immutable ID
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ inputs.source_artifact_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.source_run_id }}
+          path: artifacts/evaluation-fixture-source-quarantine
+          skip-decompress: true
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Safely extract provenance-verified fixture archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          install -d -m 0700 artifacts
+          python3 tools/ci/evaluation_fixture_registry_publication.py extract-source-archive \
+            --archive-root artifacts/evaluation-fixture-source-quarantine \
+            --source-receipt artifacts/evaluation-registry-source-metadata/source-artifact.json \
+            --destination artifacts/evaluation-fixture-source \
+            --output artifacts/evaluation-registry-source-metadata/source-extraction.json \
+            --require-fd-relative
+
+      - name: Publish deterministic registry from the complete downloaded fixture root
+        shell: bash
+        env:
+          REGISTRY_ID: ${{ inputs.registry_id }}
+          REGISTRY_VERSION: ${{ inputs.registry_version }}
+          SUITE_ID: ${{ inputs.suite_id }}
+          SUITE_VERSION: ${{ inputs.suite_version }}
+        run: |
+          set -euo pipefail
+          publication_root="artifacts/evaluation-fixture-registry-publication"
+          registry_name="evaluation-fixture-registry-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json"
+          mkdir -p "${publication_root}/registry"
+          dotnet artifacts/evaluation-registry-publisher-bundle/CodingAgent.Evaluation.dll publish-registry \
+            --fixture-root artifacts/evaluation-fixture-source \
+            --registry-id "${REGISTRY_ID}" \
+            --registry-version "${REGISTRY_VERSION}" \
+            --suite-id "${SUITE_ID}" \
+            --suite-version "${SUITE_VERSION}" \
+            --output "${publication_root}/registry/${registry_name}" \
+            --json
+
+      - name: Prepare canonical publication predicate and subject manifest
+        shell: bash
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REPOSITORY_ID: ${{ github.repository_id }}
+          PUBLISHER_ARTIFACT_ID: ${{ needs.preflight.outputs.publisher_artifact_id }}
+          PUBLISHER_ARTIFACT_DIGEST: ${{ needs.preflight.outputs.publisher_artifact_digest }}
+          PUBLISHER_MANIFEST_SHA256: ${{ needs.preflight.outputs.publisher_manifest_sha256 }}
+        run: |
+          set -euo pipefail
+          python3 tools/ci/evaluation_fixture_registry_publication.py prepare \
+            --publication-root artifacts/evaluation-fixture-registry-publication \
+            --source-receipt artifacts/evaluation-registry-source-metadata/source-artifact.json \
+            --extraction-receipt artifacts/evaluation-registry-source-metadata/source-extraction.json \
+            --publisher-manifest artifacts/evaluation-registry-publisher-bundle/publisher-bundle-manifest.sha256 \
+            --server-url "${GITHUB_SERVER_URL}" \
+            --repository "${GITHUB_REPOSITORY}" \
+            --repository-id "${REPOSITORY_ID}" \
+            --commit-sha "${GITHUB_SHA}" \
+            --ref "${GITHUB_REF}" \
+            --default-branch "${DEFAULT_BRANCH}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT}" \
+            --workflow-ref "${GITHUB_WORKFLOW_REF}" \
+            --workflow-sha "${GITHUB_WORKFLOW_SHA}" \
+            --environment production-evaluation-registry-publisher \
+            --runner-environment "${RUNNER_ENVIRONMENT}" \
+            --runner-os "${RUNNER_OS}" \
+            --runner-arch "${RUNNER_ARCH}" \
+            --publisher-artifact-id "${PUBLISHER_ARTIFACT_ID}" \
+            --publisher-artifact-digest "${PUBLISHER_ARTIFACT_DIGEST}" \
+            --publisher-manifest-sha256 "${PUBLISHER_MANIFEST_SHA256}"
+
+      # v4, pinned to an immutable commit. OIDC and attestation writes exist only in this protected job.
+      - name: Generate registry artifact attestation
+        id: registry_attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-checksums: artifacts/evaluation-fixture-registry-publication/subjects.sha256
+          predicate-type: ${{ github.server_url }}/${{ github.repository }}/attestations/evaluation-fixture-registry-publication/v5
+          predicate-path: artifacts/evaluation-fixture-registry-publication/publication-predicate.json
+          show-summary: true
+
+      - name: Finalize and structurally verify attested registry publication
+        shell: bash
+        env:
+          ATTESTATION_BUNDLE: ${{ steps.registry_attestation.outputs.bundle-path }}
+          ATTESTATION_ID: ${{ steps.registry_attestation.outputs.attestation-id }}
+          ATTESTATION_URL: ${{ steps.registry_attestation.outputs.attestation-url }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          SOURCE_RUN_ATTEMPT: ${{ inputs.source_run_attempt }}
+          SOURCE_ARTIFACT_ID: ${{ inputs.source_artifact_id }}
+          SOURCE_ARTIFACT_NAME: ${{ inputs.source_artifact_name }}
+          SOURCE_ARTIFACT_DIGEST: ${{ inputs.source_artifact_digest }}
+          SOURCE_COMMIT_SHA: ${{ inputs.source_commit_sha }}
+          SOURCE_WORKFLOW_PATH: ${{ inputs.source_workflow_path }}
+          SOURCE_WORKFLOW_SHA256: ${{ inputs.source_workflow_sha256 }}
+          PUBLISHER_ARTIFACT_ID: ${{ needs.preflight.outputs.publisher_artifact_id }}
+          PUBLISHER_ARTIFACT_DIGEST: ${{ needs.preflight.outputs.publisher_artifact_digest }}
+        run: |
+          set -euo pipefail
+          python3 tools/ci/evaluation_fixture_registry_publication.py finalize \
+            --publication-root artifacts/evaluation-fixture-registry-publication \
+            --bundle "${ATTESTATION_BUNDLE}" \
+            --attestation-id "${ATTESTATION_ID}" \
+            --attestation-url "${ATTESTATION_URL}"
+          python3 tools/ci/evaluation_fixture_registry_publication.py verify \
+            --publication-root artifacts/evaluation-fixture-registry-publication \
+            --expected-repository "${GITHUB_REPOSITORY}" \
+            --expected-commit-sha "${GITHUB_SHA}" \
+            --expected-workflow-sha "${GITHUB_WORKFLOW_SHA}" \
+            --expected-source-run-id "${SOURCE_RUN_ID}" \
+            --expected-source-run-attempt "${SOURCE_RUN_ATTEMPT}" \
+            --expected-source-artifact-id "${SOURCE_ARTIFACT_ID}" \
+            --expected-source-artifact-name "${SOURCE_ARTIFACT_NAME}" \
+            --expected-source-artifact-digest "${SOURCE_ARTIFACT_DIGEST}" \
+            --expected-source-commit-sha "${SOURCE_COMMIT_SHA}" \
+            --expected-source-workflow-path "${SOURCE_WORKFLOW_PATH}" \
+            --expected-source-workflow-sha256 "${SOURCE_WORKFLOW_SHA256}" \
+            --expected-publisher-artifact-id "${PUBLISHER_ARTIFACT_ID}" \
+            --expected-publisher-artifact-digest "${PUBLISHER_ARTIFACT_DIGEST}"
+
+      - name: Install checksum-pinned GitHub CLI for attestation verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="2.97.0"
+          archive="gh_${version}_linux_amd64.tar.gz"
+          archive_expected="a2c9b8497e1f85b1ad0dfcb78b5a622e098801b8e461e459e88e1ee12f018112"
+          binary_expected="141507c337e8b202ad398550c3b73d72f5af92e86f71665214538a81efd4c409"
+          curl --fail --silent --show-error --location \
+            --proto '=https' \
+            --proto-redir '=https' \
+            --tlsv1.2 \
+            "https://github.com/cli/cli/releases/download/v${version}/${archive}" \
+            --output "${archive}"
+          echo "${archive_expected}  ${archive}" | sha256sum --check --strict
+          tar --extract --gzip --file "${archive}"
+          echo "${binary_expected}  gh_${version}_linux_amd64/bin/gh" | sha256sum --check --strict
+          sudo install --mode 0755 "gh_${version}_linux_amd64/bin/gh" /usr/local/bin/gh
+          echo "${binary_expected}  /usr/local/bin/gh" | sha256sum --check --strict
+          test "$(stat --format='%u:%g:%a:%F' /usr/local/bin/gh)" = "0:0:755:regular file"
+          /usr/local/bin/gh version | grep --fixed-strings "gh version ${version} "
+          printf '%s\n' '/usr/local/bin' >> "${GITHUB_PATH}"
+
+      - name: Cryptographically verify exact GitHub attestation identity
+        working-directory: artifacts/evaluation-fixture-registry-publication
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SIGNER_WORKFLOW: ${{ github.repository }}/.github/workflows/publish-evaluation-fixture-registry.yml
+          EXPECTED_SIGNER_DIGEST: ${{ github.workflow_sha }}
+          EXPECTED_PREDICATE_TYPE: ${{ github.server_url }}/${{ github.repository }}/attestations/evaluation-fixture-registry-publication/v5
+        run: |
+          set -euo pipefail
+          echo "141507c337e8b202ad398550c3b73d72f5af92e86f71665214538a81efd4c409  /usr/local/bin/gh" | sha256sum --check --strict
+          test "$(stat --format='%u:%g:%a:%F' /usr/local/bin/gh)" = "0:0:755:regular file"
+          /usr/local/bin/gh version | grep --fixed-strings "gh version 2.97.0 "
+          /usr/local/bin/gh attestation verify registry/evaluation-fixture-registry-${GITHUB_SHA}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}.json \
+            --repo "${GITHUB_REPOSITORY}" \
+            --bundle attestation-bundle.json \
+            --signer-workflow "${EXPECTED_SIGNER_WORKFLOW}" \
+            --signer-digest "${EXPECTED_SIGNER_DIGEST}" \
+            --predicate-type "${EXPECTED_PREDICATE_TYPE}" \
+            --source-digest "${GITHUB_SHA}" \
+            --source-ref "${GITHUB_REF}" \
+            --deny-self-hosted-runners
+
+      # v7, pinned to an immutable commit. Fixture bytes are intentionally outside this path.
+      - name: Upload attested evaluation fixture registry publication
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: evaluation-fixture-registry-attested-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/evaluation-fixture-registry-publication/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 30

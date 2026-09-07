@@ -1,0 +1,16 @@
+{
+  "version": 1,
+  "dependencies": {
+    "net10.0": {
+      "codingagent.domain": {
+        "type": "Project"
+      },
+      "codingagent.eventretention.core": {
+        "type": "Project",
+        "dependencies": {
+          "CodingAgent.Domain": "[1.0.0, )"
+        }
+      }
+    }
+  }
+}

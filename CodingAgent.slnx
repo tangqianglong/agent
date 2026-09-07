@@ -1,0 +1,33 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/CodingAgent.Api/CodingAgent.Api.csproj" />
+    <Project Path="src/CodingAgent.Application/CodingAgent.Application.csproj" />
+    <Project Path="src/CodingAgent.Domain/CodingAgent.Domain.csproj" />
+    <Project Path="src/CodingAgent.Infrastructure/CodingAgent.Infrastructure.csproj" />
+  </Folder>
+  <Folder Name="/tools/">
+    <Project Path="tools/CodingAgent.Evaluation/CodingAgent.Evaluation.csproj" />
+    <Project Path="tools/CodingAgent.EventBenchmarks/CodingAgent.EventBenchmarks.csproj" />
+    <Project Path="tools/CodingAgent.EventRetention/CodingAgent.EventRetention.csproj" />
+    <Project Path="tools/CodingAgent.EventRetention.Core/CodingAgent.EventRetention.Core.csproj" />
+    <Project Path="tools/CodingAgent.EventArchive/CodingAgent.EventArchive.csproj" />
+    <Project Path="tools/CodingAgent.EventArchive.Core/CodingAgent.EventArchive.Core.csproj" />
+    <Project Path="tools/CodingAgent.EventArchiveRestore/CodingAgent.EventArchiveRestore.csproj" />
+    <Project Path="tools/CodingAgent.SourceIdentityPreflight/CodingAgent.SourceIdentityPreflight.csproj" />
+    <Project Path="tools/CodingAgent.DeveloperSessionResultPreflight/CodingAgent.DeveloperSessionResultPreflight.csproj" />
+    <Project Path="tools/CodingAgent.DeveloperSessionCleanupPreflight/CodingAgent.DeveloperSessionCleanupPreflight.csproj" />
+    <Project Path="tools/CodingAgent.ReplayContractPreflight/CodingAgent.ReplayContractPreflight.csproj" />
+    <Project Path="tools/CodingAgent.CommandCapture/CodingAgent.CommandCapture.csproj" />
+    <Project Path="tools/CodingAgent.TrajectoryExport/CodingAgent.TrajectoryExport.csproj" />
+    <Project Path="tools/CodingAgent.CsiProbe/CodingAgent.CsiProbe.csproj" />
+    <Project Path="tools/CodingAgent.LlmTokenLedgerAudit/CodingAgent.LlmTokenLedgerAudit.csproj" />
+    <Project Path="tools/CodingAgent.LlmTokenReservationRecovery/CodingAgent.LlmTokenReservationRecovery.csproj" />
+    <Project Path="tools/CodingAgent.CommitRetentionRecovery/CodingAgent.CommitRetentionRecovery.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/CodingAgent.IntegrationTests/CodingAgent.IntegrationTests.csproj" />
+    <Project Path="tests/CodingAgent.UnitTests/CodingAgent.UnitTests.csproj" />
+  </Folder>
+</Solution>
+
+

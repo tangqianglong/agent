@@ -1,0 +1,193 @@
+{
+  "schema": "coding-agent-reaper-outcome-observability-policy/v1",
+  "policyId": "authoritative-reaper-outcomes",
+  "reviewedAsOf": "2026-09-01",
+  "scope": {
+    "meterName": "CodingAgent",
+    "meterVersion": "1.0.0",
+    "processRoles": [
+      "Worker"
+    ]
+  },
+  "pipeline": {
+    "transport": "otlp-grpc-mtls",
+    "metricExportIntervalSeconds": 60,
+    "metricTemporality": "Cumulative",
+    "maximumTelemetrySilenceSeconds": 180,
+    "silenceDisposition": "not-healthy"
+  },
+  "dimensions": {
+    "commandApprovalExpiryOutcome": [
+      "expired-requeued",
+      "idempotent-replay",
+      "split-state-repaired",
+      "conflict",
+      "integrity-error",
+      "sweep-error"
+    ],
+    "commandApprovalSqlErrorNumber": [
+      51220,
+      51221,
+      51222,
+      51223,
+      51224,
+      51225,
+      51226,
+      51227
+    ],
+    "commitRetentionOutcome": [
+      "deleted",
+      "already-missing",
+      "retry-scheduled",
+      "manual-recovery",
+      "claim-conflict",
+      "integrity-error",
+      "sweep-error"
+    ],
+    "developerSessionCleanupReaperOutcome": [
+      "claim-lost",
+      "deleted",
+      "exhausted",
+      "retry",
+      "invalid",
+      "invalid-quarantine",
+      "quarantine-disappeared",
+      "reconciled",
+      "quarantine-reconcile-failed",
+      "stale-recovery-metadata-failed",
+      "stale-prepared-delete-failed",
+      "stale-claim-race",
+      "stale-claim-transition-failed",
+      "claim-race",
+      "claim-move-failed",
+      "settlement-conflict",
+      "settlement-prepare-failed",
+      "settlement-publish-failed",
+      "settlement-destination-read-failed",
+      "settlement-move-failed",
+      "settlement-timestamp-refresh-failed",
+      "settlement-claim-lost",
+      "pending-record-read-race",
+      "pending-record-read-failed",
+      "stale-claim-read-race",
+      "stale-claim-read-failed",
+      "stale-destination-read-race",
+      "stale-destination-read-failed",
+      "pending-scan-enumeration-failed",
+      "administrative-scan-enumeration-failed",
+      "administrative-scan-cursor-read-failed",
+      "administrative-scan-cursor-write-failed",
+      "scan-cursor-read-failed",
+      "scan-cursor-write-failed",
+      "corrupt-move-failed",
+      "corrupt",
+      "corrupt-claim",
+      "reaper-lease-unavailable",
+      "sweep-error"
+    ]
+  },
+  "instruments": [
+    {
+      "name": "coding_agent.command_approval_expiry.reaper",
+      "kind": "counter",
+      "unit": "{outcome}",
+      "allowedAttributes": [
+        "outcome",
+        "sql.error_number"
+      ],
+      "attributeRules": {
+        "sql.error_number": "required only for conflict or integrity-error; must be one of the reviewed SQL THROW numbers"
+      },
+      "semantics": "Best-effort observation emitted after the corresponding durable expiry transition or classified failure."
+    },
+    {
+      "name": "coding_agent.commit_retention.reaper",
+      "kind": "counter",
+      "unit": "{outcome}",
+      "allowedAttributes": [
+        "outcome"
+      ],
+      "attributeRules": {},
+      "semantics": "Best-effort observation emitted after the durable retention transition or compare-and-delete classification."
+    },
+    {
+      "name": "coding_agent.developer_session_cleanup.reaper",
+      "kind": "counter",
+      "unit": "{outcome}",
+      "allowedAttributes": [
+        "outcome"
+      ],
+      "attributeRules": {},
+      "semantics": "Best-effort observation emitted after the durable local cleanup transition or classified fail-closed custody outcome."
+    }
+  ],
+  "alerts": [
+    {
+      "id": "command-approval-expiry-integrity-error",
+      "severity": "critical",
+      "instrument": "coding_agent.command_approval_expiry.reaper",
+      "match": {
+        "outcome": "integrity-error"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#64-authoritative-reaper-outcome-failures"
+    },
+    {
+      "id": "command-approval-expiry-sweep-error",
+      "severity": "critical",
+      "instrument": "coding_agent.command_approval_expiry.reaper",
+      "match": {
+        "outcome": "sweep-error"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#64-authoritative-reaper-outcome-failures"
+    },
+    {
+      "id": "commit-retention-manual-recovery",
+      "severity": "critical",
+      "instrument": "coding_agent.commit_retention.reaper",
+      "match": {
+        "outcome": "manual-recovery"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#64-authoritative-reaper-outcome-failures"
+    },
+    {
+      "id": "commit-retention-integrity-error",
+      "severity": "critical",
+      "instrument": "coding_agent.commit_retention.reaper",
+      "match": {
+        "outcome": "integrity-error"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#64-authoritative-reaper-outcome-failures"
+    },
+    {
+      "id": "commit-retention-sweep-error",
+      "severity": "critical",
+      "instrument": "coding_agent.commit_retention.reaper",
+      "match": {
+        "outcome": "sweep-error"
+      },
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#64-authoritative-reaper-outcome-failures"
+    }
+  ],
+  "interpretationConstraints": [
+    "Telemetry observer or exporter failure must not interrupt a sweep, stop later candidates, or replace an authoritative durable exception.",
+    "Metrics are operational observations and are not expiry, requeue, Git deletion, SQL commit, lock-release, or recovery receipts.",
+    "The command-approval SQL error dimension is restricted to the reviewed stored-procedure THROW numbers; arbitrary exception numbers and messages are forbidden.",
+    "No metric or alert may add retention, approval, operation, job, run, workspace, repository, branch, tenant, endpoint, SQL text, exception message, or free-form attributes.",
+    "Live backend name translation, stale-series handling, alert routing, and synthetic-fault receipts remain environment acceptance evidence."
+  ]
+}

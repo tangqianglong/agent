@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" Version="6.0.4" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.14.1" />
+    <PackageReference Include="xunit" Version="2.9.3" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="3.1.4" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Shared\RepositoryTestPaths.cs" Link="RepositoryTestPaths.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Using Include="CodingAgent.Testing" />
+    <Using Include="Xunit" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\CodingAgent.Domain\CodingAgent.Domain.csproj" />
+    <ProjectReference Include="..\..\src\CodingAgent.Application\CodingAgent.Application.csproj" />
+    <ProjectReference Include="..\..\src\CodingAgent.Infrastructure\CodingAgent.Infrastructure.csproj" />
+    <ProjectReference Include="..\..\tools\CodingAgent.DeveloperSessionResultPreflight\CodingAgent.DeveloperSessionResultPreflight.csproj" />
+    <ProjectReference Include="..\..\tools\CodingAgent.DeveloperSessionCleanupPreflight\CodingAgent.DeveloperSessionCleanupPreflight.csproj" />
+    <ProjectReference Include="..\..\tools\CodingAgent.ReplayContractPreflight\CodingAgent.ReplayContractPreflight.csproj" />
+    <ProjectReference Include="..\..\tools\CodingAgent.CommandCapture\CodingAgent.CommandCapture.csproj" />
+    <ProjectReference Include="..\..\tools\CodingAgent.CsiProbe\CodingAgent.CsiProbe.csproj" />
+    <ProjectReference Include="..\..\tools\CodingAgent.LlmTokenLedgerAudit\CodingAgent.LlmTokenLedgerAudit.csproj" />
+    <ProjectReference Include="..\..\tools\CodingAgent.LlmTokenReservationRecovery\CodingAgent.LlmTokenReservationRecovery.csproj" />
+    <ProjectReference Include="..\..\tools\CodingAgent.CommitRetentionRecovery\CodingAgent.CommitRetentionRecovery.csproj" />
+  </ItemGroup>
+
+</Project>
+

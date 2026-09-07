@@ -1,0 +1,299 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using CodingAgent.Application.Abstractions;
+using CodingAgent.Domain.Models;
+using Microsoft.Extensions.Logging;
+
+namespace CodingAgent.Infrastructure.Memory;
+
+/// <summary>按稳定 tenant/principal owner 与 ConversationId 原子持久化团队消息。</summary>
+public sealed class FileConversationMemory(string storagePath, ILogger<FileConversationMemory> logger) : IConversationMemory
+{
+    private readonly ConcurrentDictionary<ConversationKey, SemaphoreSlim> _locks = new();
+    private readonly ConcurrentDictionary<ConversationIdempotencyKey, SemaphoreSlim> _idempotencyLocks = new();
+    private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() }
+    };
+    private string StoragePath { get; } = Path.GetFullPath(storagePath);
+
+    public async Task<ConversationWriteResult> AddIdempotentAsync(
+        AgentResourceOwner owner,
+        ConversationEntry entry,
+        ConversationMessageIdempotency? idempotency,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(entry);
+        ValidateEntry(entry);
+        if (idempotency is null)
+            return new ConversationWriteResult(
+                await AddAsync(owner, entry, cancellationToken),
+                Replayed: false);
+
+        var key = new ConversationIdempotencyKey(owner, idempotency.KeyHash);
+        var gate = _idempotencyLocks.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            var path = GetIdempotencyPath(owner, idempotency.KeyHash);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var record = await LoadIdempotencyAsync(path, cancellationToken);
+            if (record is not null)
+            {
+                if (!record.KeyHash.Equals(idempotency.KeyHash, StringComparison.Ordinal) ||
+                    !record.RequestHash.Equals(idempotency.RequestHash, StringComparison.Ordinal))
+                {
+                    throw new ConversationIdempotencyConflictException();
+                }
+                if (record.ConversationId != entry.ConversationId)
+                    throw new InvalidOperationException("Conversation idempotency ledger is inconsistent with its request hash.");
+
+                entry.Id = record.EntryId;
+                var replayed = await AddAsync(owner, entry, cancellationToken);
+                return new ConversationWriteResult(replayed, Replayed: true);
+            }
+
+            record = new ConversationFileIdempotencyRecord(
+                SchemaVersion: 1,
+                KeyHash: idempotency.KeyHash,
+                RequestHash: idempotency.RequestHash,
+                ConversationId: entry.ConversationId,
+                EntryId: entry.Id);
+            await SaveIdempotencyAsync(path, record, cancellationToken);
+            var stored = await AddAsync(owner, entry, cancellationToken);
+            return new ConversationWriteResult(stored, Replayed: false);
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+    public async Task<ConversationEntry> AddAsync(
+        AgentResourceOwner owner,
+        ConversationEntry entry,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        ArgumentNullException.ThrowIfNull(entry);
+        ValidateEntry(entry);
+
+        var key = new ConversationKey(owner, entry.ConversationId);
+        var gate = _locks.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            var path = GetPath(owner, entry.ConversationId);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var entries = await LoadCoreAsync(path, entry.ConversationId, cancellationToken);
+            var existing = entries.SingleOrDefault(value => value.Id == entry.Id);
+            if (existing is not null)
+            {
+                EnsureSameLogicalEntry(existing, entry);
+                return existing;
+            }
+
+            entry.Sequence = entries.Count == 0 ? 1 : entries.Max(value => value.Sequence) + 1;
+            entry.Timestamp = DateTimeOffset.UtcNow;
+            entries.Add(entry);
+            await SaveCoreAsync(path, entries, cancellationToken);
+            return entry;
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    public Task<ConversationEntry> AddAsync(
+        ConversationEntry entry,
+        CancellationToken cancellationToken) =>
+        AddAsync(AgentResourceOwner.LocalDevelopment, entry, cancellationToken);
+
+    public Task<IReadOnlyList<ConversationEntry>> GetAsync(
+        Guid conversationId,
+        CancellationToken cancellationToken) =>
+        GetAsync(AgentResourceOwner.LocalDevelopment, conversationId, cancellationToken);
+
+    public Task<IReadOnlyList<ConversationEntry>> GetAsync(
+        Guid conversationId,
+        long afterSequence,
+        int limit,
+        CancellationToken cancellationToken) =>
+        GetAsync(
+            AgentResourceOwner.LocalDevelopment,
+            conversationId,
+            afterSequence,
+            limit,
+            cancellationToken);
+
+    public Task<IReadOnlyList<ConversationEntry>> GetAsync(
+        AgentResourceOwner owner,
+        Guid conversationId,
+        CancellationToken cancellationToken) =>
+        GetAsync(owner, conversationId, 0, 200, cancellationToken);
+
+    public async Task<IReadOnlyList<ConversationEntry>> GetAsync(
+        AgentResourceOwner owner,
+        Guid conversationId,
+        long afterSequence,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        if (conversationId == Guid.Empty) return [];
+        limit = Math.Clamp(limit, 1, 500);
+        var key = new ConversationKey(owner, conversationId);
+        var gate = _locks.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
+        await gate.WaitAsync(cancellationToken);
+        try
+        {
+            var path = GetPath(owner, conversationId);
+            var entries = await LoadCoreAsync(path, conversationId, cancellationToken);
+            return entries.Where(entry => entry.Sequence > Math.Max(0, afterSequence))
+                .OrderBy(entry => entry.Sequence)
+                .Take(limit)
+                .ToArray();
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    private static void ValidateEntry(ConversationEntry entry)
+    {
+        if (entry.ConversationId == Guid.Empty) entry.ConversationId = entry.RunId;
+        if (entry.ConversationId == Guid.Empty) throw new ArgumentException("ConversationId 不能为空。", nameof(entry));
+        if (entry.Id == Guid.Empty) throw new ArgumentException("Id 不能为空。", nameof(entry));
+        if (string.IsNullOrWhiteSpace(entry.Role)) throw new ArgumentException("Role 不能为空。", nameof(entry));
+        if (string.IsNullOrWhiteSpace(entry.Content)) throw new ArgumentException("Content 不能为空。", nameof(entry));
+    }
+    private static void EnsureSameLogicalEntry(ConversationEntry existing, ConversationEntry requested)
+    {
+        if (existing.ConversationId != requested.ConversationId ||
+            existing.RunId != requested.RunId ||
+            existing.Type != requested.Type ||
+            !string.Equals(existing.Role, requested.Role, StringComparison.Ordinal) ||
+            !string.Equals(existing.RecipientRole, requested.RecipientRole, StringComparison.Ordinal) ||
+            !string.Equals(existing.Content, requested.Content, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                $"Conversation entry {requested.Id} was replayed with conflicting content.");
+    }
+
+    private async Task<List<ConversationEntry>> LoadCoreAsync(
+        string path,
+        Guid conversationId,
+        CancellationToken cancellationToken)
+    {
+        if (!File.Exists(path)) return [];
+        try
+        {
+            await using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            return await JsonSerializer.DeserializeAsync<List<ConversationEntry>>(stream, _jsonOptions, cancellationToken) ?? [];
+        }
+        catch (JsonException ex)
+        {
+            logger.LogError(ex, "共享会话文件损坏：{ConversationPath}", path);
+            throw new InvalidOperationException($"共享会话文件无法解析：{conversationId}", ex);
+        }
+    }
+
+    private async Task<ConversationFileIdempotencyRecord?> LoadIdempotencyAsync(
+        string path,
+        CancellationToken cancellationToken)
+    {
+        if (!File.Exists(path)) return null;
+        try
+        {
+            await using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            var record = await JsonSerializer.DeserializeAsync<ConversationFileIdempotencyRecord>(
+                stream,
+                _jsonOptions,
+                cancellationToken)
+                ?? throw new JsonException("Conversation idempotency record deserialized to null.");
+            if (record.SchemaVersion != 1 ||
+                !AgentResourceOwner.IsCanonicalLowerSha256(record.KeyHash) ||
+                !AgentResourceOwner.IsCanonicalLowerSha256(record.RequestHash) ||
+                record.ConversationId == Guid.Empty ||
+                record.EntryId == Guid.Empty)
+            {
+                throw new JsonException("Conversation idempotency record is structurally invalid.");
+            }
+            return record;
+        }
+        catch (JsonException exception)
+        {
+            logger.LogError(exception, "共享会话幂等账本损坏：{IdempotencyPath}", path);
+            throw new InvalidOperationException("共享会话幂等账本无法解析。", exception);
+        }
+    }
+
+    private async Task SaveIdempotencyAsync(
+        string path,
+        ConversationFileIdempotencyRecord record,
+        CancellationToken cancellationToken)
+    {
+        var temporaryPath = path + ".tmp";
+        try
+        {
+            await using (var stream = File.Open(temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                await JsonSerializer.SerializeAsync(stream, record, _jsonOptions, cancellationToken);
+            File.Move(temporaryPath, path, true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+        }
+    }
+    private async Task SaveCoreAsync(
+        string path,
+        List<ConversationEntry> entries,
+        CancellationToken cancellationToken)
+    {
+        var temporaryPath = path + ".tmp";
+        try
+        {
+            await using (var stream = File.Open(temporaryPath, FileMode.Create, FileAccess.Write, FileShare.None))
+                await JsonSerializer.SerializeAsync(stream, entries, _jsonOptions, cancellationToken);
+            File.Move(temporaryPath, path, true);
+        }
+        finally
+        {
+            if (File.Exists(temporaryPath)) File.Delete(temporaryPath);
+        }
+    }
+
+    private string GetPath(AgentResourceOwner owner, Guid conversationId) =>
+        owner == AgentResourceOwner.LocalDevelopment
+            ? Path.Combine(StoragePath, $"{conversationId:N}.json")
+            : Path.Combine(
+                StoragePath,
+                "owners",
+                owner.TenantIdSha256,
+                owner.PrincipalIdSha256,
+                $"{conversationId:N}.json");
+
+    private string GetIdempotencyPath(AgentResourceOwner owner, string keyHash) =>
+        owner == AgentResourceOwner.LocalDevelopment
+            ? Path.Combine(StoragePath, ".idempotency", $"{keyHash}.json")
+            : Path.Combine(
+                StoragePath,
+                "owners",
+                owner.TenantIdSha256,
+                owner.PrincipalIdSha256,
+                ".idempotency",
+                $"{keyHash}.json");
+
+    private sealed record ConversationFileIdempotencyRecord(
+        int SchemaVersion,
+        string KeyHash,
+        string RequestHash,
+        Guid ConversationId,
+        Guid EntryId);
+
+    private readonly record struct ConversationKey(AgentResourceOwner Owner, Guid ConversationId);
+    private readonly record struct ConversationIdempotencyKey(AgentResourceOwner Owner, string KeyHash);
+}

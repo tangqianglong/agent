@@ -1,0 +1,46 @@
+"""Fail-closed guard for physical diagnostic initialization ownership and Host lifecycle admission."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import sys
+from pathlib import Path
+
+from validate_cold_telemetry_process_policy import read
+from validate_telemetry_pipeline_health_policy import _shutdown_tokens
+
+REVIEWED = {'src/CodingAgent.Api/Observability/AgentDiagnosticsStartupService.cs': '2967d471d5ed6f59f8b59ad07780151825c074e854ab8b91546b15d655b1bf47', 'src/CodingAgent.Api/Configuration/AgentObservabilityServiceCollectionExtensions.cs': '55846c5306e1eb347faa6508903cb9ba385ac9d1465cf615a4bdb8cb56f995a4', 'src/CodingAgent.Application/Observability/AgentDiagnostics.cs': '492791942112fe812dec859524701ad29b5cedaaef5fd29c03b4fed83dd5db9f', 'tests/CodingAgent.IntegrationTests/ColdTelemetryProbe.cs': '3611258abac7978d0ea941b0e3943f216ce3ac2228d90e17eadd2bf606ca0da2', 'tests/CodingAgent.IntegrationTests/DiagnosticsStartupProbe.cs': 'e187a070a618f9a935884c6367dd365741ecbcecf96d2380412de15735039f11', 'tests/CodingAgent.IntegrationTests/DiagnosticsStartupProcessTests.cs': 'fbea1a48c6314044e7d4944b3fef358d1740f90f44788304ec46464b0236313a', 'tests/CodingAgent.IntegrationTests/DiagnosticsStartupServiceTests.cs': 'f4e432c4e402388a053941d0cfbdb6aa4e769cceae9cd704c301b32df0455d51'}
+DOCS = ("docs/operations-runbook.md", "deploy/observability/README.md")
+REQUIRED = ("Diagnostic initialization startup barrier", "before any hosted `StartAsync`", "fixed five-second startup wait", "one retained callback", "This is not callback preemption", "provider/DI-disposal deadline", "not acceptance of the full deployed Agent", "live production acceptance pending")
+
+
+def validate(root: Path) -> None:
+    try:
+        for relative, expected in REVIEWED.items():
+            source = read(root, relative)
+            if hashlib.sha256(_shutdown_tokens(source).encode("utf-8")).hexdigest() != expected:
+                raise ValueError("diagnostic startup executable changed; review lifecycle ordering, disabled-export admission, final receipt, physical retention, single-worker ownership, original task outcome and captured Host/child proof")
+        for relative in DOCS:
+            source = read(root, relative)
+            for phrase in REQUIRED:
+                if phrase not in source:
+                    raise ValueError("diagnostic startup operational limit missing: " + phrase)
+    except ValueError as error:
+        raise ValueError("diagnostic startup contract: " + str(error)) from error
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", nargs="?", default=".")
+    args = parser.parse_args()
+    try:
+        validate(Path(args.root).absolute())
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        return 1
+    print("diagnostic startup policy passed")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

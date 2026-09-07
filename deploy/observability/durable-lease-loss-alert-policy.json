@@ -1,0 +1,60 @@
+{
+  "schema": "coding-agent-durable-lease-loss-observability-policy/v1",
+  "policyId": "durable-lease-loss",
+  "reviewedAsOf": "2026-09-01",
+  "scope": {
+    "meterName": "CodingAgent",
+    "meterVersion": "1.0.0",
+    "processRoles": [
+      "Api",
+      "Worker"
+    ]
+  },
+  "pipeline": {
+    "transport": "otlp-grpc-mtls",
+    "metricExportIntervalSeconds": 60,
+    "metricTemporality": "Cumulative",
+    "backendMetricNameMappingRequired": true,
+    "maximumTelemetrySilenceSeconds": 180,
+    "silenceDisposition": "not-healthy"
+  },
+  "instrument": {
+    "name": "coding_agent.leases.lost",
+    "kind": "counter",
+    "unit": "{lease}",
+    "allowedAttributes": [],
+    "semantics": "Durable job lease-loss fencing and authority-reconciliation observations; never durable authority."
+  },
+  "correlation": {
+    "instrumentName": "coding_agent.job_cache.terminal_evictions",
+    "requiredMatch": {
+      "reason": "lease-rejected"
+    },
+    "purpose": "Distinguish lease fencing from durable terminal loser eviction while preserving independent authority checks."
+  },
+  "alerts": [
+    {
+      "id": "durable-lease-loss-detected",
+      "severity": "warning",
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 300,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#67-durable-lease-loss-authority-convergence"
+    },
+    {
+      "id": "durable-lease-loss-with-terminal-loser",
+      "severity": "critical",
+      "condition": "lease-loss-increase-and-correlated-terminal-eviction-increase-greater-than-zero",
+      "evaluationWindowSeconds": 300,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#67-durable-lease-loss-authority-convergence"
+    }
+  ],
+  "interpretationConstraints": [
+    "Durable store state, fencing tokens, and owner boundaries remain authoritative; this metric is observation only.",
+    "A synchronous in-process telemetry observer failure must not replace lease-loss semantics, stop a worker loop, skip cancellation, or block cache authority convergence.",
+    "The counter has no attributes; job, tenant, principal, worker, lease owner, fencing token, status, exception, message, and free-form labels are forbidden.",
+    "Missing lease-loss telemetry is not proof of health and must be evaluated with the OpenTelemetry pipeline heartbeat and self-diagnostics.",
+    "Backend adapters must preserve the exact cumulative OTLP instrument mapping and reviewed correlation reason."
+  ]
+}

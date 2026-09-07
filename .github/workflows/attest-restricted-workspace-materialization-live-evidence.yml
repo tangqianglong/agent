@@ -1,0 +1,147 @@
+name: Attest restricted-workspace materialization live evidence
+
+on:
+  workflow_dispatch:
+    inputs:
+      evidence_artifact_id:
+        description: Immutable GitHub artifact ID containing exactly the live evidence JSON and SHA-256 sidecar
+        required: true
+        type: string
+      evidence_run_id:
+        description: Workflow run ID that produced the source evidence artifact
+        required: true
+        type: string
+      evidence_run_attempt:
+        description: Workflow run attempt that produced the source evidence artifact
+        required: true
+        type: string
+      expected_source_commit:
+        description: Exact 40-character source commit represented by the evidence and signer workflow
+        required: true
+        type: string
+      expected_source_ref:
+        description: Exact refs/heads/* or refs/tags/* source ref represented by the evidence and signer workflow
+        required: true
+        type: string
+
+permissions:
+  contents: read # Required only to resolve the exact checked-out signer source.
+
+concurrency:
+  group: restricted-workspace-materialization-live-evidence-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  attest-live-evidence:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.sha == inputs.expected_source_commit &&
+      github.ref == inputs.expected_source_ref
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: production-restricted-workspace-materialization-live-evidence
+    permissions:
+      actions: read # Required only to download the immutable source artifact.
+      attestations: write # Required only to create the GitHub artifact attestation bundle.
+      contents: read # Required only to check out the exact signer commit.
+      id-token: write # Required only for GitHub-hosted Sigstore keyless signing.
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+    env:
+      BASH_ENV: ""
+      ENV: ""
+    steps:
+      - name: Check out exact signer source without credential persistence
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          ref: ${{ inputs.expected_source_commit }}
+
+      # v8, pinned to an immutable commit. Artifact ID and run ID avoid name/pattern ambiguity.
+      - name: Download exact live evidence artifact by immutable ID
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ inputs.evidence_artifact_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.evidence_run_id }}
+          path: artifacts/restricted-workspace-materialization-live-evidence
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Fail closed on source identity and prepare exact attestation subject
+        env:
+          EVIDENCE_ARTIFACT_ID: ${{ inputs.evidence_artifact_id }}
+          EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id }}
+          EVIDENCE_RUN_ATTEMPT: ${{ inputs.evidence_run_attempt }}
+          EXPECTED_SOURCE_COMMIT: ${{ inputs.expected_source_commit }}
+          EXPECTED_SOURCE_REF: ${{ inputs.expected_source_ref }}
+        run: |
+          set -euo pipefail
+          test "${GITHUB_SHA}" = "${EXPECTED_SOURCE_COMMIT}"
+          test "${GITHUB_REF}" = "${EXPECTED_SOURCE_REF}"
+          [[ "${EVIDENCE_RUN_ATTEMPT}" =~ ^[1-9][0-9]*$ ]]
+          evidence_dir="artifacts/restricted-workspace-materialization-live-evidence"
+          evidence_name="restricted-workspace-materialization-live-evidence.json"
+          sidecar_name="${evidence_name}.sha256"
+          test "$(find "${evidence_dir}" -mindepth 1 -maxdepth 1 -type f -printf '%f\n' | LC_ALL=C sort | paste -sd, -)" = "${evidence_name},${sidecar_name}"
+          test "$(find "${evidence_dir}" -mindepth 1 -maxdepth 1 ! -type f -print -quit)" = ""
+          test "$(stat --format='%h:%F' "${evidence_dir}/${evidence_name}")" = "1:regular file"
+          test "$(stat --format='%h:%F' "${evidence_dir}/${sidecar_name}")" = "1:regular file"
+          expected_sidecar="$(sha256sum "${evidence_dir}/${evidence_name}" | sed "s#  ${evidence_dir}/#  #")"
+          test "$(cat "${evidence_dir}/${sidecar_name}")" = "${expected_sidecar}"
+          cp --no-dereference "${evidence_dir}/${sidecar_name}" "${evidence_dir}/subjects.sha256"
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          output = {
+              "schema": "coding-agent-restricted-workspace-materialization-live-attestation-predicate/v1",
+              "sourceArtifact": {
+                  "artifactId": os.environ["EVIDENCE_ARTIFACT_ID"],
+                  "runId": os.environ["EVIDENCE_RUN_ID"],
+                  "runAttempt": os.environ["EVIDENCE_RUN_ATTEMPT"],
+              },
+              "interpretation": "The predicate is workflow-controlled metadata; acceptance relies on certificate identity, verified timestamps, subject digest, and independent evidence validation.",
+          }
+          Path("artifacts/restricted-workspace-materialization-live-attestation-predicate.json").write_text(
+              json.dumps(output, sort_keys=True, separators=(",", ":")) + "\n",
+              encoding="utf-8",
+          )
+          PY
+
+      # v4, pinned to an immutable commit. OIDC and attestation writes exist only in this protected GitHub-hosted job.
+      - name: Generate exact live evidence attestation
+        id: live_evidence_attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-checksums: artifacts/restricted-workspace-materialization-live-evidence/subjects.sha256
+          predicate-type: ${{ github.server_url }}/${{ github.repository }}/attestations/restricted-workspace-materialization-live-evidence/v1
+          predicate-path: artifacts/restricted-workspace-materialization-live-attestation-predicate.json
+          show-summary: true
+
+      - name: Finalize bounded evidence package
+        env:
+          ATTESTATION_BUNDLE: ${{ steps.live_evidence_attestation.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          test -n "${ATTESTATION_BUNDLE}"
+          test -f "${ATTESTATION_BUNDLE}"
+          evidence_dir="artifacts/restricted-workspace-materialization-live-evidence"
+          rm -- "${evidence_dir}/subjects.sha256"
+          install --mode 0600 "${ATTESTATION_BUNDLE}" "${evidence_dir}/restricted-workspace-materialization-live-evidence.attestation-bundle.json"
+          test "$(find "${evidence_dir}" -mindepth 1 -maxdepth 1 -type f | wc -l)" = "3"
+          test "$(find "${evidence_dir}" -mindepth 1 -maxdepth 1 ! -type f -print -quit)" = ""
+
+      # v7, pinned to an immutable commit. External WORM retention remains mandatory beyond GitHub artifact staging.
+      - name: Upload attested live evidence package
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: restricted-workspace-materialization-live-evidence-attested-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/restricted-workspace-materialization-live-evidence/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 90

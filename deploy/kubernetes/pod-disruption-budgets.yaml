@@ -1,0 +1,28 @@
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: coding-agent-api
+  namespace: coding-agent-system
+spec:
+  minAvailable: 1
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: coding-agent
+      app.kubernetes.io/component: api
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: coding-agent-worker
+  namespace: coding-agent-system
+  annotations:
+    ignore-check.kube-linter.io/pdb-max-unavailable: >-
+      Intentional protection for the default single durable Worker; planned maintenance must drain jobs and scale deliberately.
+spec:
+  maxUnavailable: 0
+  unhealthyPodEvictionPolicy: AlwaysAllow
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: coding-agent
+      app.kubernetes.io/component: worker

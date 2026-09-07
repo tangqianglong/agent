@@ -1,0 +1,35 @@
+# syntax=docker/dockerfile:1.7.1@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+
+# Dedicated staging-only CSI lifecycle probe. Build, scan, sign, and pass the
+# resulting immutable image digest as a protected acceptance input.
+ARG SOURCE_DATE_EPOCH
+
+FROM mcr.microsoft.com/dotnet/sdk:10.0.400-noble@sha256:e1ffd2a92ae84c1291bc1b6887501f8af98e6331e7af6d4c8d37168c5e87a64c AS build
+ENV DOTNET_NUGET_SIGNATURE_VERIFICATION=true \
+    NUGET_CERT_REVOCATION_MODE=online \
+    NUGET_PACKAGES=/tmp/coding-agent-nuget/packages \
+    NUGET_HTTP_CACHE_PATH=/tmp/coding-agent-nuget/http-cache
+WORKDIR /src
+COPY global.json Directory.Build.props NuGet.Config ./
+COPY tools/CodingAgent.CsiProbe/CodingAgent.CsiProbe.csproj tools/CodingAgent.CsiProbe/packages.lock.json tools/CodingAgent.CsiProbe/
+RUN test ! -e /tmp/coding-agent-nuget \
+    && test ! -L /tmp/coding-agent-nuget \
+    && install -d -m 0700 /tmp/coding-agent-nuget \
+    && install -d -m 0700 "${NUGET_PACKAGES}" "${NUGET_HTTP_CACHE_PATH}" \
+    && test -d "${NUGET_PACKAGES}" \
+    && test ! -L "${NUGET_PACKAGES}" \
+    && test -d "${NUGET_HTTP_CACHE_PATH}" \
+    && test ! -L "${NUGET_HTTP_CACHE_PATH}" \
+    && dotnet restore tools/CodingAgent.CsiProbe/CodingAgent.CsiProbe.csproj --nologo --configfile NuGet.Config --locked-mode --no-http-cache
+COPY tools/CodingAgent.CsiProbe/ tools/CodingAgent.CsiProbe/
+RUN --network=none dotnet publish tools/CodingAgent.CsiProbe/CodingAgent.CsiProbe.csproj     --configuration Release     --no-restore     --output /out     --nologo     /p:UseAppHost=false     /p:PublishReadyToRun=false
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.11-noble@sha256:a4556ed033fa96f984bb7a8d348851cb2d36b1281dd2420070045f664fbb5f94 AS runtime
+WORKDIR /app
+COPY --from=build --chown=1654:1654 /out/ ./
+RUN --network=none find /app -type d -exec chmod 0555 {} +     && find /app -type f -exec chmod 0444 {} +
+ENV DOTNET_EnableDiagnostics=0     DOTNET_CLI_TELEMETRY_OPTOUT=1     DOTNET_NOLOGO=1     HOME=/tmp
+USER 1654:1654
+ENTRYPOINT ["dotnet", "CodingAgent.CsiProbe.dll"]
+
+

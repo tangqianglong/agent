@@ -1,0 +1,421 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: coding-agent-worker
+  namespace: coding-agent-system
+  labels:
+    app.kubernetes.io/name: coding-agent
+    app.kubernetes.io/component: worker
+  annotations:
+    coding-agent.openai.com/process-role: worker
+spec:
+  replicas: 1
+  revisionHistoryLimit: 5
+  progressDeadlineSeconds: 900
+  minReadySeconds: 15
+  # Worker replay-contract upgrades and Worker-local cleanup custody must not overlap old and new Pods.
+  # Keep replicas at exactly one and the workspace PVC at ReadWriteOncePod until SQL-backed cleanup
+  # claim ownership, generations, heartbeats, settlement CAS, and fencing are implemented.
+  # Freeze submissions and drain active operations before applying this Deployment.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: coding-agent
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      annotations:
+        # Exposes the worker-local cleanup custody format in rollout evidence.
+        # Schema 2 writes SHA-256 protected records and requires a drained Recreate rollback.
+        coding-agent.openai.com/developer-session-cleanup-custody-schema: "2"
+      labels:
+        app.kubernetes.io/name: coding-agent
+        app.kubernetes.io/component: worker
+    spec:
+      serviceAccountName: coding-agent-worker
+      # Preserve durable execution scheduling priority without cross-workload preemption.
+      priorityClassName: coding-agent-worker-critical
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 240
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        runAsGroup: 1654
+        fsGroup: 1654
+        fsGroupChangePolicy: OnRootMismatch
+        supplementalGroupsPolicy: Strict
+        seccompProfile:
+          type: RuntimeDefault
+      nodeSelector:
+        kubernetes.io/os: linux
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/name: coding-agent
+              app.kubernetes.io/component: worker
+      # Kubernetes Secret volumes use a symlink-based projection and fsGroup-readable modes.
+      # Materialize one immutable Secret version into a private tmpfs as UID 1654 so the Worker
+      # sees only stable regular files and can enforce an owner-readable-only private key.
+      initContainers:
+        - name: materialize-docker-client-tls
+          image: registry.example.invalid/coding-agent-api@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -ceu
+            - |
+              source_directory=/var/run/coding-agent/docker-client-source
+              destination_directory=/var/run/coding-agent/docker-client
+              umask 077
+              test -d "${source_directory}"
+              test -d "${destination_directory}"
+              test -z "$(find "${destination_directory}" -mindepth 1 -maxdepth 1 -print -quit)"
+              for name in ca.pem cert.pem key.pem; do
+                source_path="${source_directory}/${name}"
+                destination_path="${destination_directory}/${name}"
+                test -f "${source_path}"
+                test -s "${source_path}"
+                install -m 0400 -- "${source_path}" "${destination_path}"
+                test -f "${destination_path}"
+                test ! -L "${destination_path}"
+                test "$(stat -c '%u:%g:%a' "${destination_path}")" = "1654:1654:400"
+              done
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+              ephemeral-storage: 1Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+              ephemeral-storage: 16Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1654
+            runAsGroup: 1654
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: docker-client-tls-source
+              mountPath: /var/run/coding-agent/docker-client-source
+              readOnly: true
+            - name: docker-client-tls-material
+              mountPath: /var/run/coding-agent/docker-client
+        - name: materialize-developer-receipt-signing
+          image: registry.example.invalid/coding-agent-api@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -ceu
+            - |
+              source_directory=/var/run/coding-agent/developer-receipt-signing-source
+              destination_directory=/var/run/coding-agent/developer-receipt-signing
+              source_path="${source_directory}/signing-key.pem"
+              destination_path="${destination_directory}/signing-key.pem"
+              umask 077
+              test -d "${source_directory}"
+              test -d "${destination_directory}"
+              test -z "$(find "${destination_directory}" -mindepth 1 -maxdepth 1 -print -quit)"
+              test -f "${source_path}"
+              test -s "${source_path}"
+              install -m 0400 -- "${source_path}" "${destination_path}"
+              test -f "${destination_path}"
+              test ! -L "${destination_path}"
+              test "$(stat -c '%u:%g:%a' "${destination_path}")" = "1654:1654:400"
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+              ephemeral-storage: 1Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+              ephemeral-storage: 16Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1654
+            runAsGroup: 1654
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: developer-receipt-signing-source
+              mountPath: /var/run/coding-agent/developer-receipt-signing-source
+              readOnly: true
+            - name: developer-receipt-signing-material
+              mountPath: /var/run/coding-agent/developer-receipt-signing
+        - name: materialize-otlp-client-tls
+          image: registry.example.invalid/coding-agent-api@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - -ceu
+            - |
+              source_directory=/var/run/coding-agent/otlp-client-source
+              destination_directory=/var/run/coding-agent/otlp-client
+              umask 077
+              test -d "${source_directory}"
+              test -d "${destination_directory}"
+              test -z "$(find "${destination_directory}" -mindepth 1 -maxdepth 1 -print -quit)"
+              for name in ca.pem cert.pem key.pem; do
+                source_path="${source_directory}/${name}"
+                destination_path="${destination_directory}/${name}"
+                test -f "${source_path}"
+                test -s "${source_path}"
+                install -m 0400 -- "${source_path}" "${destination_path}"
+                test -f "${destination_path}"
+                test ! -L "${destination_path}"
+                test "$(stat -c '%u:%g:%a' "${destination_path}")" = "1654:1654:400"
+              done
+          resources:
+            requests:
+              cpu: 10m
+              memory: 16Mi
+              ephemeral-storage: 1Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+              ephemeral-storage: 16Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1654
+            runAsGroup: 1654
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: otlp-client-tls-source
+              mountPath: /var/run/coding-agent/otlp-client-source
+              readOnly: true
+            - name: otlp-client-tls-material
+              mountPath: /var/run/coding-agent/otlp-client
+      containers:
+        - name: coding-agent
+          image: registry.example.invalid/coding-agent-api@sha256:0000000000000000000000000000000000000000000000000000000000000000
+          imagePullPolicy: IfNotPresent
+          terminationMessagePolicy: FallbackToLogsOnError
+          envFrom:
+            - configMapRef:
+                name: coding-agent-config
+            - configMapRef:
+                name: coding-agent-worker-config
+          env:
+            - name: AgentHost__Role
+              value: Worker
+            - name: AgentJobs__WorkerId
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: AgentJobs__MaxConcurrentJobs
+              value: "1"
+            - name: OpenTelemetry__ServiceName
+              value: coding-agent-worker
+            - name: OpenTelemetry__ServiceInstanceId
+              # The application appends a process-start UUID so a container restart inside the same Pod
+              # cannot reuse the previous process's service.instance.id.
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: OpenAI__ApiKey
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-worker-secrets
+                  key: openai-api-key
+            - name: ConnectionStrings__CodingAgent
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-worker-secrets
+                  key: sqlserver-worker-connection-string
+            - name: OpenTelemetry__Otlp__Headers
+              valueFrom:
+                secretKeyRef:
+                  name: coding-agent-worker-secrets
+                  key: otlp-headers
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: management-http
+              containerPort: 8081
+              protocol: TCP
+          startupProbe:
+            httpGet:
+              path: /health/live
+              port: management-http
+              httpHeaders:
+                - name: Host
+                  value: coding-agent-worker.coding-agent-system.svc
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: management-http
+              httpHeaders:
+                - name: Host
+                  value: coding-agent-worker.coding-agent-system.svc
+            periodSeconds: 10
+            timeoutSeconds: 7
+            failureThreshold: 3
+            successThreshold: 1
+          livenessProbe:
+            httpGet:
+              path: /health/live
+              port: management-http
+              httpHeaders:
+                - name: Host
+                  value: coding-agent-worker.coding-agent-system.svc
+            periodSeconds: 15
+            timeoutSeconds: 3
+            failureThreshold: 3
+          # Do not add a passive preStop sleep here. Kubernetes does not send SIGTERM until
+          # preStop completes, while the Pod termination budget is already counting down.
+          # This Worker has no Service traffic to drain; immediate SIGTERM lets AgentJobManager
+          # stop durable claims first and spend the full grace window on active fenced work.
+          resources:
+            requests:
+              cpu: "1"
+              memory: 2Gi
+              ephemeral-storage: 1Gi
+            limits:
+              cpu: "4"
+              memory: 8Gi
+              ephemeral-storage: 2Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: temp
+              mountPath: /tmp
+            # Secret keys are mounted one file at a time so the application never traverses
+            # Kubernetes' symlink-based projected directory. subPath does not hot-reload: publish
+            # a new immutable, versioned object and roll both Deployments for every route change.
+            - name: deployment-route-artifacts
+              mountPath: /opt/coding-agent/deployment-route/evidence.json
+              subPath: evidence.json
+              readOnly: true
+            - name: deployment-route-artifacts
+              mountPath: /opt/coding-agent/deployment-route/signature.json
+              subPath: signature.json
+              readOnly: true
+            - name: deployment-route-artifacts
+              mountPath: /opt/coding-agent/deployment-route/trust-bundle.json
+              subPath: trust-bundle.json
+              readOnly: true
+            - name: deployment-route-artifacts
+              mountPath: /opt/coding-agent/deployment-route/replay-manifest.json
+              subPath: replay-manifest.json
+              readOnly: true
+            - name: developer-receipt-signing-material
+              mountPath: /opt/coding-agent/developer-receipt-signing
+              readOnly: true
+            # Public verification material is mounted as one immutable file. subPath does not
+            # hot-reload; rotate by changing the versioned Secret name and rolling the Worker.
+            - name: developer-receipt-trust
+              mountPath: /opt/coding-agent/developer-receipt-trust/trust-bundle.json
+              subPath: trust-bundle.json
+              readOnly: true
+            - name: workspace
+              mountPath: /workspace
+            - name: docker-client-tls-material
+              mountPath: /var/run/secrets/coding-agent/docker-client
+              readOnly: true
+            - name: otlp-client-tls-material
+              mountPath: /var/run/secrets/coding-agent/otlp-client
+              readOnly: true
+      volumes:
+        - name: temp
+          emptyDir:
+            sizeLimit: 1Gi
+        # External release automation must create this immutable, public-verification-material
+        # object. Change the versioned name to force a Pod-template rollout; never update it in place.
+        - name: deployment-route-artifacts
+          secret:
+            secretName: coding-agent-deployment-route-v0000
+            optional: false
+            defaultMode: 292
+        # Only the signing init container mounts this symlink-based source projection.
+        # The application sees a stable regular-file snapshot in the memory-backed volume below.
+        - name: developer-receipt-signing-source
+          secret:
+            secretName: coding-agent-developer-receipt-signing-v0000
+            optional: false
+            defaultMode: 288
+            items:
+              - key: signing-key.pem
+                path: signing-key.pem
+                mode: 288
+        - name: developer-receipt-signing-material
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        # The trust bundle contains public verification keys only. Mount one exact immutable file
+        # and bind its bytes to DeveloperReceiptAuthentication__TrustBundleSha256.
+        - name: developer-receipt-trust
+          secret:
+            secretName: coding-agent-developer-receipt-trust-v0000
+            optional: false
+            defaultMode: 292
+            items:
+              - key: trust-bundle.json
+                path: trust-bundle.json
+                mode: 292
+        - name: workspace
+          persistentVolumeClaim:
+            claimName: coding-agent-workspace
+        # The Worker uses a distinct OTLP client identity from the API. The application never
+        # mounts this symlink-based source projection; rotate by versioned Secret name and rollout.
+        - name: otlp-client-tls-source
+          secret:
+            secretName: coding-agent-worker-otlp-client-tls-v0000
+            optional: false
+            defaultMode: 288
+            items:
+              - key: ca.pem
+                path: ca.pem
+                mode: 288
+              - key: cert.pem
+                path: cert.pem
+                mode: 288
+              - key: key.pem
+                path: key.pem
+                mode: 288
+        - name: otlp-client-tls-material
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Mi
+        # The source is group-readable only inside this Pod so the non-root init container can
+        # copy it. The application container never mounts this symlink-based projection.
+        - name: docker-client-tls-source
+          secret:
+            secretName: coding-agent-docker-client-tls-v0000
+            optional: false
+            defaultMode: 288
+            items:
+              - key: ca.pem
+                path: ca.pem
+                mode: 288
+              - key: cert.pem
+                path: cert.pem
+                mode: 288
+              - key: key.pem
+                path: key.pem
+                mode: 288
+        # The init container creates UID/GID 1654 regular files with mode 0400 here. Keeping the
+        # snapshot in memory prevents a second node-disk copy of the private key.
+        - name: docker-client-tls-material
+          emptyDir:
+            medium: Memory
+            sizeLimit: 4Mi

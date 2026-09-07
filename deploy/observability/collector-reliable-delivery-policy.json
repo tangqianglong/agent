@@ -1,0 +1,227 @@
+{
+  "schema": "coding-agent-collector-reliable-delivery-policy/v1",
+  "policyId": "otlp-collector-reliable-delivery",
+  "reviewedAsOf": "2026-08-31",
+  "scope": {
+    "owner": "production-environment-adapter",
+    "serviceNames": [
+      "coding-agent-api",
+      "coding-agent-worker"
+    ],
+    "signals": [
+      "metrics",
+      "traces"
+    ],
+    "repositoryDeploysCollector": false,
+    "collectorAdapterRequired": true,
+    "deliveryModel": "at-least-once-with-possible-duplicates",
+    "exactlyOnceClaimAllowed": false,
+    "backendReceiptClaimAllowed": false
+  },
+  "upstreamBaseline": {
+    "collector": {
+      "repository": "open-telemetry/opentelemetry-collector",
+      "tag": "v0.159.0",
+      "commit": "69c0873044e80fe1f0647a0bc5afec6244bcad76"
+    },
+    "contrib": {
+      "repository": "open-telemetry/opentelemetry-collector-contrib",
+      "tag": "v0.159.0",
+      "commit": "1120cc0714bf4d14600105e5673c3b00fe87467a"
+    },
+    "references": [
+      {
+        "repository": "open-telemetry/opentelemetry-collector",
+        "path": "exporter/exporterhelper/README.md",
+        "sha256": "fe649894ec201649c5ac08e7b226423a6f7eed16b7022bed39f2ff8a6bd8b6b8"
+      },
+      {
+        "repository": "open-telemetry/opentelemetry-collector",
+        "path": "exporter/exporterhelper/internal/retry_sender.go",
+        "sha256": "bc7ec771e845e50c87d86985e9469e061b7d3e73c26d0b631eb291a0ce1906df"
+      },
+      {
+        "repository": "open-telemetry/opentelemetry-collector-contrib",
+        "path": "extension/storage/filestorage/README.md",
+        "sha256": "ba6b58efb9ed9a6bbb7e9a684733d7ae2a2a7cd1764915ce00aa37d8234d14bd"
+      },
+      {
+        "repository": "open-telemetry/opentelemetry-collector-contrib",
+        "path": "extension/storage/filestorage/config.go",
+        "sha256": "3bd82f641c52d97a16de8c1b19c365899d82ec5e59df34a19bdab693fb730853"
+      }
+    ],
+    "exactVersionOrReviewedSemanticDiffRequired": true,
+    "requiredSemanticDiffTopics": [
+      "queue-overflow-and-enqueue-failure",
+      "persistent-queue-restart-recovery",
+      "retry-backoff-and-exhaustion",
+      "permanent-error-classification",
+      "auth-extension-context-persistence",
+      "file-storage-corruption-and-recreate",
+      "internal-telemetry-name-and-attribute-mapping"
+    ]
+  },
+  "collectorDistribution": {
+    "exactDistributionNameRequired": true,
+    "exactVersionRequired": true,
+    "exactImageDigestRequired": true,
+    "renderedConfigDigestRequired": true,
+    "componentInventoryRequired": [
+      "otlp-receiver",
+      "otlp-exporter",
+      "file_storage"
+    ],
+    "fileStorageStabilityAcceptance": "beta-explicitly-accepted"
+  },
+  "sendingQueue": {
+    "enabled": true,
+    "storageComponent": "file_storage",
+    "storageReferenceRequired": true,
+    "numConsumersExplicitAndPositive": true,
+    "queueSizeExplicitAndPositive": true,
+    "sizerExplicit": true,
+    "allowedSizers": [
+      "requests",
+      "items",
+      "bytes"
+    ],
+    "blockOnOverflowExplicit": true,
+    "waitForResultExplicit": true,
+    "enqueueFailureDisposition": "not-retried-alert-and-account-as-loss",
+    "enqueueFailureMetrics": [
+      "otelcol_exporter_enqueue_failed_metric_points",
+      "otelcol_exporter_enqueue_failed_spans"
+    ],
+    "capacityModelRequired": [
+      "peak-ingress-rate",
+      "backend-outage-duration",
+      "serialized-size-or-request-unit",
+      "headroom",
+      "consumer-throughput",
+      "disk-growth-rate"
+    ]
+  },
+  "retry": {
+    "enabled": true,
+    "initialIntervalExplicitAndPositive": true,
+    "maxIntervalExplicitAndPositive": true,
+    "multiplierExplicitAndGreaterThanOne": true,
+    "maxElapsedTimeExplicit": true,
+    "maxElapsedTimeMustBeFiniteAndPositive": true,
+    "zeroMeansUnboundedAndIsForbidden": true,
+    "perAttemptTimeoutExplicitAndPositive": true,
+    "permanentErrorDisposition": "drop-without-retry-alert-and-account-as-loss",
+    "exhaustedRetryDisposition": "drop-alert-and-account-as-loss",
+    "throttlingDelayMustBeHonoredAndTested": true
+  },
+  "fileStorage": {
+    "componentType": "file_storage",
+    "serviceExtensionRegistrationRequired": true,
+    "absoluteDedicatedDirectoryRequired": true,
+    "directoryMustPreExistOrCreateDirectoryBeExplicit": true,
+    "directoryPermissionsMaximum": "0750",
+    "singleCollectorWriterPerPath": true,
+    "ephemeralVolumeAllowed": false,
+    "surviveProcessContainerAndPodRestartRequired": true,
+    "atRestEncryptionRequired": true,
+    "finitePositiveMaxSizeRequired": true,
+    "fsyncRequired": true,
+    "diskCapacityReserveAndAlertRequired": true,
+    "compactionPolicyAndPeakIoEvidenceRequired": true,
+    "silentRecreateAllowed": false,
+    "corruptBackupPreservationAndRecoveryRunbookRequired": true,
+    "backupRestoreBoundaryMustBeExplicit": true
+  },
+  "securityBoundary": {
+    "authExtensionContextPersistenceAllowed": false,
+    "exporterAuthenticationMustBeReacquiredAfterRestart": true,
+    "queuePayloadClassificationRequired": true,
+    "volumeAccessLeastPrivilegeRequired": true,
+    "credentialMaterialInQueueForbidden": true,
+    "crossTenantSharedQueueAllowed": false
+  },
+  "failureRecovery": {
+    "requiredSyntheticFaults": [
+      "backend-outage-beyond-memory-buffer",
+      "backend-429-with-retry-delay",
+      "backend-5xx",
+      "collector-process-kill-with-nonempty-queue",
+      "collector-pod-restart-with-nonempty-queue",
+      "persistent-volume-reattach",
+      "queue-overflow-blocking-disabled",
+      "queue-overflow-blocking-enabled",
+      "disk-full",
+      "read-only-storage",
+      "storage-io-error",
+      "corrupt-database",
+      "retry-exhaustion",
+      "permanent-export-error",
+      "graceful-shutdown-with-nonempty-queue"
+    ],
+    "requiredAssertions": [
+      "accepted-enqueued-sent-lost-and-duplicate-accounting",
+      "queue-survives-tested-restart-boundaries",
+      "no-silent-loss-on-enqueue-failure",
+      "no-silent-loss-on-permanent-error-or-retry-exhaustion",
+      "duplicate-detection-and-downstream-tolerance",
+      "recovery-time-objective-and-capacity-headroom",
+      "corruption-path-preserves-forensic-backup-or-fails-closed"
+    ],
+    "liveFaultEvidenceRequired": true
+  },
+  "independentMonitoring": {
+    "independentFromApplicationOtlpPipeline": true,
+    "detailedCollectorTelemetryRequired": true,
+    "requiredMetrics": [
+      "otelcol_exporter_enqueue_failed_metric_points",
+      "otelcol_exporter_enqueue_failed_spans",
+      "otelcol_exporter_send_failed_metric_points",
+      "otelcol_exporter_send_failed_spans",
+      "otelcol_exporter_queue_size",
+      "otelcol_exporter_queue_capacity"
+    ],
+    "sendFailureAttributesRequired": [
+      "error.type",
+      "error.permanent"
+    ],
+    "requiredAlerts": [
+      "enqueue-failure",
+      "permanent-export-error",
+      "retry-exhaustion-or-sustained-send-failure",
+      "queue-sustained-high-watermark",
+      "queue-saturation",
+      "storage-io-or-corruption",
+      "disk-capacity-and-inode-pressure",
+      "collector-internal-telemetry-silence"
+    ],
+    "missingTelemetryDisposition": "not-healthy"
+  },
+  "adapterEvidence": {
+    "requiredFields": [
+      "collector_distribution_version_and_image_digest",
+      "rendered_config_and_digest",
+      "component_inventory_and_stability_acceptance",
+      "queue_retry_timeout_and_overflow_values",
+      "capacity_model_and_headroom",
+      "storage_volume_class_path_permissions_encryption_and_max_size",
+      "storage_ownership_compaction_recreate_and_backup_boundary",
+      "exporter_auth_reacquisition_and_tenant_boundary",
+      "independent_metric_name_attribute_and_alert_mapping",
+      "synthetic_fault_timeline_accounting_and_recovery_results",
+      "duplicate_and_loss_reconciliation",
+      "owner_approver_and_review_timestamp"
+    ],
+    "repositoryBaseContainsCollectorDeployment": false,
+    "backendSpecificAdapterRequired": true
+  },
+  "interpretationConstraints": [
+    "A persistent sending queue improves restart recovery but does not create an end-to-end delivery receipt.",
+    "Queue admission failure happens before exporter retry and must be accounted as loss, never silently treated as retryable delivery.",
+    "Permanent exporter errors and exhausted finite retries may drop data and must alert and reconcile.",
+    "Persistent replay is at-least-once and may duplicate telemetry after interruption; exactly-once claims are forbidden.",
+    "Auth-extension context is not persisted with queued requests; exporter authentication must be independently available after restart.",
+    "File-storage corruption recovery or recreate can lose or duplicate state and is not production acceptance without live evidence.",
+    "Repository validation proves only the adapter contract; Collector, storage, backend, Kubernetes, identity, and alerting remain live production acceptance pending."
+  ]
+}

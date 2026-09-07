@@ -1,0 +1,361 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coding-agent-config
+  namespace: coding-agent-system
+immutable: true
+data:
+  ASPNETCORE_ENVIRONMENT: Production
+  ASPNETCORE_HTTP_PORTS: "8080"
+  DOTNET_EnableDiagnostics: "0"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
+  HOME: /tmp
+  TMPDIR: /tmp
+
+  AllowedHosts: coding-agent;coding-agent.coding-agent-system.svc;coding-agent-operator;coding-agent-operator.coding-agent-system.svc;coding-agent-worker;coding-agent-worker.coding-agent-system.svc;coding-agent.example.internal
+
+  # Kubelet addresses the Pod directly on this non-Service management listener. Health routes are
+  # rejected on public 8080 and operator 8443 before authentication or rate-limiting middleware.
+  AgentManagementListener__Enabled: "true"
+  AgentManagementListener__PublicPort: "8080"
+  AgentManagementListener__Port: "8081"
+
+  # The application publishes fail-closed readiness at 6s; kubelet keeps a separate 7s transport budget.
+  # At most 64 callers may wait for the one shared physical aggregate; excess probes fail closed immediately.
+  AgentReadiness__HardDeadlineSeconds: "6"
+  AgentReadiness__MaximumConcurrentWaiters: "64"
+
+  # Exact Kestrel transport boundary. Any ingress/gateway must enforce compatible or stricter
+  # header/body/idle/connection/HTTP2 limits and must not decompress request bodies before forwarding.
+  # Dynamic response-header compression, synchronous I/O, Host override from absolute-form
+  # request targets, and non-http(s) schemes remain disabled on every listener.
+  AgentHttpTransport__AllowResponseHeaderCompression: "false"
+  AgentHttpTransport__AllowSynchronousIo: "false"
+  AgentHttpTransport__AllowHostHeaderOverride: "false"
+  AgentHttpTransport__AllowAlternateSchemes: "false"
+  AgentHttpTransport__MaxRequestBodyBytes: "131072"
+  # Application-pipe backpressure thresholds. These do not represent kernel, ingress,
+  # gateway, service-mesh or load-balancer buffer limits.
+  AgentHttpTransport__MaxRequestBufferBytes: "131072"
+  AgentHttpTransport__MaxResponseBufferBytes: "65536"
+  AgentHttpTransport__MaxRequestLineSize: "8192"
+  AgentHttpTransport__MaxRequestHeadersTotalSize: "16384"
+  AgentHttpTransport__MaxRequestHeaderCount: "64"
+  AgentHttpTransport__Http2MaxRequestHeaderFieldSize: "16384"
+  AgentHttpTransport__RequestHeadersTimeoutSeconds: "15"
+  AgentHttpTransport__KeepAliveTimeoutSeconds: "75"
+  AgentHttpTransport__MinRequestBodyDataRateBytesPerSecond: "1024"
+  AgentHttpTransport__MinRequestBodyDataRateGracePeriodSeconds: "10"
+  # Kestrel times pending response writes, including HTTP/2 flow-control stalls; idle SSE
+  # heartbeat gaps are not charged. This is not an ingress/LB/end-to-end bandwidth proof.
+  AgentHttpTransport__MinResponseDataRateBytesPerSecond: "1024"
+  AgentHttpTransport__MinResponseDataRateGracePeriodSeconds: "10"
+  # Independent endpoint budgets preserve management and operator capacity during public saturation.
+  AgentHttpTransport__MaxConcurrentConnections: "256"
+  AgentHttpTransport__ManagementMaxConcurrentConnections: "8"
+  AgentHttpTransport__OperatorMaxConcurrentConnections: "32"
+  AgentHttpTransport__MaxConcurrentUpgradedConnections: "0"
+  AgentHttpTransport__Http2MaxStreamsPerConnection: "32"
+  # Disable inbound HPACK dynamic-table state and retain the protocol-minimum frame size.
+  # These are parser/decompression memory boundaries, not only documentation defaults.
+  AgentHttpTransport__Http2HeaderTableSize: "0"
+  AgentHttpTransport__Http2MaxFrameSize: "16384"
+  # Probe frame-silent HTTP/2 peers after 30 seconds and close them if the PING is not
+  # acknowledged within 20 seconds; do not inherit framework-default liveness semantics.
+  AgentHttpTransport__Http2KeepAlivePingDelaySeconds: "30"
+  AgentHttpTransport__Http2KeepAlivePingTimeoutSeconds: "20"
+  # Bound HTTP/2 receive credit so one peer cannot make framework-default changes alter
+  # per-stream or per-connection buffering. Stream window equals the maximum request body.
+  AgentHttpTransport__Http2InitialConnectionWindowSize: "262144"
+  AgentHttpTransport__Http2InitialStreamWindowSize: "131072"
+  # Exact socket-transport queue and pipe envelope. These limits sit below Kestrel's HTTP
+  # buffers and lazy allocation must remain enabled; inline scheduling is not production-safe.
+  AgentHttpTransport__SocketBacklog: "128"
+  AgentHttpTransport__SocketMaxReadBufferBytes: "131072"
+  AgentHttpTransport__SocketMaxWriteBufferBytes: "65536"
+  AgentHttpTransport__SocketWaitForDataBeforeAllocatingBuffer: "true"
+  AgentHttpTransport__SocketNoDelay: "true"
+  AgentHttpTransport__SocketUnsafePreferInlineScheduling: "false"
+
+  AgentConversations__Provider: SqlServer
+  # API and Worker must admit the exact same immutable signed deployment route. The three
+  # zero digests and registry.example.invalid image in this base are deliberate fail-closed
+  # placeholders; replace them only from an approved release bundle. Never use Pod/Deployment
+  # identity, image tags or mutable environment values as the route.
+  AgentDeploymentRoute__EvidencePath: /opt/coding-agent/deployment-route/evidence.json
+  AgentDeploymentRoute__EvidenceSha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  AgentDeploymentRoute__SignaturePath: /opt/coding-agent/deployment-route/signature.json
+  AgentDeploymentRoute__TrustBundlePath: /opt/coding-agent/deployment-route/trust-bundle.json
+  AgentDeploymentRoute__TrustBundleSha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  AgentDeploymentRoute__TargetImageDigest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  AgentDeploymentRoute__MinimumAttestationSequence: "1"
+  AgentDeploymentRoute__MinimumTrustBundleSequence: "1"
+  AgentDeploymentRoute__ReplayManifestPath: /opt/coding-agent/deployment-route/replay-manifest.json
+  AgentDeploymentRoute__ReplayManifestSha256: bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec
+
+  AgentJournal__Provider: SqlServer
+  SourceMutationLock__IdentityMode: Explicit
+  SourceMutationLock__SqlAcquireTimeoutSeconds: "30"
+  SourceMutationLock__SqlCleanupTimeoutSeconds: "15"
+
+  AgentJobs__Provider: SqlServer
+  AgentJobs__ImportLegacyJsonOnEmpty: "false"
+  AgentJobs__MaxConcurrentJobs: "1"
+  AgentJobs__MaxQueueDepth: "100"
+  AgentJobs__MaxAttemptsPerLineage: "10"
+  AgentJobs__MaxEventsPerJob: "5000"
+  AgentJobs__EventReadBatchSize: "250"
+  AgentJobs__RecoverInterruptedJobs: "true"
+  AgentJobs__LeaseDurationSeconds: "90"
+  AgentJobs__LeaseHeartbeatSeconds: "20"
+  AgentJobs__DurablePollIntervalMilliseconds: "500"
+  AgentJobs__DurablePollMaxBackoffSeconds: "30"
+  AgentJobs__DurablePollJitterRatio: "0.2"
+  AgentJobs__WorkerAdmissionRetryJitterRatio: "0.2"
+  AgentJobs__WorkerAdmissionCheckTimeoutSeconds: "10"
+  AgentJobs__WorkerAdmissionRefreshJitterRatio: "0.2"
+  AgentJobs__ShutdownDrainSeconds: "120"
+  AgentJobs__ShutdownFinalizationReserveSeconds: "30"
+
+  OpenTelemetry__Enabled: "true"
+  OpenTelemetry__ServiceNamespace: CodingAgent
+  OpenTelemetry__TraceSamplingRatio: "0.1"
+  OpenTelemetry__RequireExporterInProduction: "true"
+  OpenTelemetry__RequireMutualTlsInProduction: "true"
+  OpenTelemetry__ShutdownFlushTimeoutMilliseconds: "65000"
+  OpenTelemetry__SelfDiagnosticsLogIntervalSeconds: "60"
+  OpenTelemetry__Otlp__Enabled: "true"
+  OpenTelemetry__Otlp__Endpoint: https://otel-collector.observability.svc.cluster.local:4317
+  OpenTelemetry__Otlp__AllowInsecureEndpoint: "false"
+  OpenTelemetry__Otlp__TlsCaCertificatePath: /var/run/secrets/coding-agent/otlp-client/ca.pem
+  OpenTelemetry__Otlp__TlsClientCertificatePath: /var/run/secrets/coding-agent/otlp-client/cert.pem
+  OpenTelemetry__Otlp__TlsClientKeyPath: /var/run/secrets/coding-agent/otlp-client/key.pem
+  OpenTelemetry__Otlp__Protocol: Grpc
+  OpenTelemetry__Otlp__Compression: None
+  OpenTelemetry__Otlp__ExportTimeoutMilliseconds: "30000"
+  OpenTelemetry__Otlp__MetricExportIntervalMilliseconds: "60000"
+  OpenTelemetry__Otlp__MetricTemporalityPreference: Cumulative
+  OpenTelemetry__Otlp__MetricDefaultHistogramAggregation: ExplicitBucketHistogram
+  OpenTelemetry__Otlp__BatchScheduledDelayMilliseconds: "5000"
+  OpenTelemetry__Otlp__BatchMaxQueueSize: "4096"
+  OpenTelemetry__Otlp__BatchMaxExportBatchSize: "512"
+
+  # Used only by the explicit SQL migration Job.
+  SQLSERVER_HOST: sqlserver.example.internal
+  SQLSERVER_PORT: "1433"
+  SQLSERVER_DATABASE: CodingAgent
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coding-agent-api-config
+  namespace: coding-agent-system
+immutable: true
+data:
+  AgentApi__RequireApiKey: "true"
+  AgentApi__ApiKeyHeaderName: X-Agent-Api-Key
+  # Current/next credentials use different authentication factors and credential-instance IDs but
+  # the same Secret-backed tenant/principal owner. Keep scope policy outside the Secret for review.
+  AgentApi__Credentials__0__Scopes__0: JobsSubmit
+  AgentApi__Credentials__0__Scopes__1: JobsRead
+  AgentApi__Credentials__0__Scopes__2: JobsControl
+  AgentApi__Credentials__0__Scopes__3: ConversationsRead
+  AgentApi__Credentials__0__Scopes__4: ConversationsWrite
+  AgentApi__Credentials__1__Scopes__0: JobsSubmit
+  AgentApi__Credentials__1__Scopes__1: JobsRead
+  AgentApi__Credentials__1__Scopes__2: JobsControl
+  AgentApi__Credentials__1__Scopes__3: ConversationsRead
+  AgentApi__Credentials__1__Scopes__4: ConversationsWrite
+  SourceMutationLock__RequireSignedBindings: "true"
+  SourceMutationLock__BindingSignatureHeaderName: X-Agent-Source-Binding-Signature
+  AgentApi__EnableSynchronousRuns: "false"
+  AgentApi__RequireIdempotencyKeyForMutations: "true"
+  AgentApi__RequireHumanApproval: "true"
+
+  # Per-replica authenticated SSE resource budget. It is shared across API keys, queues nothing,
+  # and returns a short Retry-After so credential rotation cannot bypass connection/SQL-poll limits.
+  AgentJobs__MaxConcurrentEventStreams: "64"
+  AgentJobs__EventStreamRetryAfterSeconds: "1"
+
+  # Dedicated operator plane. The API key and bounded UTC validity window are Secret-backed.
+  # ActorSha256 is a stable enterprise-subject mapping and MUST NOT be derived from the rotating API key.
+  # Role and project scope are explicit, reviewable policy. Replace the fail-closed scope placeholder
+  # with the lowercase SHA-256 of the exact stable AgentRunRequest.SourceIdentity admitted for this tenant.
+  # Dedicated transport boundary: public HTTP remains on 8080; operator endpoints are reachable
+  # only on the HTTPS listener with a required client certificate rooted in the dedicated CA bundle.
+  AgentOperatorListener__Enabled: "true"
+  AgentOperatorListener__PublicPort: "8080"
+  AgentOperatorListener__Port: "8443"
+  # Bound sockets that connect but never complete the TLS/mTLS handshake. This is a Kestrel
+  # listener deadline, not an Ingress, load-balancer, service-mesh or end-to-end proof.
+  AgentOperatorListener__TlsHandshakeTimeoutSeconds: "5"
+  AgentOperatorListener__ServerCertificatePath: /var/run/secrets/coding-agent/operator-server/current/cert.pem
+  AgentOperatorListener__ServerPrivateKeyPath: /var/run/secrets/coding-agent/operator-server/current/key.pem
+  AgentOperatorListener__ClientCertificateAuthorityPath: /var/run/secrets/coding-agent/operator-server/current/ca.pem
+  AgentOperatorListener__MaterialGenerationPath: /var/run/secrets/coding-agent/operator-server/current/generation
+  AgentOperatorListener__ServerCertificateDnsName: coding-agent-operator.coding-agent-system.svc
+  AgentOperatorListener__ReloadIntervalSeconds: "5"
+  AgentOperatorListener__MaximumStaleDurationSeconds: "120"
+  AgentOperatorListener__ExpiryWarningSeconds: "900"
+  AgentCommandApprovalOperator__Enabled: "true"
+  AgentCommandApprovalOperator__ApiKeyHeaderName: X-Agent-Command-Approval-Operator-Key
+  AgentCommandApprovalOperator__Credentials__0__Role: Approver
+  AgentCommandApprovalOperator__Credentials__0__ProjectScopeSha256: REPLACE_WITH_CANONICAL_LOWERCASE_PROJECT_SCOPE_SHA256
+  AgentCommandApprovalOperator__TicketHeaderName: X-Agent-Command-Approval-Ticket
+  AgentCommandApprovalOperator__CredentialRevocationMode: SqlServer
+  AgentCommandApprovalOperator__PermitLimit: "120"
+  AgentCommandApprovalOperator__RateLimitWindowSeconds: "60"
+  AgentCommandApprovalOperator__MaximumPageSize: "100"
+  AgentCommandApprovalOperator__StartupTimeoutSeconds: "90"
+  AgentCommandApprovalOperator__QueryTimeoutSeconds: "5"
+  AgentCommandApprovalOperator__DecisionTimeoutSeconds: "15"
+  AgentCommandApprovalOperator__CredentialExpiryWarningSeconds: "900"
+
+  # Worker-only bounded reconciliation. SQL wrappers atomically expire the approval and requeue its Job.
+  AgentCommandApprovalExpiry__Enabled: "true"
+  AgentCommandApprovalExpiry__PollIntervalSeconds: "5"
+  AgentCommandApprovalExpiry__BatchSize: "100"
+  AgentCommandApprovalExpiry__QueryPageSize: "50"
+  AgentCommandApprovalExpiry__CommandTimeoutSeconds: "15"
+
+  # Durable, multi-replica submission admission. SQL Server is authoritative in Production;
+  # Frozen remains the explicit fail-closed configuration value and is not an Open fallback.
+  AgentSubmissionAdmission__Provider: SqlServer
+  AgentSubmissionAdmission__Mode: Frozen
+  AgentSubmissionAdmission__CacheTtlMilliseconds: "2000"
+  # Each replica refreshes between 1.6s and 2s; jitter never extends the 2s maximum staleness bound.
+  AgentSubmissionAdmission__RefreshJitterRatio: "0.2"
+  AgentSubmissionAdmission__QueryTimeoutSeconds: "3"
+  # Coordinator-owned deadline outlives caller cancellation and bounds a non-cooperative SQL refresh.
+  AgentSubmissionAdmission__RefreshTimeoutSeconds: "5"
+  AgentSubmissionAdmission__RetryAfterSeconds: "30"
+  AgentSubmissionAdmission__MaxFutureClockSkewSeconds: "30"
+  AgentApi__GlobalPermitLimit: "300"
+  AgentApi__JobSubmissionPermitLimit: "10"
+  AgentApi__RateLimitWindowSeconds: "60"
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coding-agent-worker-config
+  namespace: coding-agent-system
+immutable: true
+data:
+  Agent__WorkspaceRoot: /workspace/.coding-agent/workspaces
+  Agent__RequireFreshDeveloperVerificationBeforeFinish: "true"
+  Agent__RequireAuthenticatedDeveloperVerificationBeforeFinish: "true"
+  # Reviewed Worker-only durable token ceilings. SQL freezes these per run attempt; API/shared
+  # ConfigMaps and workload env blocks must never override them.
+  Agent__MaxInputTokensPerRun: "32000000"
+  Agent__MaxOutputTokensPerRun: "1048576"
+  Agent__MaxTotalTokensPerRun: "33048576"
+  # CommitOnly approvals retain an exact Git ref/object pair in the durable SQL ledger. Only
+  # Workers register and reap these records; API/shared ConfigMaps must not carry this policy.
+  AgentCommitRetention__Enabled: "true"
+  AgentCommitRetention__RetentionHours: "168"
+  AgentCommitRetention__PollIntervalSeconds: "30"
+  AgentCommitRetention__BatchSize: "32"
+  AgentCommitRetention__QueryPageSize: "32"
+  AgentCommitRetention__RetryBaseDelaySeconds: "5"
+  AgentCommitRetention__RetryMaxDelaySeconds: "300"
+  AgentCommitRetention__MaxAttempts: "20"
+  AgentCommitRetention__DispatchRecoveryDelaySeconds: "120"
+  AgentCommitRetention__CommandTimeoutSeconds: "15"
+  AgentCommitRetention__HealthMaxReadyRecords: "100"
+  # Receipt v3 signing is Worker-only. Replace the zero digest only with the lowercase SHA-256
+  # of the exact immutable public trust-bundle Secret bytes admitted for this rollout.
+  DeveloperReceiptAuthentication__Enabled: "true"
+  DeveloperReceiptAuthentication__Provider: local-pem
+  DeveloperReceiptAuthentication__SigningKeyPath: /opt/coding-agent/developer-receipt-signing/signing-key.pem
+  DeveloperReceiptAuthentication__TrustBundlePath: /opt/coding-agent/developer-receipt-trust/trust-bundle.json
+  DeveloperReceiptAuthentication__TrustBundleSha256: "0000000000000000000000000000000000000000000000000000000000000000"
+  DeveloperReceiptAuthentication__MinimumTrustBundleSequence: "1"
+  DeveloperReceiptAuthentication__ExpirationWarningSeconds: "604800"
+  DeveloperReceiptAuthentication__SignTimeoutSeconds: "10"
+  DeveloperReceiptAuthentication__SignCancellationGraceSeconds: "2"
+  DeveloperReceiptAuthentication__MaxConcurrentSignOperations: "2"
+  DeveloperReceiptAuthentication__SignCapacityRecoveryStabilitySeconds: "30"
+  DeveloperReceiptAuthentication__ProviderProbeIntervalSeconds: "30"
+  SourceMutationLock__RequireGitWorktreeCustody: "true"
+  SourceMutationLock__GitWorktreeCustodyAcquireTimeoutSeconds: "10"
+  AgentSecurity__AllowedWorkspaceRoots__0: /workspace
+  AgentSecurity__AllowedExecutables__0: dotnet
+  AgentSecurity__AllowedExecutables__1: git
+  # Declarative command capabilities are the runtime authorization source. The coarse executable
+  # list remains a kill switch; both layers must authorize a command. Production requires dotnet
+  # isolation, workspace-contained working/path arguments, explicit dangerous-argument denies,
+  # and a reviewed environment profile rather than arbitrary caller-supplied environment names.
+  AgentSecurity__CommandCapabilities__dotnet__AllowedVerbs: restore,build,test,format,--info,--version
+  AgentSecurity__CommandCapabilities__dotnet__RequireIsolation: "true"
+  AgentSecurity__CommandCapabilities__dotnet__RequireWorkspaceContainment: "true"
+  AgentSecurity__CommandCapabilities__dotnet__EnvironmentPolicy: none
+  AgentSecurity__CommandCapabilities__dotnet__DeniedArgumentPrefixes: --interactive,--source,--configfile,--packages
+  AgentSecurity__CommandCapabilities__git__AllowedVerbs: status,diff,rev-parse,symbolic-ref,log,check-attr,grep,ls-tree,read-tree,write-tree,commit-tree,update-ref,show-ref,add,commit,worktree,branch,cherry-pick
+  AgentSecurity__CommandCapabilities__git__RequireIsolation: "false"
+  AgentSecurity__CommandCapabilities__git__RequireWorkspaceContainment: "true"
+  AgentSecurity__CommandCapabilities__git__EnvironmentPolicy: git-hardened/v1
+  AgentSecurity__CommandCapabilities__git__DeniedArgumentPrefixes: --no-index,--ext-diff,--textconv,--open-files-in-pager,--upload-pack,--receive-pack,--strategy,--strategy-option,--gpg-sign,--show-signature,--exec,--git-dir,--work-tree,--namespace,--config-env,-S
+
+  AgentExecution__Backend: Docker
+  # Host git dispatch uses a canonical, image-owned absolute path; PATH/cwd lookup is forbidden in Production.
+  AgentExecution__HostExecutablePaths__git: /usr/bin/git
+  # Replace with one stable lower-case ID shared by all replicas in this deployment; never use a Pod UID/name.
+  AgentExecution__DockerInstanceId: REPLACE_WITH_STABLE_CONTROLLER_INSTANCE_ID
+  # Set to the exact opaque value from the intended daemon's: docker info --format '{{json .ID}}'.
+  # Empty is deliberately invalid for Production Workers, so an uncustomized manifest fails closed.
+  AgentExecution__DockerExpectedDaemonId: ""
+  AgentExecution__DockerProbeTimeoutSeconds: "3"
+  # Every Docker CLI call receives this exact explicit mTLS profile and a cleared inherited environment.
+  # Docker v11 binds endpoint/path/public-material identity plus both exact daemon leaf DER and SPKI pins.
+  AgentExecution__DockerExecutable: /usr/local/bin/docker
+  AgentExecution__DockerHost: tcp://coding-agent-docker-sandbox.coding-agent-system.svc.cluster.local:2376
+  AgentExecution__DockerTlsCaCertificatePath: /var/run/secrets/coding-agent/docker-client/ca.pem
+  AgentExecution__DockerTlsClientCertificatePath: /var/run/secrets/coding-agent/docker-client/cert.pem
+  AgentExecution__DockerTlsClientKeyPath: /var/run/secrets/coding-agent/docker-client/key.pem
+  # Replace both empty values with exact lowercase SHA-256 digests from the intended daemon certificate.
+  # Empty, partial, uppercase or malformed pins deliberately make Production Worker startup fail closed.
+  AgentExecution__DockerExpectedServerLeafCertificateSha256: ""
+  AgentExecution__DockerExpectedServerPublicKeySpkiSha256: ""
+  AgentExecution__DockerCliConfigDirectory: /opt/coding-agent/docker-cli-empty
+  # The Kubernetes Deployment image is the API/Worker application image; this setting is a separate sandbox image.
+  # Build, scan, sign and digest-pin both images independently. Never point this setting at the application image.
+  # Replace with the exact pushed, pre-pulled sandbox digest only after mandatory lifecycle-v5 acceptance on that digest.
+  # A local/pre-push image or static manifest check is not production Docker/GHCR/Kubernetes acceptance.
+  AgentExecution__DockerImage: registry.example.invalid/coding-agent-sandbox/dotnet-sdk:10.0@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  # Lifecycle command-execution/docker/v5 verifies the exact workspace bind, cache/result volumes and /tmp tmpfs.
+  # Per-operation codingagent-result-* volumes hold codingagent-command-capture/v1 artifacts and are removed only after verified receipt;
+  # workspace cleanup verifies ownership before removing same-instance/workspace orphan result volumes.
+  AgentExecution__ContainerWorkspacePath: /workspace
+  AgentExecution__ContainerCachePath: /home/app
+  AgentExecution__ContainerUser: "1654:1654"
+  # The inspected container must have exactly one expected network attachment; extra networks fail closed.
+  AgentExecution__NetworkMode: none
+  AgentExecution__RestoreNetworkMode: none
+  AgentExecution__PullPolicy: never
+  # Environment fingerprint command-execution-environment/docker/v11 binds the explicit client profile, settlement/log policy and capture schema/path.
+  # Runtime reconciliation also requires image environment plus the exact Agent overrides and rejects loader/runtime injection variables.
+  # Daemon logs are bounded operational diagnostics only; they are never authoritative receipts.
+  AgentExecution__DockerLogDriver: local
+  AgentExecution__DockerLogMaxSizeMegabytes: "2"
+  AgentExecution__DockerLogMaxFiles: "1"
+  AgentExecution__CpuLimit: "2"
+  AgentExecution__MemoryLimitBytes: "2147483648"
+  AgentExecution__PidsLimit: "256"
+  AgentExecution__TempFileSystemBytes: "536870912"
+  AgentExecution__CleanupTimeoutSeconds: "15"
+  AgentExecution__ReadOnlyRootFileSystem: "true"
+
+  OpenAI__Endpoint: https://api.openai.com/v1
+  # Process-scoped model transports are bounded; a routing expansion beyond 32 fails closed
+  # until an explicitly reviewed Worker rollout resets the cache.
+  OpenAI__MaxCachedModelClients: "32"
+  # Per-call reservation/cap values are reviewed with the frozen per-run ceilings above.
+  OpenAI__MaxInputTokensPerCall: "1000000"
+  OpenAI__MaxOutputTokensPerCall: "32768"
+  # Explicit transport identity: application handlers ignore process HTTP_PROXY/HTTPS_PROXY.
+  # Provision the separately governed proxy namespace, Service and workload before rollout.
+  OpenAI__EgressProxyEndpoint: http://coding-agent-egress-proxy.coding-agent-egress.svc.cluster.local:3128
+  OpenAI__RequireEgressProxy: "true"
+
+

@@ -1,0 +1,1516 @@
+name: production-ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'merge_group' }}
+
+env:
+  DOTNET_NUGET_SIGNATURE_VERIFICATION: "true"
+  NUGET_CERT_REVOCATION_MODE: online
+  DOTNET_NOLOGO: "1"
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  NUGET_XMLDOC_MODE: skip
+  SQL_SA_PASSWORD: "CodingAgent_CI_2026!Only"
+  DOCKER_ACCEPTANCE_INSTANCE_ID: production-ci-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  dependency-review:
+    name: Reject vulnerable dependency additions
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read # Query only dependency metadata for the pull request.
+    outputs:
+      invalid-license-changes: ${{ steps.dependency_review.outputs.invalid-license-changes }}
+    steps:
+      # v5.0.0, pinned to an immutable commit; this job never executes pull-request code.
+      - name: Review pull request dependency changes
+        id: dependency_review
+        uses: actions/dependency-review-action@a1d282b36b6f3519aa1f3fc636f609c47dddb294
+        with:
+          repo-token: ${{ github.token }}
+          vulnerability-check: true
+          license-check: true
+          allow-licenses: Apache-2.0, MIT
+          fail-on-severity: low
+          fail-on-scopes: unknown, runtime, development
+          warn-only: false
+          comment-summary-in-pr: never
+          retry-on-snapshot-warnings: false
+          show-openssf-scorecard: false
+
+  dependency-license-admission:
+    name: Reject missing or unresolved dependency licenses
+    needs: dependency-review
+    if: >-
+      github.event_name == 'pull_request' &&
+      needs.dependency-review.result == 'success'
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Enforce dependency license admission
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+        env:
+          BASH_ENV: ""
+          ENV: ""
+          INVALID_LICENSE_CHANGES: ${{ needs.dependency-review.outputs.invalid-license-changes }}
+        run: |
+          /usr/bin/python3 -I -S - <<'PY'
+          import json
+          import os
+
+          raw = os.environ.get("INVALID_LICENSE_CHANGES")
+          if raw is None or raw == "":
+              raise SystemExit("Dependency Review did not emit invalid-license-changes.")
+          if len(raw.encode("utf-8")) > 262144:
+              raise SystemExit("Dependency Review invalid-license-changes exceeds 262144 bytes.")
+          def reject_duplicate_members(pairs):
+              seen = set()
+              result = {}
+              for name, value in pairs:
+                  if name in seen:
+                      raise ValueError("duplicate JSON member")
+                  seen.add(name)
+                  result[name] = value
+              return result
+
+          try:
+              payload = json.loads(raw, object_pairs_hook=reject_duplicate_members)
+          except (json.JSONDecodeError, ValueError):
+              raise SystemExit("Dependency Review emitted malformed or duplicate-member invalid-license-changes JSON.")
+          expected = {"unlicensed", "unresolved", "forbidden"}
+          if type(payload) is not dict or set(payload) != expected:
+              raise SystemExit("Dependency Review invalid-license-changes must contain exactly unlicensed, unresolved, and forbidden arrays.")
+          populated = []
+          for category in ("unlicensed", "unresolved", "forbidden"):
+              changes = payload[category]
+              if type(changes) is not list:
+                  raise SystemExit(f"Dependency Review invalid-license-changes field {category!r} must be an array.")
+              if changes:
+                  populated.append(f"{category}={len(changes)}")
+          if populated:
+              raise SystemExit("Dependency Review rejected dependency license changes: " + ", ".join(populated))
+          print("Dependency Review license admission passed with no invalid license changes.")
+          PY
+
+  test-build-scan:
+    name: Repository production validation
+    permissions:
+      contents: read
+    outputs:
+      event_archive_restore_staging_artifact_id: ${{ steps.event_archive_restore_staging.outputs.artifact-id }}
+      event_archive_restore_staging_artifact_digest: ${{ steps.event_archive_restore_staging.outputs.artifact-digest }}
+      llm_token_reservation_recovery_staging_artifact_id: ${{ steps.llm_token_reservation_recovery_staging.outputs.artifact-id }}
+      llm_token_reservation_recovery_staging_artifact_digest: ${{ steps.llm_token_reservation_recovery_staging.outputs.artifact-digest }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+    env:
+      BASH_ENV: ""
+      ENV: ""
+      NUGET_PACKAGES: ${{ github.workspace }}/.coding-agent-nuget-${{ github.run_id }}-${{ github.run_attempt }}-test-build-scan/packages
+      NUGET_HTTP_CACHE_PATH: ${{ github.workspace }}/.coding-agent-nuget-${{ github.run_id }}-${{ github.run_attempt }}-test-build-scan/http-cache
+    services:
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest@sha256:0730f3689a6dcc33beaf8f466376ac056d7483a2272dcbd3bcc36d3a6df05437
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: "CodingAgent_CI_2026!Only"
+        ports:
+          - 1433:1433
+      registry:
+        image: registry:2@sha256:46faa9a1ae6813194b53921a370f2f4f8c5e1aae228a89bceafef5847a6a3278
+        ports:
+          - 5000:5000
+
+    steps:
+      # v4, pinned to an immutable commit rather than a mutable marketplace tag.
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      # v4, pinned to an immutable commit.
+      - name: Validate repository text hygiene
+        run: python3 tools/ci/validate_repository_text_hygiene.py .
+
+      - name: Validate production validation Bash startup contract
+        run: |
+          python3 tools/ci/validate_production_validation_job_shell_contract.py .
+          python3 -m unittest tools.ci.tests.test_production_validation_job_shell_contract
+
+      - name: Validate fail-closed Trivy installation contract
+        run: |
+          python3 tools/ci/validate_trivy_install_contract.py .
+          python3 -m unittest tools.ci.tests.test_trivy_install_contract
+
+      - name: Validate deterministic .NET SDK identity
+        run: python3 tools/ci/validate_dotnet_sdk_identity.py .
+
+      - name: Install .NET SDK
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          global-json-file: global.json
+
+      # v5, pinned to an immutable commit.
+      - name: Install Node.js for browser control-plane contract tests
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: "24.12.0"
+          check-latest: false
+
+      - name: Validate browser control-plane JavaScript contracts
+        run: |
+          node --check src/CodingAgent.Api/wwwroot/sse-event-contract.js
+          node --check src/CodingAgent.Api/wwwroot/app.js
+          node --test tools/ci/tests/browser_sse_event_contract.test.cjs
+
+      - name: Wait for SQL Server
+        run: |
+          for attempt in $(seq 1 90); do
+            if (echo > /dev/tcp/127.0.0.1/1433) >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "SQL Server did not become reachable within 180 seconds." >&2
+          exit 1
+
+      - name: Wait for local Docker registry
+        run: |
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent --show-error http://127.0.0.1:5000/v2/ >/dev/null; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Local Docker registry did not become reachable within 60 seconds." >&2
+          exit 1
+
+      - name: Prepare fresh NuGet restore caches
+        run: |
+          set -euo pipefail
+          cache_root="${NUGET_PACKAGES%/packages}"
+          expected_root="${GITHUB_WORKSPACE}/.coding-agent-nuget-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+          if [[ "${cache_root}" != "${expected_root}" || "${NUGET_HTTP_CACHE_PATH}" != "${cache_root}/http-cache" ]]; then
+            echo "NuGet cache paths do not match the required run/job-isolated root." >&2
+            exit 1
+          fi
+          if [[ -e "${cache_root}" || -L "${cache_root}" ]]; then
+            echo "NuGet cache root already exists; refusing ambient cache reuse: ${cache_root}" >&2
+            exit 1
+          fi
+          install -d -m 0700 -- "${cache_root}"
+          install -d -m 0700 -- "${NUGET_PACKAGES}" "${NUGET_HTTP_CACHE_PATH}"
+          if [[ ! -d "${NUGET_PACKAGES}" || -L "${NUGET_PACKAGES}" || ! -d "${NUGET_HTTP_CACHE_PATH}" || -L "${NUGET_HTTP_CACHE_PATH}" ]]; then
+            echo "NuGet cache paths must be private regular directories." >&2
+            exit 1
+          fi
+
+      - name: Validate NuGet restore invocation boundary
+        run: python3 tools/ci/validate_nuget_restore_boundary.py .
+
+      - name: Restore
+        run: dotnet restore CodingAgent.slnx --nologo --configfile NuGet.Config --locked-mode --no-http-cache
+
+      - name: Audit NuGet vulnerabilities
+        run: |
+          mkdir -p artifacts
+          dotnet list CodingAgent.slnx package --vulnerable --include-transitive --format json \
+            > artifacts/nuget-vulnerability-audit.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+
+          report = json.loads(Path("artifacts/nuget-vulnerability-audit.json").read_text())
+          findings = []
+
+          def visit(value, project="unknown"):
+              if isinstance(value, dict):
+                  project = value.get("path", project)
+                  vulnerabilities = value.get("vulnerabilities")
+                  if vulnerabilities:
+                      findings.append((project, value.get("id", "unknown"), vulnerabilities))
+                  for child in value.values():
+                      visit(child, project)
+              elif isinstance(value, list):
+                  for child in value:
+                      visit(child, project)
+
+          visit(report)
+          if findings:
+              for project, package, vulnerabilities in findings:
+                  print(f"{project}: {package}: {vulnerabilities}")
+              raise SystemExit("NuGet vulnerability gate failed.")
+          print("NuGet vulnerability gate passed: no vulnerable direct or transitive packages.")
+          PY
+
+      - name: Verify formatting
+        run: dotnet format CodingAgent.slnx --verify-no-changes --no-restore
+
+      - name: Build release with warnings as errors
+        run: dotnet build CodingAgent.slnx --configuration Release --no-restore --nologo -warnaserror
+
+      - name: Publish isolated Event archive restore tool
+        run: |
+          set -euo pipefail
+          dotnet publish tools/CodingAgent.EventArchiveRestore/CodingAgent.EventArchiveRestore.csproj \
+            --configuration Release \
+            --no-build \
+            --no-restore \
+            --nologo \
+            --output artifacts/event-archive-restore \
+            /p:UseAppHost=false \
+            /p:PublishReadyToRun=false
+          install -D --mode 0444 \
+            deploy/sql/event-archive-restore-target.sql \
+            artifacts/event-archive-restore/sql/event-archive-restore-target.sql
+          (
+            cd artifacts/event-archive-restore/sql
+            sha256sum event-archive-restore-target.sql \
+              > event-archive-restore-target.sql.sha256
+          )
+          dotnet artifacts/event-archive-restore/CodingAgent.EventArchiveRestore.dll --help \
+            > artifacts/event-archive-restore/published-help.txt
+          python3 tools/ci/validate_event_archive_restore_artifact.py \
+            artifacts/event-archive-restore \
+            --report artifacts/event-archive-restore/validation-report.json
+
+      - name: Publish isolated LLM token reservation recovery tool
+        run: |
+          set -euo pipefail
+          dotnet publish tools/CodingAgent.LlmTokenReservationRecovery/CodingAgent.LlmTokenReservationRecovery.csproj \
+            --configuration Release \
+            --no-build \
+            --no-restore \
+            --nologo \
+            --output artifacts/llm-token-reservation-recovery \
+            /p:UseAppHost=false \
+            /p:PublishReadyToRun=false
+          dotnet artifacts/llm-token-reservation-recovery/CodingAgent.LlmTokenReservationRecovery.dll --help \
+            > artifacts/llm-token-reservation-recovery/published-help.txt
+          python3 tools/ci/validate_llm_token_reservation_recovery_artifact.py \
+            artifacts/llm-token-reservation-recovery \
+            --report artifacts/llm-token-reservation-recovery/validation-report.json
+
+      - name: Publish source identity preflight tool
+        run: >-
+          dotnet publish tools/CodingAgent.SourceIdentityPreflight/CodingAgent.SourceIdentityPreflight.csproj
+          --configuration Release
+          --no-build
+          --no-restore
+          --nologo
+          --output artifacts/source-identity-preflight
+          /p:UseAppHost=false
+          /p:PublishReadyToRun=false
+
+      - name: Publish Developer completion-result preflight tool
+        run: >-
+          dotnet publish tools/CodingAgent.DeveloperSessionResultPreflight/CodingAgent.DeveloperSessionResultPreflight.csproj
+          --configuration Release
+          --no-build
+          --no-restore
+          --nologo
+          --output artifacts/developer-session-result-preflight
+          /p:UseAppHost=false
+          /p:PublishReadyToRun=false
+
+      - name: Publish Developer-session cleanup rollback preflight tool
+        run: |
+          set -euo pipefail
+          dotnet publish tools/CodingAgent.DeveloperSessionCleanupPreflight/CodingAgent.DeveloperSessionCleanupPreflight.csproj \
+            --configuration Release \
+            --no-build \
+            --no-restore \
+            --nologo \
+            --output artifacts/developer-session-cleanup-preflight \
+            /p:UseAppHost=false \
+            /p:PublishReadyToRun=false
+          dotnet artifacts/developer-session-cleanup-preflight/CodingAgent.DeveloperSessionCleanupPreflight.dll --help \
+            > artifacts/developer-session-cleanup-preflight/published-help.txt
+
+      - name: Publish replay contract preflight tool
+        run: |
+          set -euo pipefail
+          dotnet publish tools/CodingAgent.ReplayContractPreflight/CodingAgent.ReplayContractPreflight.csproj \
+            --configuration Release \
+            --no-build \
+            --no-restore \
+            --nologo \
+            --output artifacts/replay-contract-preflight \
+            /p:UseAppHost=false \
+            /p:PublishReadyToRun=false
+          install -D --mode 0444 \
+            deploy/replay-contract-manifests/coding-agent-worker-v1.json \
+            artifacts/replay-contract-preflight/manifests/coding-agent-worker-v1.json
+          sha256sum artifacts/replay-contract-preflight/manifests/coding-agent-worker-v1.json \
+            > artifacts/replay-contract-preflight/manifest.sha256
+          dotnet artifacts/replay-contract-preflight/CodingAgent.ReplayContractPreflight.dll --help \
+            > artifacts/replay-contract-preflight/published-help.txt
+
+      - name: Lint GitHub Actions workflows with checksum-pinned actionlint
+        run: bash tools/ci/lint_github_actions.sh .
+
+      - name: Lint production shell scripts with checksum-pinned ShellCheck
+        run: bash tools/ci/lint_shell_scripts.sh .
+
+      - name: Restore checksum-verified Kubernetes manifest tool cache
+        continue-on-error: true
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: ${{ runner.temp }}/coding-agent-kubernetes-tool-cache
+          key: kubernetes-manifest-tools-${{ runner.os }}-${{ hashFiles('tools/ci/validate_kubernetes_manifests.sh', 'tools/ci/validate_kubernetes_manifests.ps1') }}
+
+      - name: Validate Kubernetes v1.36 production manifest contract
+        env:
+          CODING_AGENT_KUBERNETES_TOOL_CACHE: ${{ runner.temp }}/coding-agent-kubernetes-tool-cache
+          CODING_AGENT_KUBERNETES_ARTIFACT_ATTEMPT_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+        run: bash tools/ci/validate_kubernetes_manifests.sh .
+
+      - name: Run all tests with mandatory SQL integration
+        env:
+          CODING_AGENT_REQUIRE_SQL_TESTS: "true"
+          CODING_AGENT_SQL_TEST_MASTER_CONNECTION: "Server=127.0.0.1,1433;Database=master;User Id=sa;Password=${{ env.SQL_SA_PASSWORD }};Encrypt=false;TrustServerCertificate=true;Connect Timeout=30"
+        run: >-
+          dotnet test CodingAgent.slnx --configuration Release --no-build --no-restore --nologo
+          --logger "console;verbosity=minimal"
+
+      - name: Run protected Linux evaluation artifact custody tests
+        run: >-
+          dotnet test tests/CodingAgent.IntegrationTests/CodingAgent.IntegrationTests.csproj
+          --configuration Release
+          --no-build
+          --no-restore
+          --nologo
+          --filter "FullyQualifiedName~EvaluationCommandTests"
+          --logger "console;verbosity=minimal"
+          --logger "trx;LogFileName=evaluation-artifact-custody.trx"
+          --results-directory artifacts/evaluation-artifact-custody
+
+      # v7, pinned to an immutable commit. Preserve the exact Linux custody result even when the test step fails.
+      - name: Upload protected Linux evaluation artifact custody evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: production-ci-evaluation-artifact-custody-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/evaluation-artifact-custody/evaluation-artifact-custody.trx
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 14
+
+      - name: Run release validator regression tests
+        run: python3 -m unittest discover -s tools/ci/tests -p "test_*.py"
+
+      - name: Validate replay contract preflight production contract
+        run: python3 tools/ci/validate_replay_contract_preflight.py .
+
+      - name: Validate cleanup rollback preflight production contract
+        run: python3 tools/ci/validate_cleanup_rollback_preflight.py .
+
+      - name: Validate submission admission control production contract
+        run: python3 tools/ci/validate_submission_admission_control.py .
+
+      - name: Validate backend-neutral observability alert policy contract
+        run: python3 tools/ci/validate_observability_alert_policy.py .
+
+      - name: Validate SQL deadlock retry observability policy contract
+        run: python3 tools/ci/validate_sql_deadlock_observability_policy.py .
+
+      - name: Validate authoritative reaper outcome observability policy contract
+        run: python3 tools/ci/validate_reaper_outcome_observability_policy.py .
+
+      - name: Validate durable-command lifecycle observability policy contract
+        run: python3 tools/ci/validate_durable_command_lifecycle_observability_policy.py .
+
+      - name: Validate command process settlement observability policy contract
+        run: python3 tools/ci/validate_command_process_settlement_observability_policy.py .
+
+      - name: Validate durable lease-loss observability policy contract
+        run: python3 tools/ci/validate_durable_lease_loss_observability_policy.py .
+
+      - name: Validate job-run completion observability policy contract
+        run: python3 tools/ci/validate_job_run_completion_observability_policy.py .
+      - name: Validate queue-wait observability policy
+        run: python3 tools/ci/validate_queue_wait_observability_policy.py .
+      - name: Validate restricted-workspace materialization observability policy
+        run: python3 tools/ci/validate_restricted_workspace_materialization_observability_policy.py .
+
+      - name: Validate restricted-workspace materialization live acceptance evidence contract
+        run: python3 tools/ci/validate_restricted_workspace_materialization_live_acceptance.py .
+
+      - name: Validate restricted-workspace materialization live attestation provenance contract
+        run: python3 tools/ci/validate_restricted_workspace_materialization_live_attestation.py .
+
+      - name: Validate job-submission observability policy
+        run: python3 tools/ci/validate_job_submission_observability_policy.py .
+
+      - name: Validate run-recovery observability policy
+        run: python3 tools/ci/validate_run_recovery_observability_policy.py .
+
+      - name: Validate multi-plane telemetry pipeline health policy contract
+        run: python3 tools/ci/validate_telemetry_pipeline_health_policy.py .
+
+      - name: Validate listener connection admission alert policy contract
+        run: python3 tools/ci/validate_listener_connection_admission_policy.py .
+
+      - name: Validate API failure-domain availability policy contract
+        run: python3 tools/ci/validate_api_failure_domain_availability_policy.py .
+
+      - name: Validate API failure-domain live acceptance evidence contract
+        run: python3 tools/ci/validate_api_failure_domain_live_acceptance.py .
+
+      - name: Validate SQL HA/DR live acceptance evidence contract
+        run: python3 tools/ci/validate_sql_ha_dr_live_acceptance.py .
+
+      - name: Validate namespace resource governance policy contract
+        run: python3 tools/ci/validate_namespace_resource_governance_policy.py .
+
+      - name: Validate namespace ResourceQuota alert policy contract
+        run: python3 tools/ci/validate_namespace_resource_governance_alert_policy.py .
+
+      - name: Validate namespace governance live acceptance evidence contract
+        run: python3 tools/ci/validate_namespace_resource_governance_live_acceptance.py .
+
+      - name: Validate egress proxy live acceptance evidence contract
+        run: python3 tools/ci/validate_egress_proxy_live_acceptance.py .
+
+      - name: Validate Collector persistent-queue reliable-delivery adapter contract
+        run: python3 tools/ci/validate_collector_reliable_delivery_policy.py .
+
+      - name: Validate release pushed-digest production-gate contract
+        run: python3 tools/ci/validate_release_production_gate.py .github/workflows/release-image.yml
+
+      - name: Validate protected Azure release verifier runtime contract
+        run: python3 tools/ci/validate_azure_key_vault_verifier_runtime_contract.py .
+
+      - name: Finalize and verify Kubernetes manifest evidence
+        id: kubernetes_artifact_upload_contract
+        if: always()
+        env:
+          CODING_AGENT_KUBERNETES_ARTIFACT_ATTEMPT_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
+        run: >-
+          python3 tools/ci/kubernetes_artifact_contract.py finalize
+          --repository-root .
+          --attempt-id "${CODING_AGENT_KUBERNETES_ARTIFACT_ATTEMPT_ID}"
+
+      - name: Validate Kubernetes v1.36 real API server admission
+        env:
+          CODING_AGENT_KUBERNETES_CLUSTER_ADMISSION_ARTIFACT_ATTEMPT_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-cluster-admission
+        run: bash tools/ci/validate_kubernetes_cluster_admission.sh .
+
+      - name: Finalize and verify Kubernetes cluster admission evidence
+        id: kubernetes_cluster_admission_artifact_upload_contract
+        if: always()
+        env:
+          CODING_AGENT_KUBERNETES_CLUSTER_ADMISSION_ARTIFACT_ATTEMPT_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}-cluster-admission
+        run: >-
+          python3 tools/ci/kubernetes_cluster_admission_artifact_contract.py finalize
+          --repository-root .
+          --attempt-id "${CODING_AGENT_KUBERNETES_CLUSTER_ADMISSION_ARTIFACT_ATTEMPT_ID}"
+
+      - name: Validate immutable Ubuntu snapshot package contract
+        run: python3 tools/ci/validate_ubuntu_snapshot_contract.py .
+
+      - name: Build immutable sandbox image for Docker acceptance
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/docker-acceptance
+          sandbox_tag="localhost:5000/coding-agent-sandbox-acceptance:${GITHUB_SHA}"
+          docker build \
+            --no-cache \
+            --file Dockerfile.sandbox \
+            --tag "${sandbox_tag}" \
+            .
+          docker push "${sandbox_tag}"
+          sandbox_reference="$(docker image inspect --format '{{index .RepoDigests 0}}' "${sandbox_tag}")"
+          if [[ ! "${sandbox_reference}" =~ ^localhost:5000/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then
+            echo "Sandbox push did not produce an exact local-registry digest: ${sandbox_reference}" >&2
+            exit 1
+          fi
+          image_id="$(docker image inspect --format '{{.Id}}' "${sandbox_reference}")"
+          if [[ ! "${image_id}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "Sandbox digest has no immutable local Docker image ID: ${image_id}" >&2
+            exit 1
+          fi
+          docker image inspect "${sandbox_reference}" > artifacts/docker-acceptance/sandbox-image-inspect.json
+          printf 'CODING_AGENT_DOCKER_TEST_IMAGE=%s\n' "${sandbox_reference}" >> "${GITHUB_ENV}"
+          printf 'CODING_AGENT_DOCKER_TEST_LOCAL_IMAGE_ID=%s\n' "${image_id}" >> "${GITHUB_ENV}"
+          docker version > artifacts/docker-acceptance/docker-version.txt
+          python3 - <<'PY'
+          import json
+          import os
+          import subprocess
+
+          raw = subprocess.check_output(
+              ["docker", "info", "--format", "{{json .ID}}"],
+              text=True,
+              stderr=subprocess.DEVNULL,
+          )
+          daemon_id = json.loads(raw)
+          if (
+              not isinstance(daemon_id, str)
+              or not daemon_id
+              or len(daemon_id) > 256
+              or any(ord(character) < 32 or ord(character) == 127 for character in daemon_id)
+          ):
+              raise SystemExit("Docker acceptance daemon identity is invalid.")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
+              environment.write(f"CODING_AGENT_DOCKER_TEST_DAEMON_ID={daemon_id}\n")
+          PY
+
+      - name: Install hash-pinned safely extracted Trivy
+        run: bash tools/ci/install_verified_trivy.sh
+
+      - name: Scan repository configuration and dependencies
+        run: trivy filesystem --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed .
+
+      - name: Scan immutable sandbox acceptance image
+        run: |
+          trivy image \
+            --severity HIGH,CRITICAL \
+            --exit-code 1 \
+            --ignore-unfixed \
+            --format json \
+            --output artifacts/docker-acceptance/sandbox-image-vulnerability-scan.json \
+            "${CODING_AGENT_DOCKER_TEST_IMAGE}"
+          trivy image \
+            --format cyclonedx \
+            --output artifacts/docker-acceptance/sandbox-image-sbom.cdx.json \
+            "${CODING_AGENT_DOCKER_TEST_IMAGE}"
+
+      - name: Run mandatory Docker durable lifecycle integration
+        env:
+          CODING_AGENT_REQUIRE_DOCKER_TESTS: "true"
+          CODING_AGENT_DOCKER_TEST_WORKSPACE: ${{ runner.temp }}/coding-agent-docker-tests
+          CODING_AGENT_DOCKER_TEST_INSTANCE_ID: ${{ env.DOCKER_ACCEPTANCE_INSTANCE_ID }}
+          CODING_AGENT_DOCKER_TEST_RUNTIME_PROBE_OUTPUT: ${{ github.workspace }}/artifacts/docker-acceptance/sandbox-runtime-probe.json
+        run: >-
+          dotnet test tests/CodingAgent.IntegrationTests/CodingAgent.IntegrationTests.csproj
+          --configuration Release
+          --no-build
+          --no-restore
+          --nologo
+          --filter "FullyQualifiedName~CodingAgent.IntegrationTests.DockerDurableCommandLifecycleTests"
+          --settings tests/docker-acceptance.runsettings
+          --logger "console;verbosity=normal"
+          --logger "trx;LogFileName=docker-durable-lifecycle.trx"
+          --results-directory artifacts/docker-acceptance
+
+      - name: Validate mandatory Docker acceptance evidence
+        if: always()
+        env:
+          DOCKER_ACCEPTANCE_INSTANCE_ID: ${{ env.DOCKER_ACCEPTANCE_INSTANCE_ID }}
+        run: >-
+          python3 tools/ci/validate_docker_acceptance.py
+          --trx artifacts/docker-acceptance/docker-durable-lifecycle.trx
+          --expected-tests tests/docker-acceptance-tests.txt
+          --image-inspect artifacts/docker-acceptance/sandbox-image-inspect.json
+          --runtime-probe artifacts/docker-acceptance/sandbox-runtime-probe.json
+          --expected-image "${CODING_AGENT_DOCKER_TEST_LOCAL_IMAGE_ID}"
+          --expected-image-reference "${CODING_AGENT_DOCKER_TEST_IMAGE}"
+          --expected-daemon-id "${CODING_AGENT_DOCKER_TEST_DAEMON_ID}"
+          --expected-container-user "1654:1654"
+          --expected-memory-bytes 1073741824
+          --expected-pids-limit 128
+          --expected-cpu-millicores 1000
+          --expected-tmpfs-bytes 134217728
+          --instance-id "${DOCKER_ACCEPTANCE_INSTANCE_ID}"
+          --output artifacts/docker-acceptance/validated-evidence.json
+
+      - name: Audit Docker acceptance resource leaks
+        if: always()
+        env:
+          DOCKER_ACCEPTANCE_INSTANCE_ID: ${{ env.DOCKER_ACCEPTANCE_INSTANCE_ID }}
+        run: >-
+          python3 tools/ci/audit_docker_acceptance_leaks.py
+          --artifact-dir artifacts/docker-acceptance
+          --instance-id "${DOCKER_ACCEPTANCE_INSTANCE_ID}"
+          --acceptance-evidence artifacts/docker-acceptance/validated-evidence.json
+
+      - name: Build production image
+        run: |
+          docker build \
+            --no-cache \
+            --build-arg "VCS_REF=${GITHUB_SHA}" \
+            --build-arg "BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
+            --build-arg "VERSION=${GITHUB_SHA}" \
+            --build-arg "SOURCE_URL=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --tag "coding-agent:${GITHUB_SHA}" \
+            .
+
+      - name: Verify replay preflight in the exact production image
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --read-only \
+            --entrypoint dotnet \
+            "coding-agent:${GITHUB_SHA}" \
+            /opt/coding-agent/tools/replay-contract-preflight/CodingAgent.ReplayContractPreflight.dll \
+            --help \
+            > artifacts/replay-contract-preflight/image-help.txt
+          docker run --rm --network none --read-only \
+            --entrypoint cat \
+            "coding-agent:${GITHUB_SHA}" \
+            /opt/coding-agent/replay-contract-manifests/coding-agent-worker-v1.json \
+            > artifacts/replay-contract-preflight/image-manifest.json
+          cmp --silent \
+            deploy/replay-contract-manifests/coding-agent-worker-v1.json \
+            artifacts/replay-contract-preflight/image-manifest.json
+          sha256sum artifacts/replay-contract-preflight/image-manifest.json \
+            > artifacts/replay-contract-preflight/image-manifest.sha256
+
+      - name: Verify cleanup rollback preflight in the exact production image
+        run: |
+          set -euo pipefail
+          docker run --rm --network none --read-only \
+            --entrypoint dotnet \
+            "coding-agent:${GITHUB_SHA}" \
+            /opt/coding-agent/tools/developer-session-cleanup-preflight/CodingAgent.DeveloperSessionCleanupPreflight.dll \
+            --help \
+            > artifacts/developer-session-cleanup-preflight/image-help.txt
+
+      - name: Scan production image
+        run: trivy image --severity HIGH,CRITICAL --exit-code 1 --ignore-unfixed "coding-agent:${GITHUB_SHA}"
+
+      - name: Generate production image SBOM and immutable metadata
+        run: |
+          mkdir -p artifacts
+          trivy image --format cyclonedx --output artifacts/image-sbom.cdx.json "coding-agent:${GITHUB_SHA}"
+          docker image inspect "coding-agent:${GITHUB_SHA}" > artifacts/image-inspect.json
+
+      # v7, pinned to an immutable commit. Reports are retained even when a later gate fails.
+      - name: Upload security and build evidence
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: production-ci-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            artifacts/nuget-vulnerability-audit.json
+            artifacts/image-sbom.cdx.json
+            artifacts/image-inspect.json
+            artifacts/source-identity-preflight/
+            artifacts/developer-session-result-preflight/
+            artifacts/developer-session-cleanup-preflight/
+            artifacts/replay-contract-preflight/
+            artifacts/docker-acceptance/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 14
+
+      - name: Upload verified Kubernetes cluster admission evidence
+        if: always() && steps.kubernetes_cluster_admission_artifact_upload_contract.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: production-ci-kubernetes-cluster-admission-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/kubernetes-cluster-admission/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 14
+
+      - name: Upload verified Kubernetes manifest evidence
+        if: always() && steps.kubernetes_artifact_upload_contract.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: production-ci-kubernetes-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/kubernetes/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 14
+
+      # v7, pinned to an immutable commit. This high-privilege tool is staged only after every gate succeeds.
+      - name: Stage validated Event archive restore artifact
+        id: event_archive_restore_staging
+        if: >-
+          success() &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: event-archive-restore-staging-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/event-archive-restore/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 1
+
+      # v7, pinned to an immutable commit. This privileged mutation tool is staged only after every gate succeeds.
+      - name: Stage validated LLM token reservation recovery artifact
+        id: llm_token_reservation_recovery_staging
+        if: >-
+          success() &&
+          github.event_name == 'push' &&
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: llm-token-reservation-recovery-staging-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/llm-token-reservation-recovery/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 1
+
+  codeql-analysis:
+    name: CodeQL security analysis
+    permissions:
+      actions: read # Read workflow metadata required by CodeQL.
+      contents: read # Check out the exact source revision only.
+      security-events: write # Upload CodeQL SARIF results only.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+    env:
+      BASH_ENV: ""
+      ENV: ""
+      NUGET_PACKAGES: ${{ github.workspace }}/.coding-agent-nuget-${{ github.run_id }}-${{ github.run_attempt }}-codeql-analysis/packages
+      NUGET_HTTP_CACHE_PATH: ${{ github.workspace }}/.coding-agent-nuget-${{ github.run_id }}-${{ github.run_attempt }}-codeql-analysis/http-cache
+    steps:
+      - name: Check out source without credential persistence for CodeQL
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Validate repository text hygiene for CodeQL
+        run: python3 tools/ci/validate_repository_text_hygiene.py .
+
+      - name: Validate deterministic .NET SDK identity
+        run: python3 tools/ci/validate_dotnet_sdk_identity.py .
+
+      - name: Install .NET SDK for CodeQL
+        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        with:
+          global-json-file: global.json
+
+      # v4.37.9, pinned to the immutable release commit published 2026-08-26.
+      - name: Initialize CodeQL for C sharp
+        uses: github/codeql-action/init@cdf488f595d80d6e07e03d4674febd5ab45fa938
+        with:
+          languages: csharp
+          build-mode: manual
+          queries: security-extended
+
+      - name: Prepare fresh NuGet restore caches
+        run: |
+          set -euo pipefail
+          cache_root="${NUGET_PACKAGES%/packages}"
+          expected_root="${GITHUB_WORKSPACE}/.coding-agent-nuget-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${GITHUB_JOB}"
+          if [[ "${cache_root}" != "${expected_root}" || "${NUGET_HTTP_CACHE_PATH}" != "${cache_root}/http-cache" ]]; then
+            echo "NuGet cache paths do not match the required run/job-isolated root." >&2
+            exit 1
+          fi
+          if [[ -e "${cache_root}" || -L "${cache_root}" ]]; then
+            echo "NuGet cache root already exists; refusing ambient cache reuse: ${cache_root}" >&2
+            exit 1
+          fi
+          install -d -m 0700 -- "${cache_root}"
+          install -d -m 0700 -- "${NUGET_PACKAGES}" "${NUGET_HTTP_CACHE_PATH}"
+          if [[ ! -d "${NUGET_PACKAGES}" || -L "${NUGET_PACKAGES}" || ! -d "${NUGET_HTTP_CACHE_PATH}" || -L "${NUGET_HTTP_CACHE_PATH}" ]]; then
+            echo "NuGet cache paths must be private regular directories." >&2
+            exit 1
+          fi
+
+      - name: Validate NuGet restore invocation boundary
+        run: python3 tools/ci/validate_nuget_restore_boundary.py .
+
+      - name: Restore for CodeQL
+        run: dotnet restore CodingAgent.slnx --nologo --configfile NuGet.Config --locked-mode --no-http-cache
+
+      - name: Build instrumented solution for CodeQL
+        run: dotnet build CodingAgent.slnx --configuration Release --no-restore --nologo
+
+      - name: Analyze and upload CodeQL SARIF
+        uses: github/codeql-action/analyze@cdf488f595d80d6e07e03d4674febd5ab45fa938
+        with:
+          category: "/language:csharp"
+          upload: true
+
+  repository-production-gate:
+    name: Repository production gate
+    needs:
+      - test-build-scan
+      - codeql-analysis
+      - dependency-review
+      - dependency-license-admission
+    if: ${{ always() }}
+    permissions: {}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Enforce production result matrix
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+        env:
+          BASH_ENV: ""
+          ENV: ""
+          EVENT_NAME: ${{ github.event_name }}
+          TEST_BUILD_SCAN_RESULT: ${{ needs.test-build-scan.result }}
+          CODEQL_ANALYSIS_RESULT: ${{ needs.codeql-analysis.result }}
+          DEPENDENCY_REVIEW_RESULT: ${{ needs.dependency-review.result }}
+          DEPENDENCY_LICENSE_ADMISSION_RESULT: ${{ needs.dependency-license-admission.result }}
+        run: |
+          set -euo pipefail
+          if [[ "${TEST_BUILD_SCAN_RESULT}" != 'success' ]]; then
+            echo "Repository production validation must succeed; observed '${TEST_BUILD_SCAN_RESULT}'." >&2
+            exit 1
+          fi
+          if [[ "${CODEQL_ANALYSIS_RESULT}" != 'success' ]]; then
+            echo "CodeQL security analysis must succeed; observed '${CODEQL_ANALYSIS_RESULT}'." >&2
+            exit 1
+          fi
+          case "${EVENT_NAME}" in
+            pull_request)
+              expected_dependency_review_result='success'
+              expected_dependency_license_admission_result='success'
+              ;;
+            push|merge_group|workflow_dispatch)
+              expected_dependency_review_result='skipped'
+              expected_dependency_license_admission_result='skipped'
+              ;;
+            *)
+              echo "Unsupported production-ci event '${EVENT_NAME}'." >&2
+              exit 1
+              ;;
+          esac
+          if [[ "${DEPENDENCY_REVIEW_RESULT}" != "${expected_dependency_review_result}" ]]; then
+            echo "Dependency Review must be '${expected_dependency_review_result}' for '${EVENT_NAME}'; observed '${DEPENDENCY_REVIEW_RESULT}'." >&2
+            exit 1
+          fi
+          if [[ "${DEPENDENCY_LICENSE_ADMISSION_RESULT}" != "${expected_dependency_license_admission_result}" ]]; then
+            echo "Dependency license admission must be '${expected_dependency_license_admission_result}' for '${EVENT_NAME}'; observed '${DEPENDENCY_LICENSE_ADMISSION_RESULT}'." >&2
+            exit 1
+          fi
+          echo "Production result matrix accepted for '${EVENT_NAME}'."
+
+  attest-event-archive-restore:
+    name: Attest isolated Event archive restore artifact
+    needs: test-build-scan
+    if: >-
+      needs.test-build-scan.result == 'success' &&
+      github.event_name == 'push' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: production-artifact
+    permissions:
+      contents: read
+      id-token: write # Mint only the event-archive restore attestation identity.
+      attestations: write # Publish only the reviewed event-archive restore attestation.
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+    env:
+      BASH_ENV: ""
+      ENV: ""
+    steps:
+      # v4, pinned to an immutable commit.
+      - name: Check out trusted publication policy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      # v8, pinned to an immutable commit. Artifact ID avoids name or pattern ambiguity.
+      - name: Download validated restore staging artifact by ID
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.test-build-scan.outputs.event_archive_restore_staging_artifact_id }}
+          path: artifacts/event-archive-restore-publication/event-archive-restore
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Revalidate downloaded restore artifact and prepare signed predicate
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SOURCE_ARTIFACT_ID: ${{ needs.test-build-scan.outputs.event_archive_restore_staging_artifact_id }}
+          SOURCE_ARTIFACT_DIGEST: ${{ needs.test-build-scan.outputs.event_archive_restore_staging_artifact_digest }}
+        run: |
+          set -euo pipefail
+          python3 tools/ci/event_archive_restore_publication.py prepare \
+            --publication-root artifacts/event-archive-restore-publication \
+            --artifact artifacts/event-archive-restore-publication/event-archive-restore \
+            --server-url "${GITHUB_SERVER_URL}" \
+            --repository "${GITHUB_REPOSITORY}" \
+            --commit-sha "${GITHUB_SHA}" \
+            --ref "${GITHUB_REF}" \
+            --event-name "${GITHUB_EVENT_NAME}" \
+            --default-branch "${DEFAULT_BRANCH}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT}" \
+            --workflow-ref "${GITHUB_WORKFLOW_REF}" \
+            --workflow-sha "${GITHUB_WORKFLOW_SHA}" \
+            --environment production-artifact \
+            --source-artifact-id "${SOURCE_ARTIFACT_ID}" \
+            --source-artifact-digest "${SOURCE_ARTIFACT_DIGEST}"
+
+      # v4, pinned to an immutable commit. OIDC and attestation writes exist only in this isolated job.
+      - name: Generate GitHub artifact attestation
+        id: event_archive_restore_attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-checksums: artifacts/event-archive-restore-publication/subjects.sha256
+          predicate-type: ${{ github.server_url }}/${{ github.repository }}/attestations/event-archive-restore-publication/v1
+          predicate-path: artifacts/event-archive-restore-publication/publication-predicate.json
+          show-summary: true
+
+      - name: Finalize and structurally verify attested restore publication
+        env:
+          ATTESTATION_BUNDLE: ${{ steps.event_archive_restore_attestation.outputs.bundle-path }}
+          ATTESTATION_ID: ${{ steps.event_archive_restore_attestation.outputs.attestation-id }}
+          ATTESTATION_URL: ${{ steps.event_archive_restore_attestation.outputs.attestation-url }}
+          SOURCE_ARTIFACT_ID: ${{ needs.test-build-scan.outputs.event_archive_restore_staging_artifact_id }}
+          SOURCE_ARTIFACT_DIGEST: ${{ needs.test-build-scan.outputs.event_archive_restore_staging_artifact_digest }}
+        run: |
+          set -euo pipefail
+          python3 tools/ci/event_archive_restore_publication.py finalize \
+            --publication-root artifacts/event-archive-restore-publication \
+            --bundle "${ATTESTATION_BUNDLE}" \
+            --attestation-id "${ATTESTATION_ID}" \
+            --attestation-url "${ATTESTATION_URL}"
+          python3 tools/ci/event_archive_restore_publication.py verify \
+            --publication-root artifacts/event-archive-restore-publication \
+            --expected-repository "${GITHUB_REPOSITORY}" \
+            --expected-commit-sha "${GITHUB_SHA}" \
+            --expected-workflow-sha "${GITHUB_WORKFLOW_SHA}" \
+            --expected-source-artifact-id "${SOURCE_ARTIFACT_ID}" \
+            --expected-source-artifact-digest "${SOURCE_ARTIFACT_DIGEST}"
+
+      - name: Install checksum-pinned GitHub CLI for attestation verification
+        run: |
+          set -euo pipefail
+          version="2.97.0"
+          archive="gh_${version}_linux_amd64.tar.gz"
+          archive_expected="a2c9b8497e1f85b1ad0dfcb78b5a622e098801b8e461e459e88e1ee12f018112"
+          binary_expected="141507c337e8b202ad398550c3b73d72f5af92e86f71665214538a81efd4c409"
+          curl --fail --silent --show-error --location \
+            --proto '=https' \
+            --proto-redir '=https' \
+            --tlsv1.2 \
+            "https://github.com/cli/cli/releases/download/v${version}/${archive}" \
+            --output "${archive}"
+          echo "${archive_expected}  ${archive}" | sha256sum --check --strict
+          tar --extract --gzip --file "${archive}"
+          echo "${binary_expected}  gh_${version}_linux_amd64/bin/gh" | sha256sum --check --strict
+          sudo install --mode 0755 "gh_${version}_linux_amd64/bin/gh" /usr/local/bin/gh
+          echo "${binary_expected}  /usr/local/bin/gh" | sha256sum --check --strict
+          test "$(stat --format='%u:%g:%a:%F' /usr/local/bin/gh)" = "0:0:755:regular file"
+          /usr/local/bin/gh version | grep --fixed-strings "gh version ${version} "
+          printf '%s\n' '/usr/local/bin' >> "${GITHUB_PATH}"
+
+      - name: Cryptographically verify exact GitHub attestation identity
+        working-directory: artifacts/event-archive-restore-publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SIGNER_WORKFLOW: ${{ github.repository }}/.github/workflows/production-ci.yml
+          EXPECTED_SIGNER_DIGEST: ${{ github.workflow_sha }}
+          EXPECTED_PREDICATE_TYPE: ${{ github.server_url }}/${{ github.repository }}/attestations/event-archive-restore-publication/v1
+        run: |
+          set -euo pipefail
+          echo "141507c337e8b202ad398550c3b73d72f5af92e86f71665214538a81efd4c409  /usr/local/bin/gh" | sha256sum --check --strict
+          test "$(stat --format='%u:%g:%a:%F' /usr/local/bin/gh)" = "0:0:755:regular file"
+          /usr/local/bin/gh version | grep --fixed-strings "gh version 2.97.0 "
+          /usr/local/bin/gh attestation verify event-archive-restore/CodingAgent.EventArchiveRestore.dll \
+            --repo "${GITHUB_REPOSITORY}" \
+            --bundle attestation-bundle.json \
+            --signer-workflow "${EXPECTED_SIGNER_WORKFLOW}" \
+            --signer-digest "${EXPECTED_SIGNER_DIGEST}" \
+            --predicate-type "${EXPECTED_PREDICATE_TYPE}" \
+            --source-digest "${GITHUB_SHA}" \
+            --source-ref "${GITHUB_REF}" \
+            --deny-self-hosted-runners
+
+      # v7, pinned to an immutable commit. This is the durable, attested production restore artifact.
+      - name: Upload attested Event archive restore publication
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: event-archive-restore-attested-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/event-archive-restore-publication/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 14
+
+  attest-llm-token-reservation-recovery:
+    name: Attest isolated LLM token reservation recovery artifact
+    needs: test-build-scan
+    if: >-
+      needs.test-build-scan.result == 'success' &&
+      github.event_name == 'push' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    environment:
+      name: production-artifact
+    permissions:
+      contents: read
+      id-token: write # Mint only the token-reservation recovery attestation identity.
+      attestations: write # Publish only the reviewed token-reservation recovery attestation.
+    defaults:
+      run:
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+    env:
+      BASH_ENV: ""
+      ENV: ""
+    steps:
+      # v4, pinned to an immutable commit. The protected policy checkout is bound to the triggering commit.
+      - name: Check out trusted LLM recovery publication policy
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      # v8, pinned to an immutable commit. Artifact ID avoids name or pattern ambiguity.
+      - name: Download validated LLM recovery staging artifact by ID
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.test-build-scan.outputs.llm_token_reservation_recovery_staging_artifact_id }}
+          path: artifacts/llm-token-reservation-recovery-publication/llm-token-reservation-recovery
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Revalidate downloaded LLM recovery artifact and prepare signed predicate
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SOURCE_ARTIFACT_ID: ${{ needs.test-build-scan.outputs.llm_token_reservation_recovery_staging_artifact_id }}
+          SOURCE_ARTIFACT_DIGEST: ${{ needs.test-build-scan.outputs.llm_token_reservation_recovery_staging_artifact_digest }}
+        run: |
+          set -euo pipefail
+          python3 tools/ci/llm_token_reservation_recovery_publication.py prepare \
+            --publication-root artifacts/llm-token-reservation-recovery-publication \
+            --artifact artifacts/llm-token-reservation-recovery-publication/llm-token-reservation-recovery \
+            --server-url "${GITHUB_SERVER_URL}" \
+            --repository "${GITHUB_REPOSITORY}" \
+            --commit-sha "${GITHUB_SHA}" \
+            --ref "${GITHUB_REF}" \
+            --event-name "${GITHUB_EVENT_NAME}" \
+            --default-branch "${DEFAULT_BRANCH}" \
+            --run-id "${GITHUB_RUN_ID}" \
+            --run-attempt "${GITHUB_RUN_ATTEMPT}" \
+            --workflow-ref "${GITHUB_WORKFLOW_REF}" \
+            --workflow-sha "${GITHUB_WORKFLOW_SHA}" \
+            --environment production-artifact \
+            --source-artifact-id "${SOURCE_ARTIFACT_ID}" \
+            --source-artifact-digest "${SOURCE_ARTIFACT_DIGEST}"
+
+      # v4.1.0, pinned to the immutable release commit. OIDC and attestation writes exist only in this protected job.
+      - name: Generate LLM token reservation recovery artifact attestation
+        id: llm_token_reservation_recovery_attestation
+        uses: actions/attest-build-provenance@a2bbfa25375fe432b6a289bc6b6cd05ecd0c4c32
+        with:
+          subject-checksums: artifacts/llm-token-reservation-recovery-publication/subjects.sha256
+          predicate-type: ${{ github.server_url }}/${{ github.repository }}/attestations/llm-token-reservation-recovery-publication/v1
+          predicate-path: artifacts/llm-token-reservation-recovery-publication/publication-predicate.json
+          show-summary: true
+
+      - name: Finalize and structurally verify attested LLM recovery publication
+        env:
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          ATTESTATION_BUNDLE: ${{ steps.llm_token_reservation_recovery_attestation.outputs.bundle-path }}
+          ATTESTATION_ID: ${{ steps.llm_token_reservation_recovery_attestation.outputs.attestation-id }}
+          ATTESTATION_URL: ${{ steps.llm_token_reservation_recovery_attestation.outputs.attestation-url }}
+          SOURCE_ARTIFACT_ID: ${{ needs.test-build-scan.outputs.llm_token_reservation_recovery_staging_artifact_id }}
+          SOURCE_ARTIFACT_DIGEST: ${{ needs.test-build-scan.outputs.llm_token_reservation_recovery_staging_artifact_digest }}
+        run: |
+          set -euo pipefail
+          python3 tools/ci/llm_token_reservation_recovery_publication.py finalize \
+            --publication-root artifacts/llm-token-reservation-recovery-publication \
+            --bundle "${ATTESTATION_BUNDLE}" \
+            --attestation-id "${ATTESTATION_ID}" \
+            --attestation-url "${ATTESTATION_URL}"
+          python3 tools/ci/llm_token_reservation_recovery_publication.py verify \
+            --publication-root artifacts/llm-token-reservation-recovery-publication \
+            --expected-repository "${GITHUB_REPOSITORY}" \
+            --expected-commit-sha "${GITHUB_SHA}" \
+            --expected-workflow-sha "${GITHUB_WORKFLOW_SHA}" \
+            --expected-source-artifact-id "${SOURCE_ARTIFACT_ID}" \
+            --expected-source-artifact-digest "${SOURCE_ARTIFACT_DIGEST}"
+
+      - name: Install checksum-pinned GitHub CLI for attestation verification
+        run: |
+          set -euo pipefail
+          version="2.97.0"
+          archive="gh_${version}_linux_amd64.tar.gz"
+          archive_expected="a2c9b8497e1f85b1ad0dfcb78b5a622e098801b8e461e459e88e1ee12f018112"
+          binary_expected="141507c337e8b202ad398550c3b73d72f5af92e86f71665214538a81efd4c409"
+          curl --fail --silent --show-error --location \
+            --proto '=https' \
+            --proto-redir '=https' \
+            --tlsv1.2 \
+            "https://github.com/cli/cli/releases/download/v${version}/${archive}" \
+            --output "${archive}"
+          echo "${archive_expected}  ${archive}" | sha256sum --check --strict
+          tar --extract --gzip --file "${archive}"
+          echo "${binary_expected}  gh_${version}_linux_amd64/bin/gh" | sha256sum --check --strict
+          sudo install --mode 0755 "gh_${version}_linux_amd64/bin/gh" /usr/local/bin/gh
+          echo "${binary_expected}  /usr/local/bin/gh" | sha256sum --check --strict
+          test "$(stat --format='%u:%g:%a:%F' /usr/local/bin/gh)" = "0:0:755:regular file"
+          /usr/local/bin/gh version | grep --fixed-strings "gh version ${version} "
+          printf '%s\n' '/usr/local/bin' >> "${GITHUB_PATH}"
+
+      - name: Cryptographically verify exact LLM recovery GitHub attestation identity
+        working-directory: artifacts/llm-token-reservation-recovery-publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SIGNER_WORKFLOW: ${{ github.repository }}/.github/workflows/production-ci.yml
+          EXPECTED_SIGNER_DIGEST: ${{ github.workflow_sha }}
+          EXPECTED_PREDICATE_TYPE: ${{ github.server_url }}/${{ github.repository }}/attestations/llm-token-reservation-recovery-publication/v1
+        run: |
+          set -euo pipefail
+          echo "141507c337e8b202ad398550c3b73d72f5af92e86f71665214538a81efd4c409  /usr/local/bin/gh" | sha256sum --check --strict
+          test "$(stat --format='%u:%g:%a:%F' /usr/local/bin/gh)" = "0:0:755:regular file"
+          /usr/local/bin/gh version | grep --fixed-strings "gh version 2.97.0 "
+          /usr/local/bin/gh attestation verify llm-token-reservation-recovery/CodingAgent.LlmTokenReservationRecovery.dll \
+            --repo "${GITHUB_REPOSITORY}" \
+            --bundle attestation-bundle.json \
+            --signer-workflow "${EXPECTED_SIGNER_WORKFLOW}" \
+            --signer-digest "${EXPECTED_SIGNER_DIGEST}" \
+            --predicate-type "${EXPECTED_PREDICATE_TYPE}" \
+            --source-digest "${GITHUB_SHA}" \
+            --source-ref "${GITHUB_REF}" \
+            --deny-self-hosted-runners
+
+      # v7, pinned to an immutable commit. This is the durable, attested privileged recovery publication.
+      - name: Upload attested LLM token reservation recovery publication
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: llm-token-reservation-recovery-attested-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/llm-token-reservation-recovery-publication/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 14
+
+  cleanup-event-archive-restore-staging:
+    name: Delete transient Event archive restore staging artifact
+    needs:
+      - test-build-scan
+      - attest-event-archive-restore
+    if: >-
+      always() &&
+      github.event_name == 'push' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      needs.test-build-scan.outputs.event_archive_restore_staging_artifact_id != '' &&
+      needs.test-build-scan.outputs.event_archive_restore_staging_artifact_digest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # Delete only the metadata-bound event-archive restore staging artifact.
+    steps:
+      - name: Verify metadata and delete Event archive restore staging artifact
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+        env:
+          BASH_ENV: ""
+          ENV: ""
+          GH_TOKEN: ${{ github.token }}
+          STAGING_ARTIFACT_ID: ${{ needs.test-build-scan.outputs.event_archive_restore_staging_artifact_id }}
+          STAGING_ARTIFACT_DIGEST: ${{ needs.test-build-scan.outputs.event_archive_restore_staging_artifact_digest }}
+          EXPECTED_ARTIFACT_PREFIX: event-archive-restore-staging
+        run: |
+          /usr/bin/python3 -I -S - <<'PY'
+          import json
+          import os
+          import re
+          import ssl
+          from urllib.error import HTTPError, URLError
+          from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
+
+          class NoRedirectHandler(HTTPRedirectHandler):
+              def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+                  raise HTTPError(request.full_url, code, "GitHub Artifact API redirects are forbidden.", headers, file_pointer)
+
+          def reject_duplicate_members(pairs):
+              result = {}
+              for name, value in pairs:
+                  if name in result:
+                      raise ValueError("duplicate JSON member")
+                  result[name] = value
+              return result
+
+          api_url = os.environ["GITHUB_API_URL"]
+          repository = os.environ["GITHUB_REPOSITORY"]
+          repository_id = os.environ["GITHUB_REPOSITORY_ID"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          run_attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+          source_sha = os.environ["GITHUB_SHA"]
+          artifact_id = os.environ["STAGING_ARTIFACT_ID"]
+          artifact_digest = os.environ["STAGING_ARTIFACT_DIGEST"]
+          artifact_prefix = os.environ["EXPECTED_ARTIFACT_PREFIX"]
+          token = os.environ["GH_TOKEN"]
+          if api_url != "https://api.github.com":
+              raise SystemExit("Artifact cleanup API must use the canonical GitHub HTTPS endpoint.")
+          if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) is None:
+              raise SystemExit("GitHub repository identity is not canonical.")
+          if re.fullmatch(r"[1-9][0-9]{0,19}", repository_id) is None:
+              raise SystemExit("GitHub repository ID is not canonical.")
+          if re.fullmatch(r"[1-9][0-9]{0,19}", run_id) is None or re.fullmatch(r"[1-9][0-9]{0,9}", run_attempt) is None:
+              raise SystemExit("GitHub workflow run identity is not canonical.")
+          if re.fullmatch(r"[0-9a-f]{40}", source_sha) is None:
+              raise SystemExit("GitHub source commit identity is not canonical.")
+          if re.fullmatch(r"[1-9][0-9]{0,19}", artifact_id) is None:
+              raise SystemExit("Staging artifact ID is not canonical.")
+          if re.fullmatch(r"[0-9a-f]{64}", artifact_digest) is None:
+              raise SystemExit("Staging artifact digest is not canonical.")
+          if artifact_prefix not in {"event-archive-restore-staging", "llm-token-reservation-recovery-staging"}:
+              raise SystemExit("Staging artifact prefix is not reviewed.")
+          if not token or len(token) > 4096 or "\n" in token or "\r" in token:
+              raise SystemExit("Artifact cleanup API token is unavailable or malformed.")
+
+          default_verify_paths = ssl.get_default_verify_paths()
+          trust_environment_names = (
+              "SSLKEYLOGFILE",
+              default_verify_paths.openssl_cafile_env,
+              default_verify_paths.openssl_capath_env,
+          )
+          if any(name and os.environ.get(name) for name in trust_environment_names):
+              raise SystemExit("Artifact cleanup TLS environment overrides are forbidden.")
+          tls_context = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
+          tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
+          endpoint = f"{api_url}/repos/{repository}/actions/artifacts/{artifact_id}"
+          archive_endpoint = f"{endpoint}/zip"
+          expected_name = f"{artifact_prefix}-{source_sha}-{run_id}-{run_attempt}"
+          expected_digest = f"sha256:{artifact_digest}"
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {token}",
+              "User-Agent": "coding-agent-artifact-cleanup/1",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+          opener = build_opener(ProxyHandler({}), HTTPSHandler(context=tls_context), NoRedirectHandler())
+
+          metadata_request = Request(endpoint, headers=headers, method="GET")
+          try:
+              with opener.open(metadata_request, timeout=15) as response:
+                  if response.status != 200:
+                      raise SystemExit(f"Artifact metadata request returned HTTP {response.status}.")
+                  if response.headers.get_content_type() != "application/json":
+                      raise SystemExit("Artifact metadata response content type is not JSON.")
+                  if response.headers.get("Content-Encoding") not in (None, "identity"):
+                      raise SystemExit("Artifact metadata response content encoding is not reviewed.")
+                  body = response.read(65537)
+          except HTTPError as error:
+              if error.code == 404:
+                  print("Transient staging artifact is already absent (metadata HTTP 404).")
+                  raise SystemExit(0)
+              raise SystemExit(f"Artifact metadata request failed with HTTP {error.code}.") from None
+          except (URLError, TimeoutError) as error:
+              raise SystemExit(f"Artifact metadata request failed: {type(error).__name__}.") from None
+          if not body or len(body) > 65536:
+              raise SystemExit("Artifact metadata response is empty or oversized.")
+          try:
+              metadata = json.loads(body.decode("utf-8"), object_pairs_hook=reject_duplicate_members)
+          except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as error:
+              raise SystemExit(f"Artifact metadata response is invalid JSON: {type(error).__name__}.") from None
+          workflow_run = metadata.get("workflow_run") if isinstance(metadata, dict) else None
+          if (
+              not isinstance(metadata, dict)
+              or type(metadata.get("id")) is not int
+              or metadata["id"] != int(artifact_id)
+              or metadata.get("name") != expected_name
+              or metadata.get("digest") != expected_digest
+              or metadata.get("url") != endpoint
+              or metadata.get("archive_download_url") != archive_endpoint
+              or metadata.get("expired") is not False
+              or type(metadata.get("size_in_bytes")) is not int
+              or metadata["size_in_bytes"] <= 0
+              or not isinstance(workflow_run, dict)
+              or type(workflow_run.get("id")) is not int
+              or workflow_run["id"] != int(run_id)
+              or workflow_run.get("head_sha") != source_sha
+              or type(workflow_run.get("repository_id")) is not int
+              or workflow_run["repository_id"] != int(repository_id)
+              or type(workflow_run.get("head_repository_id")) is not int
+              or workflow_run["head_repository_id"] != int(repository_id)
+          ):
+              raise SystemExit("Artifact metadata differs from the protected staging upload identity.")
+
+          delete_request = Request(endpoint, headers=headers, method="DELETE")
+          try:
+              with opener.open(delete_request, timeout=15) as response:
+                  if response.status != 204 or response.read(1):
+                      raise SystemExit("Artifact deletion response is not an empty HTTP 204.")
+          except HTTPError as error:
+              if error.code == 404:
+                  print("Transient staging artifact became absent after metadata verification (delete HTTP 404).")
+                  raise SystemExit(0)
+              raise SystemExit(f"Artifact deletion failed with HTTP {error.code}.") from None
+          except (URLError, TimeoutError) as error:
+              raise SystemExit(f"Artifact deletion failed: {type(error).__name__}.") from None
+          print("Deleted the exact metadata-bound transient staging artifact (HTTP 204).")
+          PY
+
+  cleanup-llm-token-reservation-recovery-staging:
+    name: Delete transient LLM token reservation recovery staging artifact
+    needs:
+      - test-build-scan
+      - attest-llm-token-reservation-recovery
+    if: >-
+      always() &&
+      github.event_name == 'push' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      needs.test-build-scan.outputs.llm_token_reservation_recovery_staging_artifact_id != '' &&
+      needs.test-build-scan.outputs.llm_token_reservation_recovery_staging_artifact_digest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write # Delete only the metadata-bound token-reservation recovery staging artifact.
+    steps:
+      - name: Verify metadata and delete LLM recovery staging artifact
+        shell: /usr/bin/bash --noprofile --norc -euo pipefail {0}
+        env:
+          BASH_ENV: ""
+          ENV: ""
+          GH_TOKEN: ${{ github.token }}
+          STAGING_ARTIFACT_ID: ${{ needs.test-build-scan.outputs.llm_token_reservation_recovery_staging_artifact_id }}
+          STAGING_ARTIFACT_DIGEST: ${{ needs.test-build-scan.outputs.llm_token_reservation_recovery_staging_artifact_digest }}
+          EXPECTED_ARTIFACT_PREFIX: llm-token-reservation-recovery-staging
+        run: |
+          /usr/bin/python3 -I -S - <<'PY'
+          import json
+          import os
+          import re
+          import ssl
+          from urllib.error import HTTPError, URLError
+          from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
+
+          class NoRedirectHandler(HTTPRedirectHandler):
+              def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+                  raise HTTPError(request.full_url, code, "GitHub Artifact API redirects are forbidden.", headers, file_pointer)
+
+          def reject_duplicate_members(pairs):
+              result = {}
+              for name, value in pairs:
+                  if name in result:
+                      raise ValueError("duplicate JSON member")
+                  result[name] = value
+              return result
+
+          api_url = os.environ["GITHUB_API_URL"]
+          repository = os.environ["GITHUB_REPOSITORY"]
+          repository_id = os.environ["GITHUB_REPOSITORY_ID"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          run_attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+          source_sha = os.environ["GITHUB_SHA"]
+          artifact_id = os.environ["STAGING_ARTIFACT_ID"]
+          artifact_digest = os.environ["STAGING_ARTIFACT_DIGEST"]
+          artifact_prefix = os.environ["EXPECTED_ARTIFACT_PREFIX"]
+          token = os.environ["GH_TOKEN"]
+          if api_url != "https://api.github.com":
+              raise SystemExit("Artifact cleanup API must use the canonical GitHub HTTPS endpoint.")
+          if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) is None:
+              raise SystemExit("GitHub repository identity is not canonical.")
+          if re.fullmatch(r"[1-9][0-9]{0,19}", repository_id) is None:
+              raise SystemExit("GitHub repository ID is not canonical.")
+          if re.fullmatch(r"[1-9][0-9]{0,19}", run_id) is None or re.fullmatch(r"[1-9][0-9]{0,9}", run_attempt) is None:
+              raise SystemExit("GitHub workflow run identity is not canonical.")
+          if re.fullmatch(r"[0-9a-f]{40}", source_sha) is None:
+              raise SystemExit("GitHub source commit identity is not canonical.")
+          if re.fullmatch(r"[1-9][0-9]{0,19}", artifact_id) is None:
+              raise SystemExit("Staging artifact ID is not canonical.")
+          if re.fullmatch(r"[0-9a-f]{64}", artifact_digest) is None:
+              raise SystemExit("Staging artifact digest is not canonical.")
+          if artifact_prefix not in {"event-archive-restore-staging", "llm-token-reservation-recovery-staging"}:
+              raise SystemExit("Staging artifact prefix is not reviewed.")
+          if not token or len(token) > 4096 or "\n" in token or "\r" in token:
+              raise SystemExit("Artifact cleanup API token is unavailable or malformed.")
+
+          default_verify_paths = ssl.get_default_verify_paths()
+          trust_environment_names = (
+              "SSLKEYLOGFILE",
+              default_verify_paths.openssl_cafile_env,
+              default_verify_paths.openssl_capath_env,
+          )
+          if any(name and os.environ.get(name) for name in trust_environment_names):
+              raise SystemExit("Artifact cleanup TLS environment overrides are forbidden.")
+          tls_context = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
+          tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
+          endpoint = f"{api_url}/repos/{repository}/actions/artifacts/{artifact_id}"
+          archive_endpoint = f"{endpoint}/zip"
+          expected_name = f"{artifact_prefix}-{source_sha}-{run_id}-{run_attempt}"
+          expected_digest = f"sha256:{artifact_digest}"
+          headers = {
+              "Accept": "application/vnd.github+json",
+              "Authorization": f"Bearer {token}",
+              "User-Agent": "coding-agent-artifact-cleanup/1",
+              "X-GitHub-Api-Version": "2022-11-28",
+          }
+          opener = build_opener(ProxyHandler({}), HTTPSHandler(context=tls_context), NoRedirectHandler())
+
+          metadata_request = Request(endpoint, headers=headers, method="GET")
+          try:
+              with opener.open(metadata_request, timeout=15) as response:
+                  if response.status != 200:
+                      raise SystemExit(f"Artifact metadata request returned HTTP {response.status}.")
+                  if response.headers.get_content_type() != "application/json":
+                      raise SystemExit("Artifact metadata response content type is not JSON.")
+                  if response.headers.get("Content-Encoding") not in (None, "identity"):
+                      raise SystemExit("Artifact metadata response content encoding is not reviewed.")
+                  body = response.read(65537)
+          except HTTPError as error:
+              if error.code == 404:
+                  print("Transient staging artifact is already absent (metadata HTTP 404).")
+                  raise SystemExit(0)
+              raise SystemExit(f"Artifact metadata request failed with HTTP {error.code}.") from None
+          except (URLError, TimeoutError) as error:
+              raise SystemExit(f"Artifact metadata request failed: {type(error).__name__}.") from None
+          if not body or len(body) > 65536:
+              raise SystemExit("Artifact metadata response is empty or oversized.")
+          try:
+              metadata = json.loads(body.decode("utf-8"), object_pairs_hook=reject_duplicate_members)
+          except (UnicodeDecodeError, ValueError, json.JSONDecodeError) as error:
+              raise SystemExit(f"Artifact metadata response is invalid JSON: {type(error).__name__}.") from None
+          workflow_run = metadata.get("workflow_run") if isinstance(metadata, dict) else None
+          if (
+              not isinstance(metadata, dict)
+              or type(metadata.get("id")) is not int
+              or metadata["id"] != int(artifact_id)
+              or metadata.get("name") != expected_name
+              or metadata.get("digest") != expected_digest
+              or metadata.get("url") != endpoint
+              or metadata.get("archive_download_url") != archive_endpoint
+              or metadata.get("expired") is not False
+              or type(metadata.get("size_in_bytes")) is not int
+              or metadata["size_in_bytes"] <= 0
+              or not isinstance(workflow_run, dict)
+              or type(workflow_run.get("id")) is not int
+              or workflow_run["id"] != int(run_id)
+              or workflow_run.get("head_sha") != source_sha
+              or type(workflow_run.get("repository_id")) is not int
+              or workflow_run["repository_id"] != int(repository_id)
+              or type(workflow_run.get("head_repository_id")) is not int
+              or workflow_run["head_repository_id"] != int(repository_id)
+          ):
+              raise SystemExit("Artifact metadata differs from the protected staging upload identity.")
+
+          delete_request = Request(endpoint, headers=headers, method="DELETE")
+          try:
+              with opener.open(delete_request, timeout=15) as response:
+                  if response.status != 204 or response.read(1):
+                      raise SystemExit("Artifact deletion response is not an empty HTTP 204.")
+          except HTTPError as error:
+              if error.code == 404:
+                  print("Transient staging artifact became absent after metadata verification (delete HTTP 404).")
+                  raise SystemExit(0)
+              raise SystemExit(f"Artifact deletion failed with HTTP {error.code}.") from None
+          except (URLError, TimeoutError) as error:
+              raise SystemExit(f"Artifact deletion failed: {type(error).__name__}.") from None
+          print("Deleted the exact metadata-bound transient staging artifact (HTTP 204).")
+          PY

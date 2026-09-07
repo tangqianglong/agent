@@ -1,0 +1,82 @@
+{
+  "schema": "coding-agent-observability-alert-policy/v1",
+  "policyId": "sql-project-lock-cleanup-dispatch",
+  "reviewedAsOf": "2026-09-05",
+  "scope": {
+    "meterName": "CodingAgent",
+    "meterVersion": "1.0.0",
+    "processRole": "Worker",
+    "dispatcherCapacity": 64
+  },
+  "pipeline": {
+    "transport": "otlp-grpc-mtls",
+    "metricExportIntervalSeconds": 60,
+    "metricTemporality": "Cumulative",
+    "backendMetricNameMappingRequired": true,
+    "maximumTelemetrySilenceSeconds": 180,
+    "silenceDisposition": "not-healthy"
+  },
+  "instruments": [
+    {
+      "name": "coding_agent.sql_project_lock.cleanup_dispatch.in_use",
+      "kind": "observable-gauge",
+      "unit": "{operation}",
+      "allowedAttributes": [],
+      "semantics": "Current process-wide cleanup provider operations holding bounded dispatcher admission."
+    },
+    {
+      "name": "coding_agent.sql_project_lock.cleanup_dispatch.rejections",
+      "kind": "observable-counter",
+      "unit": "{operation}",
+      "allowedAttributes": ["phase"],
+      "attributeValues": {
+        "phase": ["release", "session-dispose"]
+      },
+      "semantics": "Process-lifetime cumulative totals of cleanup provider operations rejected before dispatch, observed at collection time without calling metric listeners on the cleanup path."
+    }
+  ],
+  "alerts": [
+    {
+      "id": "cleanup-dispatch-rejection",
+      "severity": "critical",
+      "instrument": "coding_agent.sql_project_lock.cleanup_dispatch.rejections",
+      "condition": "increase-greater-than-zero",
+      "evaluationWindowSeconds": 120,
+      "requiredAttributeCoverage": {
+        "phase": ["release", "session-dispose"]
+      },
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#48-sql-project-lock-cleanup-dispatch-pressure"
+    },
+    {
+      "id": "cleanup-dispatch-sustained-warning",
+      "severity": "warning",
+      "instrument": "coding_agent.sql_project_lock.cleanup_dispatch.in_use",
+      "condition": "greater-than-or-equal",
+      "threshold": 52,
+      "evaluationWindowSeconds": 300,
+      "requiredConsecutiveEvaluations": 5,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#48-sql-project-lock-cleanup-dispatch-pressure"
+    },
+    {
+      "id": "cleanup-dispatch-saturated-critical",
+      "severity": "critical",
+      "instrument": "coding_agent.sql_project_lock.cleanup_dispatch.in_use",
+      "condition": "greater-than-or-equal",
+      "threshold": 64,
+      "evaluationWindowSeconds": 120,
+      "requiredConsecutiveEvaluations": 2,
+      "onMissingTelemetry": "not-healthy",
+      "runbook": "docs/operations-runbook.md#48-sql-project-lock-cleanup-dispatch-pressure"
+    }
+  ],
+  "interpretationConstraints": [
+    "The in-use gauge is process-local pressure telemetry, not SQL authority.",
+    "A zero or missing rejection series is not proof that server-side release completed.",
+    "The metric is not a SQL release receipt.",
+    "Backend adapters must document exact OTLP instrument-to-query name mapping and preserve the fixed phase values.",
+    "No alert may add project, source identity, job, session, lock resource, exception, or free-form attributes."
+  ]
+}
+

@@ -1,0 +1,1439 @@
+name: release-azure-key-vault-verifier-image
+
+on:
+  push:
+    tags:
+      - "azure-verifier-v*"
+
+permissions: {}
+
+concurrency:
+  group: release-azure-key-vault-verifier-image-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  source_contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      image: ${{ steps.image.outputs.repository }}
+      source_commit: ${{ steps.source.outputs.commit }}
+      source_ref: ${{ steps.source.outputs.ref }}
+      source_created: ${{ steps.source.outputs.created }}
+      release_version: ${{ steps.source.outputs.version }}
+
+    steps:
+      - name: Require GitHub-hosted source contract runner
+        shell: bash
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          RUNNER_OS: ${{ runner.os }}
+          RUNNER_ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          [[ "${RUNNER_ENVIRONMENT}" == "github-hosted" ]]
+          [[ "${RUNNER_OS}" == "Linux" ]]
+          [[ "${RUNNER_ARCH}" == "X64" ]]
+
+      - name: Check out exact protected verifier release source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+
+      - name: Derive immutable protected verifier source metadata
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse --verify 'HEAD^{commit}')"
+          [[ "${commit}" =~ ^[0-9a-f]{40}$ && "${commit}" == "${GITHUB_SHA}" ]]
+          if [[ "${GITHUB_REF}" != refs/tags/azure-verifier-v* || "${GITHUB_REF_PROTECTED}" != "true" ]]; then
+            echo "Azure verifier releases require a protected azure-verifier-v* tag." >&2
+            exit 1
+          fi
+          version="${GITHUB_REF_NAME#azure-verifier-v}"
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
+          [[ "${version}" =~ ${semver} && ${#version} -le 128 ]]
+          source_date_epoch="$(git show --no-patch --format=%ct "${commit}")"
+          [[ "${source_date_epoch}" =~ ^[1-9][0-9]{8,11}$ ]]
+          created="$(date --utc --date="@${source_date_epoch}" +'%Y-%m-%dT%H:%M:%SZ')"
+          [[ "$(date --utc --date="${created}" +%s)" == "${source_date_epoch}" ]]
+          echo "commit=${commit}" >> "${GITHUB_OUTPUT}"
+          echo "ref=${GITHUB_REF}" >> "${GITHUB_OUTPUT}"
+          echo "version=${version}" >> "${GITHUB_OUTPUT}"
+          echo "created=${created}" >> "${GITHUB_OUTPUT}"
+
+      - name: Validate repository and protected verifier runtime contracts
+        run: |
+          python3 tools/ci/validate_repository_text_hygiene.py .
+          python3 tools/ci/validate_trivy_install_contract.py .
+          python3 tools/ci/validate_azure_key_vault_verifier_runtime_contract.py .
+          python3 -m unittest tools.ci.tests.test_trivy_install_contract tools.ci.tests.test_azure_key_vault_release_manifest tools.ci.tests.test_azure_key_vault_verifier_runtime_contract
+
+      - name: Compute bounded lower-case protected verifier repository
+        id: image
+        shell: bash
+        run: |
+          set -euo pipefail
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}-azure-key-vault-release-verifier"
+          if [[ ! "${repository}" =~ ^ghcr\.io/[a-z0-9][a-z0-9._/-]*-azure-key-vault-release-verifier$ || ${#repository} -gt 255 ]]; then
+            echo "Protected verifier repository is not a bounded lower-case GHCR name." >&2
+            exit 1
+          fi
+          echo "repository=${repository}" >> "${GITHUB_OUTPUT}"
+
+  build_primary:
+    needs: source_contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: write # Push only the untagged primary verifier candidate.
+    env:
+      BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
+      VERIFIER_IMAGE: ${{ needs.source_contract.outputs.image }}
+      SOURCE_COMMIT: ${{ needs.source_contract.outputs.source_commit }}
+      SOURCE_REF: ${{ needs.source_contract.outputs.source_ref }}
+      SOURCE_CREATED: ${{ needs.source_contract.outputs.source_created }}
+      RELEASE_VERSION: ${{ needs.source_contract.outputs.release_version }}
+    outputs:
+      digest: ${{ steps.build-primary.outputs.digest }}
+      evidence_artifact_id: ${{ steps.upload-primary.outputs.artifact-id }}
+      evidence_artifact_digest: ${{ steps.upload-primary.outputs.artifact-digest }}
+      trivy_tooling_artifact_id: ${{ steps.upload-trivy-tooling.outputs.artifact-id }}
+      trivy_tooling_artifact_digest: ${{ steps.upload-trivy-tooling.outputs.artifact-digest }}
+
+    steps:
+      - name: Require independent GitHub-hosted primary build runner
+        shell: bash
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          RUNNER_OS: ${{ runner.os }}
+          RUNNER_ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_JOB}" == "build_primary" ]]
+          [[ "${RUNNER_ENVIRONMENT}" == "github-hosted" ]]
+          [[ "${RUNNER_OS}" == "Linux" ]]
+          [[ "${RUNNER_ARCH}" == "X64" ]]
+
+      - name: Independently check out exact primary source commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.source_contract.outputs.source_commit }}
+          persist-credentials: false
+
+
+      - name: Prepare exact Trivy installer tooling artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          install -d -m 0700 -- artifacts/azure-verifier-trivy-tooling
+          cp --no-clobber -- tools/ci/install_verified_trivy.sh artifacts/azure-verifier-trivy-tooling/install_verified_trivy.sh
+          cp --no-clobber -- tools/ci/extract_verified_tool_archive.py artifacts/azure-verifier-trivy-tooling/extract_verified_tool_archive.py
+          printf '%s  %s\n' "a29d7d3eba9d436487e0c0989afea5980db28fe61e22ecf5d0fe68eaa2492607" artifacts/azure-verifier-trivy-tooling/install_verified_trivy.sh | sha256sum --check --strict --status -
+          printf '%s  %s\n' "c053fa468ac28351510189022c236e7b25d644f01027b8e76788bec43b9d8485" artifacts/azure-verifier-trivy-tooling/extract_verified_tool_archive.py | sha256sum --check --strict --status -
+
+      - name: Upload exact Trivy installer tooling
+        id: upload-trivy-tooling
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: azure-verifier-trivy-tooling-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/azure-verifier-trivy-tooling/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 1
+
+      - name: Revalidate primary source identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse --verify 'HEAD^{commit}')"
+          [[ "${commit}" == "${SOURCE_COMMIT}" && "${commit}" == "${GITHUB_SHA}" ]]
+          [[ "${SOURCE_REF}" == "${GITHUB_REF}" && "${GITHUB_REF_PROTECTED}" == "true" ]]
+
+      - name: Start primary protected verifier explicit entitlement-free BuildKit daemon
+        id: buildkit-primary
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: azure-verifier-primary-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py start
+          --container "${BUILDKIT_CONTAINER}"
+          --github-output "${GITHUB_OUTPUT}"
+
+      - name: Set up primary protected verifier remote Docker Buildx client
+        id: buildx-primary
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        with:
+          version: v0.36.1
+          name: azure-verifier-primary-${{ github.run_id }}-${{ github.run_attempt }}
+          driver: remote
+          endpoint: docker-container://${{ steps.buildkit-primary.outputs.container }}
+          use: false
+          install: false
+          cache-binary: false
+          cleanup: true
+
+      - name: Verify primary protected verifier remote BuildKit entitlement boundary
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: ${{ steps.buildkit-primary.outputs.container }}
+          BUILDX_BUILDER: ${{ steps.buildx-primary.outputs.name }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py verify
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+          --workspace "${GITHUB_WORKSPACE}"
+          --evidence-dir artifacts/azure-verifier-primary-build
+          --label primary
+
+      - name: Log in to GHCR for primary digest-only publication
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Build and push primary untagged unattested candidate by digest
+        id: build-primary
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          builder: ${{ steps.buildx-primary.outputs.name }}
+          context: .
+          file: Dockerfile.azure-key-vault-release-verifier
+          outputs: type=image,name=${{ env.VERIFIER_IMAGE }},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true,oci-mediatypes=true,compatibility-version=30
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.SOURCE_COMMIT }}
+            org.opencontainers.image.version=${{ env.RELEASE_VERSION }}
+            org.opencontainers.image.created=${{ env.SOURCE_CREATED }}
+            org.opencontainers.image.title=Coding Agent Azure Key Vault Release Verifier
+          platforms: linux/amd64
+          pull: true
+          no-cache: true
+          provenance: false
+          sbom: false
+          build-args: |
+            SOURCE_COMMIT=${{ env.SOURCE_COMMIT }}
+            SOURCE_CREATED_AT=${{ env.SOURCE_CREATED }}
+            VERSION=${{ env.RELEASE_VERSION }}
+
+      - name: Capture primary protected verifier remote BuildKit evidence
+        if: always()
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: azure-verifier-primary-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+          BUILDX_BUILDER: azure-verifier-primary-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py capture
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+          --workspace "${GITHUB_WORKSPACE}"
+          --evidence-dir artifacts/azure-verifier-primary-build
+          --label primary
+
+      - name: Remove primary protected verifier remote Buildx and BuildKit resources
+        if: always()
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: azure-verifier-primary-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+          BUILDX_BUILDER: azure-verifier-primary-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py cleanup
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+
+      - name: Record immutable primary build evidence
+        shell: bash
+        env:
+          BUILD_DIGEST: ${{ steps.build-primary.outputs.digest }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          RUNNER_NAME: ${{ runner.name }}
+          RUNNER_OS: ${{ runner.os }}
+          RUNNER_ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/azure-verifier-primary-build
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          digest = os.environ["BUILD_DIGEST"]
+          if re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None:
+              raise SystemExit("Primary build digest is not canonical.")
+          evidence = {
+              "schema": "coding-agent-azure-key-vault-release-verifier-build-evidence/v1",
+              "role": "primary",
+              "job": os.environ["GITHUB_JOB"],
+              "runner": {
+                  "environment": os.environ["RUNNER_ENVIRONMENT"],
+                  "name": os.environ["RUNNER_NAME"],
+                  "os": os.environ["RUNNER_OS"],
+                  "arch": os.environ["RUNNER_ARCH"],
+              },
+              "imageRepository": os.environ["VERIFIER_IMAGE"],
+              "imageDigest": digest,
+              "sourceCommit": os.environ["SOURCE_COMMIT"],
+              "sourceRef": os.environ["SOURCE_REF"],
+              "sourceCreatedAtUtc": os.environ["SOURCE_CREATED"],
+              "releaseVersion": os.environ["RELEASE_VERSION"],
+          }
+          output = Path("artifacts/azure-verifier-primary-build/build-evidence.json")
+          with output.open("x", encoding="utf-8", newline="\n") as stream:
+              json.dump(evidence, stream, indent=2, sort_keys=True)
+              stream.write("\n")
+          PY
+          sha256sum artifacts/azure-verifier-primary-build/build-evidence.json \
+            > artifacts/azure-verifier-primary-build/SHA256SUMS
+
+      - name: Upload immutable primary build evidence
+        id: upload-primary
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: azure-verifier-primary-build-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/azure-verifier-primary-build/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 90
+
+      - name: Log out from GHCR after primary build
+        if: always()
+        shell: bash
+        run: docker logout ghcr.io
+
+  build_verification:
+    needs: source_contract
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: write # Push only the untagged independent verifier candidate.
+    env:
+      BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
+      VERIFIER_IMAGE: ${{ needs.source_contract.outputs.image }}
+      SOURCE_COMMIT: ${{ needs.source_contract.outputs.source_commit }}
+      SOURCE_REF: ${{ needs.source_contract.outputs.source_ref }}
+      SOURCE_CREATED: ${{ needs.source_contract.outputs.source_created }}
+      RELEASE_VERSION: ${{ needs.source_contract.outputs.release_version }}
+    outputs:
+      digest: ${{ steps.build-verification.outputs.digest }}
+      evidence_artifact_id: ${{ steps.upload-verification.outputs.artifact-id }}
+      evidence_artifact_digest: ${{ steps.upload-verification.outputs.artifact-digest }}
+
+    steps:
+      - name: Require independent GitHub-hosted verification build runner
+        shell: bash
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          RUNNER_OS: ${{ runner.os }}
+          RUNNER_ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_JOB}" == "build_verification" ]]
+          [[ "${RUNNER_ENVIRONMENT}" == "github-hosted" ]]
+          [[ "${RUNNER_OS}" == "Linux" ]]
+          [[ "${RUNNER_ARCH}" == "X64" ]]
+
+      - name: Independently check out exact verification source commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ needs.source_contract.outputs.source_commit }}
+          persist-credentials: false
+
+      - name: Revalidate verification source identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit="$(git rev-parse --verify 'HEAD^{commit}')"
+          [[ "${commit}" == "${SOURCE_COMMIT}" && "${commit}" == "${GITHUB_SHA}" ]]
+          [[ "${SOURCE_REF}" == "${GITHUB_REF}" && "${GITHUB_REF_PROTECTED}" == "true" ]]
+
+      - name: Start independent protected verifier explicit entitlement-free BuildKit daemon
+        id: buildkit-verification
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: azure-verifier-verification-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py start
+          --container "${BUILDKIT_CONTAINER}"
+          --github-output "${GITHUB_OUTPUT}"
+
+      - name: Set up independent protected verifier remote Docker Buildx client
+        id: buildx-verification
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+        with:
+          version: v0.36.1
+          name: azure-verifier-verification-${{ github.run_id }}-${{ github.run_attempt }}
+          driver: remote
+          endpoint: docker-container://${{ steps.buildkit-verification.outputs.container }}
+          use: false
+          install: false
+          cache-binary: false
+          cleanup: true
+
+      - name: Verify independent protected verifier remote BuildKit entitlement boundary
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: ${{ steps.buildkit-verification.outputs.container }}
+          BUILDX_BUILDER: ${{ steps.buildx-verification.outputs.name }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py verify
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+          --workspace "${GITHUB_WORKSPACE}"
+          --evidence-dir artifacts/azure-verifier-verification-build
+          --label verification
+
+      - name: Log in to GHCR for verification digest-only publication
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Independently rebuild and push verification candidate by digest
+        id: build-verification
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          builder: ${{ steps.buildx-verification.outputs.name }}
+          context: .
+          file: Dockerfile.azure-key-vault-release-verifier
+          outputs: type=image,name=${{ env.VERIFIER_IMAGE }},push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true,oci-mediatypes=true,compatibility-version=30
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ env.SOURCE_COMMIT }}
+            org.opencontainers.image.version=${{ env.RELEASE_VERSION }}
+            org.opencontainers.image.created=${{ env.SOURCE_CREATED }}
+            org.opencontainers.image.title=Coding Agent Azure Key Vault Release Verifier
+          platforms: linux/amd64
+          pull: true
+          no-cache: true
+          provenance: false
+          sbom: false
+          build-args: |
+            SOURCE_COMMIT=${{ env.SOURCE_COMMIT }}
+            SOURCE_CREATED_AT=${{ env.SOURCE_CREATED }}
+            VERSION=${{ env.RELEASE_VERSION }}
+
+      - name: Capture independent protected verifier remote BuildKit evidence
+        if: always()
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: azure-verifier-verification-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+          BUILDX_BUILDER: azure-verifier-verification-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py capture
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+          --workspace "${GITHUB_WORKSPACE}"
+          --evidence-dir artifacts/azure-verifier-verification-build
+          --label verification
+
+      - name: Remove independent protected verifier remote Buildx and BuildKit resources
+        if: always()
+        shell: bash
+        env:
+          BUILDKIT_CONTAINER: azure-verifier-verification-buildkit-${{ github.run_id }}-${{ github.run_attempt }}
+          BUILDX_BUILDER: azure-verifier-verification-${{ github.run_id }}-${{ github.run_attempt }}
+        run: >-
+          python3 tools/ci/remote_buildkit_boundary.py cleanup
+          --container "${BUILDKIT_CONTAINER}"
+          --builder "${BUILDX_BUILDER}"
+
+      - name: Record immutable verification build evidence
+        shell: bash
+        env:
+          BUILD_DIGEST: ${{ steps.build-verification.outputs.digest }}
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          RUNNER_NAME: ${{ runner.name }}
+          RUNNER_OS: ${{ runner.os }}
+          RUNNER_ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/azure-verifier-verification-build
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          digest = os.environ["BUILD_DIGEST"]
+          if re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None:
+              raise SystemExit("Verification build digest is not canonical.")
+          evidence = {
+              "schema": "coding-agent-azure-key-vault-release-verifier-build-evidence/v1",
+              "role": "verification",
+              "job": os.environ["GITHUB_JOB"],
+              "runner": {
+                  "environment": os.environ["RUNNER_ENVIRONMENT"],
+                  "name": os.environ["RUNNER_NAME"],
+                  "os": os.environ["RUNNER_OS"],
+                  "arch": os.environ["RUNNER_ARCH"],
+              },
+              "imageRepository": os.environ["VERIFIER_IMAGE"],
+              "imageDigest": digest,
+              "sourceCommit": os.environ["SOURCE_COMMIT"],
+              "sourceRef": os.environ["SOURCE_REF"],
+              "sourceCreatedAtUtc": os.environ["SOURCE_CREATED"],
+              "releaseVersion": os.environ["RELEASE_VERSION"],
+          }
+          output = Path("artifacts/azure-verifier-verification-build/build-evidence.json")
+          with output.open("x", encoding="utf-8", newline="\n") as stream:
+              json.dump(evidence, stream, indent=2, sort_keys=True)
+              stream.write("\n")
+          PY
+          sha256sum artifacts/azure-verifier-verification-build/build-evidence.json \
+            > artifacts/azure-verifier-verification-build/SHA256SUMS
+
+      - name: Upload immutable verification build evidence
+        id: upload-verification
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: azure-verifier-verification-build-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/azure-verifier-verification-build/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 90
+
+      - name: Log out from GHCR after verification build
+        if: always()
+        shell: bash
+        run: docker logout ghcr.io
+
+  compare_scan:
+    needs:
+      - source_contract
+      - build_primary
+      - build_verification
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      actions: read # Read primary and verification evidence by exact artifact ID.
+      packages: read # Pull only the two exact verifier candidate digests.
+    env:
+      VERIFIER_IMAGE: ${{ needs.source_contract.outputs.image }}
+      SOURCE_COMMIT: ${{ needs.source_contract.outputs.source_commit }}
+      SOURCE_REF: ${{ needs.source_contract.outputs.source_ref }}
+      SOURCE_CREATED: ${{ needs.source_contract.outputs.source_created }}
+      RELEASE_VERSION: ${{ needs.source_contract.outputs.release_version }}
+      PRIMARY_DIGEST: ${{ needs.build_primary.outputs.digest }}
+      VERIFICATION_DIGEST: ${{ needs.build_verification.outputs.digest }}
+      PRIMARY_ARTIFACT_ID: ${{ needs.build_primary.outputs.evidence_artifact_id }}
+      PRIMARY_ARTIFACT_DIGEST: ${{ needs.build_primary.outputs.evidence_artifact_digest }}
+      VERIFICATION_ARTIFACT_ID: ${{ needs.build_verification.outputs.evidence_artifact_id }}
+      VERIFICATION_ARTIFACT_DIGEST: ${{ needs.build_verification.outputs.evidence_artifact_digest }}
+    outputs:
+      image: ${{ needs.source_contract.outputs.image }}
+      digest: ${{ needs.build_primary.outputs.digest }}
+      source_commit: ${{ needs.source_contract.outputs.source_commit }}
+      source_ref: ${{ needs.source_contract.outputs.source_ref }}
+      source_created: ${{ needs.source_contract.outputs.source_created }}
+      release_version: ${{ needs.source_contract.outputs.release_version }}
+      evidence_artifact_id: ${{ steps.upload-candidate.outputs.artifact-id }}
+      evidence_artifact_digest: ${{ steps.upload-candidate.outputs.artifact-digest }}
+      primary_build_artifact_id: ${{ needs.build_primary.outputs.evidence_artifact_id }}
+      primary_build_artifact_digest: ${{ needs.build_primary.outputs.evidence_artifact_digest }}
+      verification_build_artifact_id: ${{ needs.build_verification.outputs.evidence_artifact_id }}
+      verification_build_artifact_digest: ${{ needs.build_verification.outputs.evidence_artifact_digest }}
+
+    steps:
+      - name: Require GitHub-hosted coordinator and exact upstream outputs
+        shell: bash
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          RUNNER_OS: ${{ runner.os }}
+          RUNNER_ARCH: ${{ runner.arch }}
+        run: |
+          set -euo pipefail
+          [[ "${RUNNER_ENVIRONMENT}" == "github-hosted" && "${RUNNER_OS}" == "Linux" && "${RUNNER_ARCH}" == "X64" ]]
+          [[ "${PRIMARY_DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]]
+          if [[ "${VERIFICATION_DIGEST}" != "${PRIMARY_DIGEST}" ]]; then
+            echo "Independent GitHub-hosted protected verifier build digest mismatch." >&2
+            exit 1
+          fi
+          [[ "${PRIMARY_ARTIFACT_ID}" =~ ^[1-9][0-9]{0,19}$ ]]
+          [[ "${VERIFICATION_ARTIFACT_ID}" =~ ^[1-9][0-9]{0,19}$ ]]
+          [[ "${PRIMARY_ARTIFACT_DIGEST}" =~ ^[0-9a-f]{64}$ ]]
+          [[ "${VERIFICATION_ARTIFACT_DIGEST}" =~ ^[0-9a-f]{64}$ ]]
+
+      - name: Download primary build evidence by immutable artifact ID
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.build_primary.outputs.evidence_artifact_id }}
+          path: artifacts/independent-builds/primary
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Download verification build evidence by immutable artifact ID
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.build_verification.outputs.evidence_artifact_id }}
+          path: artifacts/independent-builds/verification
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Revalidate independent build evidence and runner boundaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          for directory in primary verification; do
+            (
+              cd "artifacts/independent-builds/${directory}"
+              sha256sum --check --strict SHA256SUMS
+            )
+          done
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          def pairs(values):
+              result = {}
+              for key, value in values:
+                  if key in result:
+                      raise SystemExit(f"duplicate build evidence property: {key}")
+                  result[key] = value
+              return result
+
+          def load(role, expected_job, expected_digest):
+              path = Path(f"artifacts/independent-builds/{role}/build-evidence.json")
+              raw = path.read_bytes()
+              if not raw or len(raw) > 16384 or b"\r" in raw or raw.startswith(b"\xef\xbb\xbf") or not raw.endswith(b"\n"):
+                  raise SystemExit(f"{role} build evidence is outside the strict byte contract.")
+              value = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs)
+              expected_keys = {
+                  "schema", "role", "job", "runner", "imageRepository", "imageDigest",
+                  "sourceCommit", "sourceRef", "sourceCreatedAtUtc", "releaseVersion",
+              }
+              if not isinstance(value, dict) or set(value) != expected_keys:
+                  raise SystemExit(f"{role} build evidence schema drifted.")
+              runner = value["runner"]
+              if not isinstance(runner, dict) or set(runner) != {"environment", "name", "os", "arch"}:
+                  raise SystemExit(f"{role} runner evidence schema drifted.")
+              if (
+                  runner["environment"] != "github-hosted"
+                  or runner["os"] != "Linux"
+                  or runner["arch"] != "X64"
+                  or not isinstance(runner["name"], str)
+                  or not 1 <= len(runner["name"]) <= 256
+              ):
+                  raise SystemExit(f"{role} build did not run on the required GitHub-hosted Linux/X64 boundary.")
+              expected = {
+                  "schema": "coding-agent-azure-key-vault-release-verifier-build-evidence/v1",
+                  "role": role,
+                  "job": expected_job,
+                  "imageRepository": os.environ["VERIFIER_IMAGE"],
+                  "imageDigest": expected_digest,
+                  "sourceCommit": os.environ["SOURCE_COMMIT"],
+                  "sourceRef": os.environ["SOURCE_REF"],
+                  "sourceCreatedAtUtc": os.environ["SOURCE_CREATED"],
+                  "releaseVersion": os.environ["RELEASE_VERSION"],
+              }
+              for name, expected_value in expected.items():
+                  if value[name] != expected_value:
+                      raise SystemExit(f"{role} build evidence field {name} drifted.")
+              if re.fullmatch(r"sha256:[0-9a-f]{64}", value["imageDigest"]) is None:
+                  raise SystemExit(f"{role} image digest is not canonical.")
+              return value
+
+          primary = load("primary", "build_primary", os.environ["PRIMARY_DIGEST"])
+          verification = load("verification", "build_verification", os.environ["VERIFICATION_DIGEST"])
+          if primary["job"] == verification["job"] or primary["role"] == verification["role"]:
+              raise SystemExit("Independent builds must originate from distinct jobs and roles.")
+          PY
+
+      - name: Log in to GHCR for exact digest scanning
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Prepare isolated Trivy tooling download destination
+        shell: bash
+        env:
+          TRIVY_TOOLING_DIRECTORY: ${{ runner.temp }}/azure-verifier-trivy-tooling-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          expected="${RUNNER_TEMP}/azure-verifier-trivy-tooling-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          [[ "${TRIVY_TOOLING_DIRECTORY}" == "${expected}" ]]
+          [[ ! -e "${TRIVY_TOOLING_DIRECTORY}" && ! -L "${TRIVY_TOOLING_DIRECTORY}" ]]
+          install -d -m 0700 -- "${TRIVY_TOOLING_DIRECTORY}"
+
+      - name: Download exact Trivy tooling artifact by ID
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.build_primary.outputs.trivy_tooling_artifact_id }}
+          path: ${{ runner.temp }}/azure-verifier-trivy-tooling-${{ github.run_id }}-${{ github.run_attempt }}
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Verify and run exact Trivy installer tooling
+        shell: bash
+        env:
+          TRIVY_TOOLING_ARTIFACT_ID: ${{ needs.build_primary.outputs.trivy_tooling_artifact_id }}
+          TRIVY_TOOLING_ARTIFACT_DIGEST: ${{ needs.build_primary.outputs.trivy_tooling_artifact_digest }}
+          TRIVY_TOOLING_DIRECTORY: ${{ runner.temp }}/azure-verifier-trivy-tooling-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          [[ "${TRIVY_TOOLING_ARTIFACT_ID}" =~ ^[1-9][0-9]{0,19}$ ]]
+          [[ "${TRIVY_TOOLING_ARTIFACT_DIGEST}" =~ ^[0-9a-f]{64}$ ]]
+          python3 - <<'PY'
+          import hashlib
+          import os
+          import stat
+          from pathlib import Path
+
+          root = Path(os.environ["TRIVY_TOOLING_DIRECTORY"])
+          expected = {
+              "install_verified_trivy.sh": "a29d7d3eba9d436487e0c0989afea5980db28fe61e22ecf5d0fe68eaa2492607",
+              "extract_verified_tool_archive.py": "c053fa468ac28351510189022c236e7b25d644f01027b8e76788bec43b9d8485",
+          }
+          entries = {entry.name: entry for entry in root.iterdir()}
+          if set(entries) != set(expected):
+              raise SystemExit("Trivy tooling artifact layout drifted.")
+          for name, digest in expected.items():
+              path = entries[name]
+              metadata = path.lstat()
+              if not stat.S_ISREG(metadata.st_mode) or path.is_symlink() or metadata.st_nlink != 1:
+                  raise SystemExit(f"Trivy tooling member is not a regular single-link file: {name}")
+              payload = path.read_bytes()
+              if not payload or len(payload) > 131072 or hashlib.sha256(payload).hexdigest() != digest:
+                  raise SystemExit(f"Trivy tooling member identity drifted: {name}")
+          PY
+          bash "${TRIVY_TOOLING_DIRECTORY}/install_verified_trivy.sh"
+
+      - name: Scan exact protected verifier digest for HIGH and CRITICAL vulnerabilities
+        id: vulnerability-scan
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/azure-verifier-release/builds
+          trivy image \
+            --scanners vuln \
+            --severity HIGH,CRITICAL \
+            --exit-code 1 \
+            --format json \
+            --output artifacts/azure-verifier-release/vulnerability-report.json \
+            "${VERIFIER_IMAGE}@${PRIMARY_DIGEST}"
+
+      - name: Generate protected verifier SBOM, reproducibility record, and immutable subject
+        shell: bash
+        run: |
+          set -euo pipefail
+          trivy image \
+            --format cyclonedx \
+            --output artifacts/azure-verifier-release/sbom.cdx.json \
+            "${VERIFIER_IMAGE}@${PRIMARY_DIGEST}"
+          cp --no-clobber artifacts/independent-builds/primary/build-evidence.json \
+            artifacts/azure-verifier-release/builds/primary-build-evidence.json
+          cp --no-clobber artifacts/independent-builds/verification/build-evidence.json \
+            artifacts/azure-verifier-release/builds/verification-build-evidence.json
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path("artifacts/azure-verifier-release")
+          subject = {
+              "schema": "coding-agent-azure-key-vault-release-verifier-subject/v1",
+              "imageRepository": os.environ["VERIFIER_IMAGE"],
+              "imageDigest": os.environ["PRIMARY_DIGEST"],
+              "imageReference": f'{os.environ["VERIFIER_IMAGE"]}@{os.environ["PRIMARY_DIGEST"]}',
+              "platform": "linux/amd64",
+              "sourceCommit": os.environ["SOURCE_COMMIT"],
+              "sourceRef": os.environ["SOURCE_REF"],
+              "sourceCreatedAtUtc": os.environ["SOURCE_CREATED"],
+              "releaseVersion": os.environ["RELEASE_VERSION"],
+          }
+          reproducibility = {
+              "schema": "coding-agent-azure-key-vault-release-verifier-reproducibility/v1",
+              "imageReference": subject["imageReference"],
+              "primary": {
+                  "job": "build_primary",
+                  "artifactId": os.environ["PRIMARY_ARTIFACT_ID"],
+                  "artifactDigest": os.environ["PRIMARY_ARTIFACT_DIGEST"],
+                  "imageDigest": os.environ["PRIMARY_DIGEST"],
+              },
+              "verification": {
+                  "job": "build_verification",
+                  "artifactId": os.environ["VERIFICATION_ARTIFACT_ID"],
+                  "artifactDigest": os.environ["VERIFICATION_ARTIFACT_DIGEST"],
+                  "imageDigest": os.environ["VERIFICATION_DIGEST"],
+              },
+              "digestsEqual": os.environ["PRIMARY_DIGEST"] == os.environ["VERIFICATION_DIGEST"],
+              "runnerBoundary": "distinct-github-hosted-jobs",
+          }
+          if not reproducibility["digestsEqual"]:
+              raise SystemExit("Independent build digests are not equal.")
+          for name, value in (("subject.json", subject), ("reproducibility.json", reproducibility)):
+              output = root / name
+              with output.open("x", encoding="utf-8", newline="\n") as stream:
+                  json.dump(value, stream, indent=2, sort_keys=True)
+                  stream.write("\n")
+          PY
+          sha256sum \
+            artifacts/azure-verifier-release/builds/primary-build-evidence.json \
+            artifacts/azure-verifier-release/builds/verification-build-evidence.json \
+            artifacts/azure-verifier-release/reproducibility.json \
+            artifacts/azure-verifier-release/subject.json \
+            artifacts/azure-verifier-release/sbom.cdx.json \
+            artifacts/azure-verifier-release/vulnerability-report.json \
+            > artifacts/azure-verifier-release/SHA256SUMS
+
+      - name: Upload immutable compared verifier scan and SBOM evidence
+        id: upload-candidate
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: azure-verifier-release-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/azure-verifier-release/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 90
+
+      - name: Enforce protected verifier vulnerability scan after evidence upload
+        if: always()
+        shell: bash
+        env:
+          SCAN_OUTCOME: ${{ steps.vulnerability-scan.outcome }}
+          UPLOAD_OUTCOME: ${{ steps.upload-candidate.outcome }}
+        run: |
+          set -euo pipefail
+          [[ "${UPLOAD_OUTCOME}" == "success" ]]
+          [[ "${SCAN_OUTCOME}" == "success" ]]
+
+      - name: Log out from GHCR after compared scan
+        if: always()
+        shell: bash
+        run: docker logout ghcr.io
+
+  attest_sign:
+    needs: compare_scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    environment: production-azure-verifier-image-release
+    permissions:
+      actions: read # Read compared candidate evidence by exact artifact ID.
+      contents: read
+      packages: write # Sign and publish only the exact compared verifier digest.
+      id-token: write # Mint only the keyless signing and attestation identity.
+      attestations: write # Publish provenance and SBOM for the exact verifier digest.
+    env:
+      VERIFIER_IMAGE: ${{ needs.compare_scan.outputs.image }}
+      VERIFIER_DIGEST: ${{ needs.compare_scan.outputs.digest }}
+      SOURCE_COMMIT: ${{ needs.compare_scan.outputs.source_commit }}
+      SOURCE_REF: ${{ needs.compare_scan.outputs.source_ref }}
+      SOURCE_CREATED: ${{ needs.compare_scan.outputs.source_created }}
+      RELEASE_VERSION: ${{ needs.compare_scan.outputs.release_version }}
+      CANDIDATE_ARTIFACT_ID: ${{ needs.compare_scan.outputs.evidence_artifact_id }}
+      CANDIDATE_ARTIFACT_DIGEST: ${{ needs.compare_scan.outputs.evidence_artifact_digest }}
+      PRIMARY_BUILD_ARTIFACT_ID: ${{ needs.compare_scan.outputs.primary_build_artifact_id }}
+      PRIMARY_BUILD_ARTIFACT_DIGEST: ${{ needs.compare_scan.outputs.primary_build_artifact_digest }}
+      VERIFICATION_BUILD_ARTIFACT_ID: ${{ needs.compare_scan.outputs.verification_build_artifact_id }}
+      VERIFICATION_BUILD_ARTIFACT_DIGEST: ${{ needs.compare_scan.outputs.verification_build_artifact_digest }}
+
+    steps:
+      - name: Download compared protected verifier candidate evidence by immutable artifact ID
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.compare_scan.outputs.evidence_artifact_id }}
+          path: artifacts/azure-verifier-attested
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Redownload primary build evidence by original immutable artifact ID
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.compare_scan.outputs.primary_build_artifact_id }}
+          path: artifacts/attestation-upstream/primary
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Redownload verification build evidence by original immutable artifact ID
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          artifact-ids: ${{ needs.compare_scan.outputs.verification_build_artifact_id }}
+          path: artifacts/attestation-upstream/verification
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Revalidate protected verifier subject and evidence hashes
+        shell: bash
+        env:
+          ARTIFACT_API_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for directory in primary verification; do
+            (
+              cd "artifacts/attestation-upstream/${directory}"
+              sha256sum --check --strict SHA256SUMS
+            )
+          done
+          cd artifacts/azure-verifier-attested
+          sha256sum --check --strict SHA256SUMS
+          python3 - <<'PY'
+          import json
+          import os
+          import re
+          import ssl
+          from pathlib import Path
+          from urllib.error import HTTPError, URLError
+          from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
+
+          raw = Path("subject.json").read_bytes()
+          if not raw or len(raw) > 16384 or b"\r" in raw or raw.startswith(b"\xef\xbb\xbf") or not raw.endswith(b"\n"):
+              raise SystemExit("Protected verifier subject is outside the strict byte contract.")
+          def pairs(values):
+              result = {}
+              for key, value in values:
+                  if key in result:
+                      raise SystemExit(f"duplicate subject property: {key}")
+                  result[key] = value
+              return result
+          value = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs)
+          expected = {
+              "schema": "coding-agent-azure-key-vault-release-verifier-subject/v1",
+              "imageRepository": os.environ["VERIFIER_IMAGE"],
+              "imageDigest": os.environ["VERIFIER_DIGEST"],
+              "imageReference": f'{os.environ["VERIFIER_IMAGE"]}@{os.environ["VERIFIER_DIGEST"]}',
+              "platform": "linux/amd64",
+              "sourceCommit": os.environ["SOURCE_COMMIT"],
+              "sourceRef": os.environ["SOURCE_REF"],
+              "sourceCreatedAtUtc": os.environ["SOURCE_CREATED"],
+              "releaseVersion": os.environ["RELEASE_VERSION"],
+          }
+          if value != expected or re.fullmatch(r"sha256:[0-9a-f]{64}", os.environ["VERIFIER_DIGEST"]) is None:
+              raise SystemExit("Downloaded protected verifier subject differs from protected job outputs.")
+
+          artifact_ids = (
+              os.environ["CANDIDATE_ARTIFACT_ID"],
+              os.environ["PRIMARY_BUILD_ARTIFACT_ID"],
+              os.environ["VERIFICATION_BUILD_ARTIFACT_ID"],
+          )
+          artifact_digests = (
+              os.environ["CANDIDATE_ARTIFACT_DIGEST"],
+              os.environ["PRIMARY_BUILD_ARTIFACT_DIGEST"],
+              os.environ["VERIFICATION_BUILD_ARTIFACT_DIGEST"],
+          )
+          if any(re.fullmatch(r"[1-9][0-9]{0,19}", item) is None for item in artifact_ids):
+              raise SystemExit("Release artifact ID is not canonical.")
+          if len(set(artifact_ids)) != len(artifact_ids):
+              raise SystemExit("Candidate and independent build artifacts must have distinct IDs.")
+          if any(re.fullmatch(r"[0-9a-f]{64}", item) is None for item in artifact_digests):
+              raise SystemExit("Release artifact digest is not canonical.")
+
+          def load_build_evidence(role, expected_job, relative_path):
+              raw = Path(relative_path).read_bytes()
+              if not raw or len(raw) > 16384 or b"\r" in raw or raw.startswith(b"\xef\xbb\xbf") or not raw.endswith(b"\n"):
+                  raise SystemExit(f"{role} build evidence is outside the strict byte contract during attestation.")
+              build = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs)
+              expected_keys = {
+                  "schema", "role", "job", "runner", "imageRepository", "imageDigest",
+                  "sourceCommit", "sourceRef", "sourceCreatedAtUtc", "releaseVersion",
+              }
+              if not isinstance(build, dict) or set(build) != expected_keys:
+                  raise SystemExit(f"{role} build evidence schema drifted during attestation.")
+              runner = build["runner"]
+              if not isinstance(runner, dict) or set(runner) != {"environment", "name", "os", "arch"}:
+                  raise SystemExit(f"{role} runner evidence schema drifted during attestation.")
+              if (
+                  runner["environment"] != "github-hosted"
+                  or runner["os"] != "Linux"
+                  or runner["arch"] != "X64"
+                  or not isinstance(runner["name"], str)
+                  or not 1 <= len(runner["name"]) <= 256
+              ):
+                  raise SystemExit(f"{role} build is outside the required GitHub-hosted runner boundary.")
+              expected_build = {
+                  "schema": "coding-agent-azure-key-vault-release-verifier-build-evidence/v1",
+                  "role": role,
+                  "job": expected_job,
+                  "imageRepository": os.environ["VERIFIER_IMAGE"],
+                  "imageDigest": os.environ["VERIFIER_DIGEST"],
+                  "sourceCommit": os.environ["SOURCE_COMMIT"],
+                  "sourceRef": os.environ["SOURCE_REF"],
+                  "sourceCreatedAtUtc": os.environ["SOURCE_CREATED"],
+                  "releaseVersion": os.environ["RELEASE_VERSION"],
+              }
+              for name, expected_value in expected_build.items():
+                  if build[name] != expected_value:
+                      raise SystemExit(f"{role} build evidence field {name} drifted during attestation.")
+              return raw, build
+
+          primary_raw, primary = load_build_evidence(
+              "primary",
+              "build_primary",
+              "../attestation-upstream/primary/build-evidence.json",
+          )
+          verification_raw, verification = load_build_evidence(
+              "verification",
+              "build_verification",
+              "../attestation-upstream/verification/build-evidence.json",
+          )
+          if primary["job"] == verification["job"] or primary["role"] == verification["role"]:
+              raise SystemExit("Independent build evidence does not prove distinct jobs and roles during attestation.")
+          candidate_primary_raw = Path("builds/primary-build-evidence.json").read_bytes()
+          candidate_verification_raw = Path("builds/verification-build-evidence.json").read_bytes()
+          if candidate_primary_raw != primary_raw or candidate_verification_raw != verification_raw:
+              raise SystemExit("Candidate build evidence copies differ from original immutable artifacts.")
+
+          api_url = os.environ["GITHUB_API_URL"]
+          repository = os.environ["GITHUB_REPOSITORY"]
+          repository_id = os.environ["GITHUB_REPOSITORY_ID"]
+          run_id = os.environ["GITHUB_RUN_ID"]
+          run_attempt = os.environ["GITHUB_RUN_ATTEMPT"]
+          api_token = os.environ["ARTIFACT_API_TOKEN"]
+          if api_url != "https://api.github.com":
+              raise SystemExit("Artifact metadata API must use the canonical GitHub HTTPS endpoint.")
+          if re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository) is None:
+              raise SystemExit("GitHub repository identity is not canonical.")
+          if re.fullmatch(r"[1-9][0-9]{0,19}", repository_id) is None:
+              raise SystemExit("GitHub repository ID is not canonical.")
+          if re.fullmatch(r"[1-9][0-9]{0,19}", run_id) is None or re.fullmatch(r"[1-9][0-9]{0,9}", run_attempt) is None:
+              raise SystemExit("GitHub workflow run identity is not canonical.")
+          if os.environ["GITHUB_SHA"] != os.environ["SOURCE_COMMIT"]:
+              raise SystemExit("GitHub workflow source SHA drifted before artifact metadata verification.")
+          if not api_token or len(api_token) > 4096 or "\n" in api_token or "\r" in api_token:
+              raise SystemExit("Artifact metadata API token is unavailable or malformed.")
+
+          class NoRedirectHandler(HTTPRedirectHandler):
+              def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+                  raise HTTPError(
+                      request.full_url,
+                      code,
+                      "GitHub Artifact API redirects are forbidden.",
+                      headers,
+                      file_pointer,
+                  )
+
+          default_verify_paths = ssl.get_default_verify_paths()
+          trust_environment_names = (
+              "SSLKEYLOGFILE",
+              default_verify_paths.openssl_cafile_env,
+              default_verify_paths.openssl_capath_env,
+          )
+          if any(name and os.environ.get(name) for name in trust_environment_names):
+              raise SystemExit("Artifact metadata TLS environment overrides are forbidden.")
+          tls_context = ssl.create_default_context(purpose=ssl.Purpose.SERVER_AUTH)
+          tls_context.minimum_version = ssl.TLSVersion.TLSv1_2
+          if (
+              tls_context.minimum_version != ssl.TLSVersion.TLSv1_2
+              or tls_context.verify_mode != ssl.CERT_REQUIRED
+              or not tls_context.check_hostname
+              or tls_context.keylog_filename is not None
+              or not tls_context.get_ca_certs()
+          ):
+              raise SystemExit("Artifact metadata TLS context is not fail-closed.")
+          artifact_opener = build_opener(
+              ProxyHandler({}),
+              NoRedirectHandler(),
+              HTTPSHandler(context=tls_context),
+          )
+
+          def load_artifact_metadata(role, artifact_id, artifact_digest, expected_name):
+              endpoint = f"{api_url}/repos/{repository}/actions/artifacts/{artifact_id}"
+              archive_endpoint = f"{endpoint}/zip"
+              request = Request(
+                  endpoint,
+                  headers={
+                      "Accept": "application/vnd.github+json",
+                      "Authorization": f"Bearer {api_token}",
+                      "User-Agent": "coding-agent-azure-verifier-release",
+                      "X-GitHub-Api-Version": "2026-03-10",
+                  },
+                  method="GET",
+              )
+              expected_request_headers = {
+                  "accept": "application/vnd.github+json",
+                  "authorization": f"Bearer {api_token}",
+                  "user-agent": "coding-agent-azure-verifier-release",
+                  "x-github-api-version": "2026-03-10",
+              }
+              observed_request_headers = {
+                  name.lower(): value for name, value in request.header_items()
+              }
+              if (
+                  request.get_method() != "GET"
+                  or request.data is not None
+                  or observed_request_headers != expected_request_headers
+              ):
+                  raise SystemExit(f"{role} artifact metadata request shape drifted.")
+              try:
+                  with artifact_opener.open(request, timeout=15) as response:
+                      if response.status != 200:
+                          raise SystemExit(f"{role} artifact metadata returned HTTP {response.status}.")
+                      if response.geturl() != endpoint:
+                          raise SystemExit(f"{role} artifact metadata response URL drifted.")
+                      content_type_values = response.headers.get_all("Content-Type") or []
+                      content_encoding_values = response.headers.get_all("Content-Encoding") or []
+                      content_length_values = response.headers.get_all("Content-Length") or []
+                      transfer_encoding_values = response.headers.get_all("Transfer-Encoding") or []
+                      if (
+                          len(content_type_values) != 1
+                          or response.headers.get_content_type() not in {"application/json", "application/vnd.github+json"}
+                          or response.headers.get_content_charset() not in (None, "utf-8")
+                      ):
+                          raise SystemExit(f"{role} artifact metadata response media type is invalid.")
+                      if (
+                          len(content_encoding_values) > 1
+                          or (
+                              content_encoding_values
+                              and content_encoding_values[0].strip().lower() != "identity"
+                          )
+                      ):
+                          raise SystemExit(f"{role} artifact metadata response content encoding is invalid.")
+                      if (
+                          len(content_length_values) > 1
+                          or len(transfer_encoding_values) > 1
+                          or (content_length_values and transfer_encoding_values)
+                          or (
+                              transfer_encoding_values
+                              and transfer_encoding_values[0].strip().lower() != "chunked"
+                          )
+                      ):
+                          raise SystemExit(f"{role} artifact metadata response framing is invalid.")
+                      declared_length = None
+                      if content_length_values:
+                          declared_length_text = content_length_values[0].strip()
+                          if re.fullmatch(r"(?:0|[1-9][0-9]*)", declared_length_text) is None:
+                              raise SystemExit(f"{role} artifact metadata response framing is invalid.")
+                          declared_length = int(declared_length_text)
+                          if declared_length > 65536:
+                              raise SystemExit(f"{role} artifact metadata response is empty or oversized.")
+                      body = response.read(65537)
+              except (HTTPError, URLError, TimeoutError) as error:
+                  raise SystemExit(f"{role} artifact metadata request failed: {type(error).__name__}.") from error
+              if not body or len(body) > 65536:
+                  raise SystemExit(f"{role} artifact metadata response is empty or oversized.")
+              if declared_length is not None and len(body) != declared_length:
+                  raise SystemExit(f"{role} artifact metadata response length does not match Content-Length.")
+              metadata = json.loads(body.decode("utf-8"), object_pairs_hook=pairs)
+              if not isinstance(metadata, dict):
+                  raise SystemExit(f"{role} artifact service metadata is not a JSON object.")
+              workflow_run = metadata.get("workflow_run")
+              expected_digest = f"sha256:{artifact_digest}"
+              if (
+                  type(metadata.get("id")) is not int
+                  or metadata["id"] != int(artifact_id)
+                  or metadata.get("name") != expected_name
+                  or metadata.get("digest") != expected_digest
+                  or metadata.get("url") != endpoint
+                  or metadata.get("archive_download_url") != archive_endpoint
+                  or metadata.get("expired") is not False
+                  or type(metadata.get("size_in_bytes")) is not int
+                  or metadata["size_in_bytes"] <= 0
+                  or not isinstance(workflow_run, dict)
+                  or type(workflow_run.get("id")) is not int
+                  or workflow_run["id"] != int(run_id)
+                  or workflow_run.get("head_sha") != os.environ["SOURCE_COMMIT"]
+                  or type(workflow_run.get("repository_id")) is not int
+                  or workflow_run["repository_id"] != int(repository_id)
+                  or type(workflow_run.get("head_repository_id")) is not int
+                  or workflow_run["head_repository_id"] != int(repository_id)
+              ):
+                  raise SystemExit(f"{role} artifact service metadata differs from protected workflow outputs.")
+              return {
+                  "artifactId": artifact_id,
+                  "archiveDigest": expected_digest,
+                  "name": expected_name,
+                  "apiUrl": endpoint,
+                  "archiveDownloadUrl": archive_endpoint,
+                  "sizeInBytes": metadata["size_in_bytes"],
+                  "repositoryId": repository_id,
+                  "workflowRunId": run_id,
+                  "sourceCommit": os.environ["SOURCE_COMMIT"],
+                  "expired": False,
+              }
+
+          artifact_metadata = {
+              "schema": "coding-agent-azure-key-vault-release-verifier-artifact-metadata/v1",
+              "repository": repository,
+              "repositoryId": repository_id,
+              "runId": run_id,
+              "runAttempt": run_attempt,
+              "sourceCommit": os.environ["SOURCE_COMMIT"],
+              "artifacts": {
+                  "candidate": load_artifact_metadata(
+                      "candidate",
+                      os.environ["CANDIDATE_ARTIFACT_ID"],
+                      os.environ["CANDIDATE_ARTIFACT_DIGEST"],
+                      f"azure-verifier-release-candidate-{os.environ['GITHUB_SHA']}-{run_id}-{run_attempt}",
+                  ),
+                  "primary": load_artifact_metadata(
+                      "primary",
+                      os.environ["PRIMARY_BUILD_ARTIFACT_ID"],
+                      os.environ["PRIMARY_BUILD_ARTIFACT_DIGEST"],
+                      f"azure-verifier-primary-build-{os.environ['GITHUB_SHA']}-{run_id}-{run_attempt}",
+                  ),
+                  "verification": load_artifact_metadata(
+                      "verification",
+                      os.environ["VERIFICATION_BUILD_ARTIFACT_ID"],
+                      os.environ["VERIFICATION_BUILD_ARTIFACT_DIGEST"],
+                      f"azure-verifier-verification-build-{os.environ['GITHUB_SHA']}-{run_id}-{run_attempt}",
+                  ),
+              },
+          }
+          metadata_output = Path("artifact-metadata.json")
+          with metadata_output.open("x", encoding="utf-8", newline="\n") as stream:
+              json.dump(artifact_metadata, stream, indent=2, sort_keys=True)
+              stream.write("\n")
+
+          reproducibility_raw = Path("reproducibility.json").read_bytes()
+          if (
+              not reproducibility_raw
+              or len(reproducibility_raw) > 16384
+              or b"\r" in reproducibility_raw
+              or reproducibility_raw.startswith(b"\xef\xbb\xbf")
+              or not reproducibility_raw.endswith(b"\n")
+          ):
+              raise SystemExit("Protected verifier reproducibility evidence is outside the strict byte contract.")
+          reproducibility = json.loads(
+              reproducibility_raw.decode("utf-8"),
+              object_pairs_hook=pairs,
+          )
+          expected_reproducibility = {
+              "schema": "coding-agent-azure-key-vault-release-verifier-reproducibility/v1",
+              "imageReference": expected["imageReference"],
+              "primary": {
+                  "job": "build_primary",
+                  "artifactId": os.environ["PRIMARY_BUILD_ARTIFACT_ID"],
+                  "artifactDigest": os.environ["PRIMARY_BUILD_ARTIFACT_DIGEST"],
+                  "imageDigest": os.environ["VERIFIER_DIGEST"],
+              },
+              "verification": {
+                  "job": "build_verification",
+                  "artifactId": os.environ["VERIFICATION_BUILD_ARTIFACT_ID"],
+                  "artifactDigest": os.environ["VERIFICATION_BUILD_ARTIFACT_DIGEST"],
+                  "imageDigest": os.environ["VERIFIER_DIGEST"],
+              },
+              "digestsEqual": True,
+              "runnerBoundary": "distinct-github-hosted-jobs",
+          }
+          if reproducibility != expected_reproducibility:
+              raise SystemExit("Downloaded reproducibility evidence differs from independent build outputs.")
+          PY
+
+      - name: Log in to GHCR for attestation and signature publication
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+
+      - name: Attest exact protected verifier build provenance
+        id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ env.VERIFIER_IMAGE }}
+          subject-digest: ${{ env.VERIFIER_DIGEST }}
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Attest exact protected verifier CycloneDX SBOM
+        id: sbom
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ${{ env.VERIFIER_IMAGE }}
+          subject-digest: ${{ env.VERIFIER_DIGEST }}
+          sbom-path: ${{ github.workspace }}/artifacts/azure-verifier-attested/sbom.cdx.json
+          push-to-registry: true
+          create-storage-record: false
+
+      - name: Install checksum-verified keyless cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6
+        with:
+          cosign-release: "v3.1.3"
+
+      - name: Sign and verify exact protected verifier digest
+        shell: bash
+        run: |
+          set -euo pipefail
+          reference="${VERIFIER_IMAGE}@${VERIFIER_DIGEST}"
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release-azure-key-vault-verifier-image.yml@${GITHUB_REF}"
+          issuer="https://token.actions.githubusercontent.com"
+          cosign sign --yes "${reference}"
+          cosign verify \
+            --certificate-oidc-issuer "${issuer}" \
+            --certificate-identity "${identity}" \
+            "${reference}" \
+            > artifacts/azure-verifier-attested/cosign-verification.txt
+          printf '%s\n' "${identity}" > artifacts/azure-verifier-attested/cosign-certificate-identity.txt
+
+      - name: Install checksum-pinned GitHub CLI for attestation verification
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="2.97.0"
+          archive="gh_${version}_linux_amd64.tar.gz"
+          archive_expected="a2c9b8497e1f85b1ad0dfcb78b5a622e098801b8e461e459e88e1ee12f018112"
+          binary_expected="141507c337e8b202ad398550c3b73d72f5af92e86f71665214538a81efd4c409"
+          curl --fail --silent --show-error --location \
+            --proto '=https' \
+            --proto-redir '=https' \
+            --tlsv1.2 \
+            "https://github.com/cli/cli/releases/download/v${version}/${archive}" \
+            --output "${archive}"
+          echo "${archive_expected}  ${archive}" | sha256sum --check --strict
+          tar --extract --gzip --file "${archive}"
+          echo "${binary_expected}  gh_${version}_linux_amd64/bin/gh" | sha256sum --check --strict
+          sudo install --mode 0755 "gh_${version}_linux_amd64/bin/gh" /usr/local/bin/gh
+          echo "${binary_expected}  /usr/local/bin/gh" | sha256sum --check --strict
+          test "$(stat --format='%u:%g:%a:%F' /usr/local/bin/gh)" = "0:0:755:regular file"
+          /usr/local/bin/gh version | grep --fixed-strings "gh version ${version} "
+          printf '%s\n' '/usr/local/bin' >> "${GITHUB_PATH}"
+
+      - name: Verify current and registry-published protected verifier attestations
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROVENANCE_BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+          SBOM_BUNDLE: ${{ steps.sbom.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          echo "141507c337e8b202ad398550c3b73d72f5af92e86f71665214538a81efd4c409  /usr/local/bin/gh" | sha256sum --check --strict
+          test "$(stat --format='%u:%g:%a:%F' /usr/local/bin/gh)" = "0:0:755:regular file"
+          /usr/local/bin/gh version | grep --fixed-strings "gh version 2.97.0 "
+          signer_workflow="${GITHUB_SERVER_URL#https://}/${GITHUB_REPOSITORY}/.github/workflows/release-azure-key-vault-verifier-image.yml"
+          mkdir -p artifacts/azure-verifier-attested/attestations
+          verify() {
+            local name="$1"
+            local predicate="$2"
+            local bundle="$3"
+            [[ -n "${bundle}" && -f "${bundle}" ]]
+            /usr/local/bin/gh attestation verify "oci://${VERIFIER_IMAGE}@${VERIFIER_DIGEST}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --bundle "${bundle}" \
+              --predicate-type "${predicate}" \
+              --signer-workflow "${signer_workflow}" \
+              --source-ref "${SOURCE_REF}" \
+              --source-digest "${SOURCE_COMMIT}" \
+              --deny-self-hosted-runners \
+              --format json \
+              > "artifacts/azure-verifier-attested/attestations/${name}-current-verification.json"
+            /usr/local/bin/gh attestation verify "oci://${VERIFIER_IMAGE}@${VERIFIER_DIGEST}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --bundle-from-oci \
+              --predicate-type "${predicate}" \
+              --signer-workflow "${signer_workflow}" \
+              --source-ref "${SOURCE_REF}" \
+              --source-digest "${SOURCE_COMMIT}" \
+              --deny-self-hosted-runners \
+              --format json \
+              > "artifacts/azure-verifier-attested/attestations/${name}-registry-verification.json"
+            cp --no-clobber "${bundle}" "artifacts/azure-verifier-attested/attestations/${name}.bundle.json"
+          }
+          verify provenance "https://slsa.dev/provenance/v1" "${PROVENANCE_BUNDLE}"
+          verify sbom "https://cyclonedx.org/bom" "${SBOM_BUNDLE}"
+
+      - name: Create immutable protected verifier release inventory
+        shell: bash
+        env:
+          CERTIFICATE_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/release-azure-key-vault-verifier-image.yml@${{ github.ref }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+
+          root = Path("artifacts/azure-verifier-attested")
+          evidence = {}
+          for path in sorted(root.rglob("*")):
+              if path.is_file() and path.name not in {"release-inventory.json", "release-inventory.json.sha256"}:
+                  payload = path.read_bytes()
+                  evidence[path.relative_to(root).as_posix()] = {
+                      "length": len(payload),
+                      "sha256": hashlib.sha256(payload).hexdigest(),
+                  }
+          inventory = {
+              "schema": "coding-agent-azure-key-vault-release-verifier-inventory/v1",
+              "imageReference": f'{os.environ["VERIFIER_IMAGE"]}@{os.environ["VERIFIER_DIGEST"]}',
+              "sourceCommit": os.environ["SOURCE_COMMIT"],
+              "sourceRef": os.environ["SOURCE_REF"],
+              "sourceCreatedAtUtc": os.environ["SOURCE_CREATED"],
+              "releaseVersion": os.environ["RELEASE_VERSION"],
+              "certificateIdentity": os.environ["CERTIFICATE_IDENTITY"],
+              "evidence": evidence,
+          }
+          output = root / "release-inventory.json"
+          with output.open("x", encoding="utf-8", newline="\n") as stream:
+              json.dump(inventory, stream, indent=2, sort_keys=True)
+              stream.write("\n")
+          digest = hashlib.sha256(output.read_bytes()).hexdigest()
+          (root / "release-inventory.json.sha256").write_text(
+              f"{digest}  release-inventory.json\n",
+              encoding="ascii",
+              newline="\n",
+          )
+          PY
+
+      - name: Sign and verify immutable protected verifier release inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          root="artifacts/azure-verifier-attested"
+          inventory="${root}/release-inventory.json"
+          bundle="${root}/release-inventory.cosign.bundle.json"
+          signature="${root}/release-inventory.cosign.signature.txt"
+          verification="${root}/release-inventory.cosign-verification.txt"
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release-azure-key-vault-verifier-image.yml@${GITHUB_REF}"
+          issuer="https://token.actions.githubusercontent.com"
+          (
+            cd "${root}"
+            sha256sum --check --strict release-inventory.json.sha256
+          )
+          cosign sign-blob --yes \
+            --bundle "${bundle}" \
+            "${inventory}" \
+            > "${signature}"
+          cosign verify-blob \
+            --bundle "${bundle}" \
+            --certificate-oidc-issuer "${issuer}" \
+            --certificate-identity "${identity}" \
+            "${inventory}" \
+            > "${verification}"
+          (
+            cd "${root}"
+            sha256sum --check --strict release-inventory.json.sha256
+          )
+
+      - name: Publish immutable protected verifier reference
+        shell: bash
+        run: |
+          {
+            echo "## Azure Key Vault release verifier"
+            echo
+            echo "Image: \`${VERIFIER_IMAGE}@${VERIFIER_DIGEST}\`"
+            echo
+            echo "Copy the exact digest reference and certificate identity from the attested inventory into the protected production verification environment. Never configure a tag."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Upload attested protected verifier inventory and release evidence
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: azure-verifier-attested-inventory-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/azure-verifier-attested/
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 90
+
+      - name: Log out from GHCR after attestation publication
+        if: always()
+        shell: bash
+        run: docker logout ghcr.io
