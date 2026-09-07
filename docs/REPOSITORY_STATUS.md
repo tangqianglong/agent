@@ -38,7 +38,52 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round467
+## Latest local verification: round468
+
+This development revision replaces the two unavailable CI SQL Server image
+references with the exact existing deployment-tooling CU26 release and digest.
+Deployment image references, runtime code, SQL/TLS requirements, credentials,
+workflow permissions, signing conditions and dependency lockfiles are unchanged.
+See `CI_SQL_SERVER_IMAGE.md` for the official registry evidence and its limits.
+
+- Actual hosted round467 run 34103329273 failed before checkout: the old SQL
+  digest returned `MANIFEST_UNKNOWN`. Official MCR independently returned 404.
+  The existing CU26 digest and explicit tag returned identical manifest bytes;
+  the manifest and config hashes, lengths and linux/amd64 identity matched.
+  Metadata checks are not a live image pull, signature or vulnerability scan.
+- Four new actual-file regression cases cover the two SQL CI services and both
+  existing Kubernetes SQL tooling references. Unfixed baseline: 6 tests, 4 passed
+  and exactly the two new workflow cases failed. The two existing workflow
+  assertions now require the full reviewed image identity rather than a prefix.
+  The unchanged new test cases plus those two assertions now pass: 6 of 6.
+- Strict `--locked-mode --force` restore and Release build passed, with 0 warnings
+  and 0 errors. Direct/transitive NuGet audit covered 23 projects and returned
+  no vulnerable rows. All 23 dependency lockfiles retain their prior hashes.
+- Full Unit: 5,365 total; 5,347 passed, 14 failed and 4 individually NotExecuted.
+  All 5,361 inherited (test name, outcome, error message) tuples match round467
+  exactly as multisets. All four added tests pass. Protected catalog tests retain
+  26 cases / 14 failures and the protected source hash is unchanged.
+- The same 68 scoped Integration cases passed with unchanged tuples. The 24
+  inherited Windows TLS Integration failures remain unresolved and were not
+  retried. This scoped run is not a full Integration acceptance result.
+- Relevant Python workflow/admission/runtime-state suites: 188 cases, 184 passed,
+  4 existing symbolic-link skips. These skips are not counted as passed.
+  Actual-file release/submission/shell/runtime-state contracts, NuGet boundary,
+  Replay, text hygiene and formatting of the changed C# files passed.
+- Windows Kubernetes render/schema/security Gate passed: 56 valid resources,
+  0 invalid/errors/skipped and no kube-linter findings. These remain local
+  checks, not Kubernetes cluster or SQL service acceptance.
+
+The previous hosted round467 run reached terminal failure. CodeQL source checkout,
+restore and instrumented build passed, but Analyze and upload CodeQL SARIF failed:
+GitHub reported that Code scanning is not enabled for this repository. This is
+an unresolved repository-feature blocker, not evidence that code scanning passed.
+No scanning requirement, permissions, repository visibility or paid feature was
+changed to bypass it. The new branch's hosted SQL pull/container initialization
+and subsequent Gates must be observed separately after push; no remote success
+is asserted by these local results. No release workflow was dispatched.
+
+## Previous local verification: round467
 
 This development revision hardens automatic `DotnetTool.TestAsync` project
 admission: bounded no-follow reads, complete discovery before any dispatch,

@@ -125,7 +125,7 @@ public sealed class ProductionWorkflowContractTests
         AssertAppearsBefore(workflow, hygieneCommand, "- name: Verify formatting");
         Assert.Contains("python3 tools/ci/validate_nuget_restore_boundary.py .", workflow, StringComparison.Ordinal);
         Assert.Contains("dotnet restore CodingAgent.slnx --nologo --configfile NuGet.Config --locked-mode", workflow, StringComparison.Ordinal);
-        Assert.Contains("mcr.microsoft.com/mssql/server:2022-latest@sha256:", workflow, StringComparison.Ordinal);
+        Assert.Contains(ProductionSqlServerImageAdmissionTests.ApprovedImage, workflow, StringComparison.Ordinal);
         Assert.Contains("dotnet list CodingAgent.slnx package --vulnerable --include-transitive --format json", workflow, StringComparison.Ordinal);
         Assert.Contains("dotnet format CodingAgent.slnx --verify-no-changes --no-restore", workflow, StringComparison.Ordinal);
         Assert.Contains("dotnet build CodingAgent.slnx --configuration Release --no-restore --nologo -warnaserror", workflow, StringComparison.Ordinal);
@@ -1557,7 +1557,7 @@ public sealed class ProductionWorkflowContractTests
         Assert.Contains("SemVer tag without build metadata", qualityGate, StringComparison.Ordinal);
         Assert.Contains("${#release_version} > 128", qualityGate, StringComparison.Ordinal);
         AssertAppearsBefore(qualityGate, "- name: Require protected immutable SemVer tag", "- name: Check out source");
-        Assert.Contains("mcr.microsoft.com/mssql/server:2022-latest@sha256:", qualityGate, StringComparison.Ordinal);
+        Assert.Contains(ProductionSqlServerImageAdmissionTests.ApprovedImage, qualityGate, StringComparison.Ordinal);
         Assert.Contains("dotnet list CodingAgent.slnx package --vulnerable --include-transitive --format json", qualityGate, StringComparison.Ordinal);
         Assert.Contains("dotnet format CodingAgent.slnx --verify-no-changes --no-restore", qualityGate, StringComparison.Ordinal);
         Assert.Contains("dotnet build CodingAgent.slnx --configuration Release --no-restore --nologo -warnaserror", qualityGate, StringComparison.Ordinal);
