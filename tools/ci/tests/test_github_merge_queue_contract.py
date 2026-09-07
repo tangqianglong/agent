@@ -298,7 +298,7 @@ class GitHubMergeQueueContractTests(unittest.TestCase):
 
     def test_rejects_aggregate_checkout_action_network_or_error_suppression(self) -> None:
         additions = (
-            "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n",
+            "      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n",
             "      - run: curl https://example.invalid/\n",
             "      - run: echo ignored\n        continue-on-error: true\n",
         )

@@ -1096,7 +1096,7 @@ public sealed class ProductionWorkflowContractTests
         Assert.DoesNotContain("    container:", attest, StringComparison.Ordinal);
         Assert.DoesNotContain("    services:", attest, StringComparison.Ordinal);
 
-        Assert.Contains("actions/checkout@11d5960a326750d5838078e36cf38b85af677262", checkout, StringComparison.Ordinal);
+        Assert.Contains("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", checkout, StringComparison.Ordinal);
         Assert.Contains("ref: ${{ github.sha }}", checkout, StringComparison.Ordinal);
         Assert.Contains("fetch-depth: 1", checkout, StringComparison.Ordinal);
         Assert.Contains("persist-credentials: false", checkout, StringComparison.Ordinal);
@@ -1301,21 +1301,21 @@ public sealed class ProductionWorkflowContractTests
                 "Cryptographically verify exact GitHub attestation identity",
                 1,
                 "fc258c9082d501971ca04256ba5ba91d0d2b58358c08760229a40bd3fd9a9ceb",
-                "9069250216683ee46b1669f0b970563c3254f043b0f4178552b01ea0ce90523c"),
+                "348643ee969068c0039a499002f531385c178a79bde31045c8b392b8a4264d20"),
             (
                 "production-ci.yml",
                 "attest-llm-token-reservation-recovery",
                 "Cryptographically verify exact LLM recovery GitHub attestation identity",
                 1,
                 "e542817c3347b91723300ea0b2d497308c59f5c1c321aaf01d75e57fa46dc5c1",
-                "d053d4a7eac8e8b83064eda5db0689ff54f2a90e00b793f4d78151d16ed2c1d1"),
+                "9fafb8de55f8441f7117cbf4cb45c8658ebf58ec7b98d14d7e618774b0f8e085"),
             (
                 "publish-evaluation-fixture-registry.yml",
                 "publish",
                 "Cryptographically verify exact GitHub attestation identity",
                 1,
                 "5f5a9ac6de4a6fbe63ef973460c9ccd5d44bad74ae61651681e166da6e27ba31",
-                "77d379e3a12bdf1fe17a3a92a88f3dd9747f3e775e597f226a892c6ad7790c1b"),
+                "5c37bf5439d2ac8b315f9a5c1312567a50a02f9075c4d6a191c4873f3e90e54f"),
             (
                 "release-image.yml",
                 "sign",
@@ -1329,7 +1329,7 @@ public sealed class ProductionWorkflowContractTests
                 "Verify current and registry-published CSI probe attestations",
                 2,
                 "47b8cf88b0450c500bb48a6e2c43ebe0c592c20acf7b610134082cd37b3f8eb6",
-                "89c5b468cc9e3dd0478d632ea9bd64a9b3fd3a83252d6c4a4ce26d0666cf2eeb"),
+                "70c30033dcca93115082a79aec86f5cd1f2387c29f618b24f6c6bdc3b557f32d"),
             (
                 "release-azure-key-vault-verifier-image.yml",
                 "attest_sign",
@@ -2116,7 +2116,7 @@ public sealed class ProductionWorkflowContractTests
     {
         const string installerSha256 = "a29d7d3eba9d436487e0c0989afea5980db28fe61e22ecf5d0fe68eaa2492607";
         const string extractorSha256 = "c053fa468ac28351510189022c236e7b25d644f01027b8e76788bec43b9d8485";
-        const string validatorSha256 = "41429139fcf5ec8c6b168ee232a410940baf993b4f42b8310b9fa685cc2f7fa4";
+        const string validatorSha256 = "8fbc9cef4cc34aa1a6d4bb285fb86e6519da0885d72a14364990eb7516876a7d";
         const string downloadAction = "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c";
         var root = RepositoryTestPaths.FindRepositoryRoot();
         var installerPath = Path.Combine(root, "tools", "ci", "install_verified_trivy.sh");
@@ -2829,8 +2829,8 @@ public sealed class ProductionWorkflowContractTests
         Assert.Contains("contents: read", publish, StringComparison.Ordinal);
         Assert.Contains("id-token: write", publish, StringComparison.Ordinal);
 
-        Assert.Contains("actions/checkout@11d5960a326750d5838078e36cf38b85af677262", workflow, StringComparison.Ordinal);
-        Assert.Contains("actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9", workflow, StringComparison.Ordinal);
+        Assert.Contains("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", workflow, StringComparison.Ordinal);
+        Assert.Contains("actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68", workflow, StringComparison.Ordinal);
         Assert.Contains("actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c", workflow, StringComparison.Ordinal);
         Assert.Contains("actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a", workflow, StringComparison.Ordinal);
         Assert.Contains("actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6", workflow, StringComparison.Ordinal);
@@ -3335,9 +3335,9 @@ public sealed class ProductionWorkflowContractTests
         Assert.DoesNotContain("        shell: bash\n", codeQlJob, StringComparison.Ordinal);
         Assert.Contains("-${{ github.run_attempt }}-codeql-analysis/packages\n", codeQlJob, StringComparison.Ordinal);
         Assert.Contains("-${{ github.run_attempt }}-codeql-analysis/http-cache\n", codeQlJob, StringComparison.Ordinal);
-        Assert.Contains("actions/checkout@11d5960a326750d5838078e36cf38b85af677262", codeQlJob, StringComparison.Ordinal);
+        Assert.Contains("actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1", codeQlJob, StringComparison.Ordinal);
         Assert.Contains("          persist-credentials: false\n", codeQlJob, StringComparison.Ordinal);
-        Assert.Contains("actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9", codeQlJob, StringComparison.Ordinal);
+        Assert.Contains("actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68", codeQlJob, StringComparison.Ordinal);
         Assert.Contains("          global-json-file: global.json\n", codeQlJob, StringComparison.Ordinal);
         Assert.Contains($"github/codeql-action/init@{codeQlSha}", codeQlJob, StringComparison.Ordinal);
         Assert.Contains($"github/codeql-action/analyze@{codeQlSha}", codeQlJob, StringComparison.Ordinal);
@@ -4320,7 +4320,7 @@ public sealed class ProductionWorkflowContractTests
         }
 
         const string setupDotnet =
-            "actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9";
+            "actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68";
         const string validatorStep =
             "      - name: Validate deterministic .NET SDK identity\n" +
             "        run: python3 tools/ci/validate_dotnet_sdk_identity.py .\n\n";

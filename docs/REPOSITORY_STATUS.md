@@ -38,7 +38,87 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round500
+## Latest local verification: round501
+
+This development revision moves the existing checkout and .NET setup Actions to
+reviewed immutable commits whose official metadata declares native Node24. It
+responds to the actual hosted497 warning about Node20 Actions being forced onto
+Node24; it does not establish successful hosted execution or fix unrelated CI
+failures. Official release and pinned-file metadata was observed at
+2026-09-07T22:42:36.473896+00:00 and subsequently checked locally against Git blob
+identities, byte lengths and SHA-256 digests. No upstream action code was run
+locally to obtain this evidence.
+
+- `actions/checkout` v7.0.1 (published 2026-07-20):
+  `3d3c42e5aac5ba805825da76410c181273ba90b1`.
+- `actions/setup-dotnet` v6.0.0 (published 2026-07-16):
+  `a98b56852c35b8e3190ac28c8c2271da59106c68`.
+- Six workflows contain exactly 15 checkout and 6 setup-dotnet calls. Reverse
+  substitution reconstructs every parent workflow byte. No trigger, source ref,
+  permission, environment, runner, credential setting, signing/release step or
+  default-branch policy changed. The new checkout unsafe-PR opt-in and insecure
+  Node-version opt-in remain absent. Release definitions were edited as source;
+  no release, signing, attestation or deployment was dispatched.
+- The official Node24 documentation requires runner >=2.327.1. Checkout's newer
+  credential storage requires >=2.329.0 for authenticated Git from Docker
+  container actions. These declared requirements and metadata are not live
+  runner acceptance. Workflow credential-persistence controls remain unchanged.
+- Ten existing validator/test consumers received only exact Action SHA-literal
+  replacements. Derived bindings also needed one Trivy validator digest, four
+  complete attestation-job digests, and the restricted signer-workflow policy
+  digest. Each binds precisely the reviewed source, not an ignored mismatch.
+  All other assertion, equality-check and validator bytes are unchanged. Verifier
+  steps, authority checks, certificates and production-acceptance rules were not
+  relaxed; no live evidence was signed or accepted under the revised binding.
+- Six new actual-workflow regression cases assert exact immutable pins, expected
+  call counts and absence of unsafe opt-ins. Initial red: 58=47passed/11failed;
+  it also caught the Trivy validator digest dependency. After updating that exact
+  digest, reviewed red: 58=48passed/10failed, including all six new cases and four
+  migrated existing pin assertions. Initial final: 58=57passed/1failed, exposing
+  complete attestation-job digest bindings. These failures are retained. After
+  reviewed binding updates, final and repeat are both **58passed**. The new test
+  file was byte-identical throughout; existing tests changed only expected
+  immutable identity literals, never assertion logic or failure handling.
+- Strict `--locked-mode --force` restore and Release build passed. Complete Unit:
+  **5763=5744passed/14failed/5skipped**. Unchanged selected Integration:
+  **1429=909passed/520skipped**. The exact test-name/outcome/error-message multiset
+  equals round500 plus six new passing cases. No additional full-suite rerun was
+  used to hide a failure. Historical allocation failures remain unresolved
+  causally even though no new regression appeared in this run.
+- Full format, 19 applicable Gates and five additional source contracts passed.
+  Nine relevant Python mutation suites: **367=360passed/7skipped**. These skips
+  are not passes, and this is not the full Python suite. This round did not run
+  the native workflow-linter installer or actual Kubernetes cluster acceptance.
+- Direct/transitive NuGet vulnerability audit covered all **23 projects**, with
+  zero vulnerable rows; all **23 lockfiles**, protected files and Replay remain
+  unchanged. Comparison verified 47 command records and 1275 final build inputs.
+  Three post-document Gates and the source-upload review are separate checks.
+  The unchanged v1 diagnostic export matches raw TRX hashes, lengths and result
+  multiplicities. ParentSHA/501/1 is synthetic local provenance, not GitHub or
+  checkpoint authority.
+
+Hosted497 run34163852116/attempt1 was authoritatively observed completed/failure
+at 2026-09-07T22:32:08.803600+00:00. Mandatory SQL tests, private-payload-free
+diagnostic projection, Linux evaluation custody upload, CodeQL SARIF upload and
+the aggregate production gate failed. CodeQL explicitly reported code scanning
+not enabled for this repository; no settings or paid features were changed to
+bypass it. The one bounded497 signed-log fetch failed without a TLS workaround,
+so actual CHECK definitions remain unavailable. SQL admission was not modified
+on guesses, denied diagnostic work was not reopened, and the unavailable494log
+was not retried. A separate proposed replay-error privacy write was rejected
+before process startup: no changes or tests from that scope occurred, no exploit
+was demonstrated, and that scope remains parked without alternative execution.
+
+The 14 inherited Unit failures, protected catalog/formatter issues, historical
+495/498 allocation incidents, SQL permission/disk issues, earlier full Python
+failures and 24 Windows TLS failures remain unresolved. GitHub/Azure/Kubernetes/
+SQL/OIDC/Sigstore/GHCR live acceptance is incomplete. A source push, successful
+local contract subset or a diagnostic export cannot make production accepted.
+Only CRM integration is paused; no CRM/main-API/Node integration was touched.
+
+**repository/local contract NOT passed; live production acceptance pending**
+
+## Previous local verification: round500
 
 Round500 removes proportional intermediate significand strings from count-only
 canonical numeric normalization. The validated raw token is sliced into integer

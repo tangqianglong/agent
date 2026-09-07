@@ -142,7 +142,7 @@ jobs:
     steps:
       # v4, pinned to an immutable commit rather than a mutable marketplace tag.
       - name: Check out source
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -164,7 +164,7 @@ jobs:
         run: python3 tools/ci/validate_dotnet_sdk_identity.py .
 
       - name: Install .NET SDK
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
         with:
           global-json-file: global.json
 
@@ -815,7 +815,7 @@ jobs:
       NUGET_HTTP_CACHE_PATH: ${{ github.workspace }}/.coding-agent-nuget-${{ github.run_id }}-${{ github.run_attempt }}-codeql-analysis/http-cache
     steps:
       - name: Check out source without credential persistence for CodeQL
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -826,7 +826,7 @@ jobs:
         run: python3 tools/ci/validate_dotnet_sdk_identity.py .
 
       - name: Install .NET SDK for CodeQL
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
         with:
           global-json-file: global.json
 
@@ -953,7 +953,7 @@ jobs:
     steps:
       # v4, pinned to an immutable commit.
       - name: Check out trusted publication policy
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -1101,7 +1101,7 @@ jobs:
     steps:
       # v4, pinned to an immutable commit. The protected policy checkout is bound to the triggering commit.
       - name: Check out trusted LLM recovery publication policy
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 1

@@ -42,7 +42,7 @@ EXPECTED_CODEQL_JOB = '''  codeql-analysis:
       NUGET_HTTP_CACHE_PATH: ${{ github.workspace }}/.coding-agent-nuget-${{ github.run_id }}-${{ github.run_attempt }}-codeql-analysis/http-cache
     steps:
       - name: Check out source without credential persistence for CodeQL
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
@@ -53,7 +53,7 @@ EXPECTED_CODEQL_JOB = '''  codeql-analysis:
         run: python3 tools/ci/validate_dotnet_sdk_identity.py .
 
       - name: Install .NET SDK for CodeQL
-        uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9
+        uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68
         with:
           global-json-file: global.json
 

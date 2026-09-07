@@ -190,7 +190,7 @@ def validate_signer_workflow(root: Path, expected_sha256: str) -> None:
         "      attestations: write # Required only to create the GitHub artifact attestation bundle.\n",
         "      contents: read # Required only to check out the exact signer commit.\n",
         "      id-token: write # Required only for GitHub-hosted Sigstore keyless signing.\n",
-        "uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
         "uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c",
         "uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6",
         "uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a",

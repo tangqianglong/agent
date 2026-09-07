@@ -37,7 +37,7 @@
   },
   "signer": {
     "workflowPath": ".github/workflows/attest-restricted-workspace-materialization-live-evidence.yml",
-    "workflowSha256": "81681ea23280f70759e72d1f3302f4f19920358d38121bbae8e3e61740a4fbb5",
+    "workflowSha256": "e6e9226918ef119ed87c09773eb2bdc2a559f5155c1503d8313f94b6943cf6de",
     "workflowName": "Attest restricted-workspace materialization live evidence",
     "jobId": "attest-live-evidence",
     "environment": "production-restricted-workspace-materialization-live-evidence",

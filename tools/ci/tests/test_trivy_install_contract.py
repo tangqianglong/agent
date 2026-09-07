@@ -88,7 +88,7 @@ class TrivyInstallContractTests(unittest.TestCase):
         self.mutate(
             ".github/workflows/release-image.yml",
             "      - name: Log in to GHCR for signing\n",
-            "      - name: Unsafe checkout\n        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262\n\n      - name: Log in to GHCR for signing\n",
+            "      - name: Unsafe checkout\n        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n\n      - name: Log in to GHCR for signing\n",
         )
         self.assert_rejected("no-checkout isolation drifted")
 

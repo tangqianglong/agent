@@ -72,11 +72,11 @@ EXPECTED_VERIFIER_STEPS = {
     ),
 }
 EXPECTED_VERIFIER_JOBS = {
-    ("production-ci.yml", "attest-event-archive-restore"): "9069250216683ee46b1669f0b970563c3254f043b0f4178552b01ea0ce90523c",
-    ("production-ci.yml", "attest-llm-token-reservation-recovery"): "d053d4a7eac8e8b83064eda5db0689ff54f2a90e00b793f4d78151d16ed2c1d1",
-    ("publish-evaluation-fixture-registry.yml", "publish"): "77d379e3a12bdf1fe17a3a92a88f3dd9747f3e775e597f226a892c6ad7790c1b",
+    ("production-ci.yml", "attest-event-archive-restore"): "348643ee969068c0039a499002f531385c178a79bde31045c8b392b8a4264d20",
+    ("production-ci.yml", "attest-llm-token-reservation-recovery"): "9fafb8de55f8441f7117cbf4cb45c8658ebf58ec7b98d14d7e618774b0f8e085",
+    ("publish-evaluation-fixture-registry.yml", "publish"): "5c37bf5439d2ac8b315f9a5c1312567a50a02f9075c4d6a191c4873f3e90e54f",
     ("release-image.yml", "sign"): "4d28d09dde955412096c07154166c8999fb3e00178f5d9b51ad6e179e49dcda8",
-    ("release-csi-probe-image.yml", "attest_inventory"): "89c5b468cc9e3dd0478d632ea9bd64a9b3fd3a83252d6c4a4ce26d0666cf2eeb",
+    ("release-csi-probe-image.yml", "attest_inventory"): "70c30033dcca93115082a79aec86f5cd1f2387c29f618b24f6c6bdc3b557f32d",
     ("release-azure-key-vault-verifier-image.yml", "attest_sign"): "53f37f9081f5c404e4230d0821a2086ab2459bd2da23ee0e9e730a0c46b457a9",
     ("verify-azure-key-vault-release.yml", "verify"): "9205cf8ae9b2f25bbf678306d0e31392ae9071a246d2182f6f6ce7962a0e4e53",
 }

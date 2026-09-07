@@ -18,7 +18,7 @@ EXTRACTOR_SHA256 = "c053fa468ac28351510189022c236e7b25d644f01027b8e76788bec43b9d
 INSTALLER_SHA256 = "a29d7d3eba9d436487e0c0989afea5980db28fe61e22ecf5d0fe68eaa2492607"
 UPLOAD_ACTION = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a"
 DOWNLOAD_ACTION = "actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c"
-CHECKOUT_ACTION = "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+CHECKOUT_ACTION = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 
 WORKFLOWS = (
     ".github/workflows/production-ci.yml",

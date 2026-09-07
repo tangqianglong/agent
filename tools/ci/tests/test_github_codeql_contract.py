@@ -123,7 +123,7 @@ class GitHubCodeQLContractTests(unittest.TestCase):
         for old, new in (
             ("          persist-credentials: false\n", "          persist-credentials: true\n"),
             (
-                "actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9",
+                "actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68",
                 "actions/setup-dotnet@v5",
             ),
             ("          global-json-file: global.json\n", "          dotnet-version: 10.x\n"),
