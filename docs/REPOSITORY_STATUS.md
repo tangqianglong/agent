@@ -38,7 +38,51 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round474
+## Latest local verification: round475
+
+This revision repairs a separately observed Linux dependency-graph defect. The
+round472 hosted `ProjectIndexerTests` result expected `Sample.csproj` but received
+`tests/../Sample.csproj` from a backslash `ProjectReference Include`. The analyzer
+now translates both logical Include separators before native full-path/dot-segment
+resolution. It does not rewrite the physical repository root, reopen references,
+load imports, evaluate MSBuild properties/tasks, or change cached admitted XML,
+sensitive-content admission, no-follow reads, bounds or snapshot hashes. See
+`docs/PROJECT_REFERENCE_PATHS.md`. All other analyzer methods and the complete
+round474 `SafeFileAccess` implementation are byte-unchanged.
+
+- Twelve new cases cover public-index mixed separators, dot segments, nested paths,
+  spaces/Unicode, deduplication, cached XML without reopening/evaluation and source
+  ordering. Unix fixtures exercise a literal backslash in the physical root.
+  Windows baseline: 13 = 12 passed / one new source-contract failure. This is not
+  claimed as Unix runtime red; the inherited actual hosted result is the runtime
+  evidence. Fixed index/file/discovery suite: 170 passed, including all 12 new cases.
+- Full Unit: 5,446 = 5,428 passed / 14 failed / four NotExecuted. All 5,434 inherited
+  (name, outcome, error message) tuples exactly match round474; only 12 new passes
+  were added. Protected catalog remains 26 cases / 14 failures and its source hash
+  is unchanged. Raw Unit exit 1 is retained. The same 68 scoped Integration cases
+  passed with identical inherited tuples; no local real SQL acceptance is claimed.
+- Strict `--locked-mode --force` restore, Release build (zero warnings/errors),
+  whole-solution format, NuGet direct/transitive audit (23 projects, zero vulnerable
+  rows), unchanged 23 locks and Replay, NuGet/text/runtime/submission/shell Gates
+  passed. Windows manifests: 56 valid, zero invalid/errors/skips; all seven artifact
+  lengths/hashes match. This is not cluster admission or deployment acceptance.
+- Selected Python workflow tests: 188 = 184 passed / four skipped; recovery and
+  publication contracts: 92 = 91 passed / one skipped. Recorded inputs stayed stable.
+  One wrongly named submission Gate invocation failed with missing-file exit 2;
+  its raw result is retained. The actual existing Gate was inspected and passed,
+  without changing its implementation. No full Python rerun or TLS-specific retry.
+
+Actual earlier GitHub validations are still pending in the retained observations:
+round474 observation03 / run34125616022, and round473 observation11 /
+run34123240860. The latter's CodeQL job already failed because code scanning is not
+enabled. Historical observations are pinned to their exact old revisions, independent
+of this checkout; no rerun, requirement bypass or repository setting change occurred.
+The new repair likewise needs actual Unix/macOS hosted/runtime acceptance. Existing
+catalog/TLS/Python failures and all external production acceptance gaps remain open.
+
+repository/local contract NOT passed; live production acceptance pending
+
+## Prior local verification: round474
 
 This revision repairs an actual Linux safe-read admission gap: the retained
 round472 hosted log shows all four locked-file test-discovery variants dispatching

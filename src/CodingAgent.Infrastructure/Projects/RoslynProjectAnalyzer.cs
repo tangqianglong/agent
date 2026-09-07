@@ -350,7 +350,10 @@ internal sealed class RoslynProjectAnalyzer(AgentOptions options)
     {
         if (string.IsNullOrWhiteSpace(include)) return string.Empty;
         var projectDirectory = Path.GetDirectoryName(Path.Combine(root, projectRelativePath)) ?? root;
-        var fullPath = Path.GetFullPath(Path.Combine(projectDirectory, include));
+        // MSBuild Include accepts both separators; resolve dot segments only after translating
+        // that logical path. Do not rewrite root: backslashes can be literal Unix directory names.
+        var includePath = include.Replace('\\', Path.DirectorySeparatorChar).Replace('/', Path.DirectorySeparatorChar);
+        var fullPath = Path.GetFullPath(Path.Combine(projectDirectory, includePath));
         return Path.GetRelativePath(root, fullPath).Replace('\\', '/');
     }
 
