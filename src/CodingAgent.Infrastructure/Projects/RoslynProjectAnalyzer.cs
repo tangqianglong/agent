@@ -31,6 +31,10 @@ internal sealed class RoslynProjectAnalyzer(AgentOptions options)
 
     public async Task EnrichAsync(ProjectIndex index, CancellationToken cancellationToken)
     {
+        var remainingSourceCharacters = options.MaxSemanticSourceCharacters;
+        ArgumentOutOfRangeException.ThrowIfLessThan(remainingSourceCharacters, 1, nameof(options.MaxSemanticSourceCharacters));
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(remainingSourceCharacters,
+            AgentOptions.MaximumSemanticSourceCharacters, nameof(options.MaxSemanticSourceCharacters));
         BuildProjectDependencyGraph(index);
 
         var sourceFiles = index.Files
@@ -56,6 +60,11 @@ internal sealed class RoslynProjectAnalyzer(AgentOptions options)
             SensitiveFilePolicy.EnsureContentAllowedForModelRead(safeFile.Content);
             if (!string.Equals(TextContentHasher.Compute(safeFile.Content), file.ContentHash, StringComparison.Ordinal))
                 throw new IOException("Semantic source content changed after indexing; rebuild the project index.");
+            // Display truncation is not a bound on Roslyn's retained full source. Charge the
+            // admitted decoded snapshot before parsing; subtraction cannot overflow or wrap.
+            if (safeFile.Content.Length > remainingSourceCharacters)
+                throw new IOException("Semantic source text exceeds the configured character budget; reduce the project scope or increase Agent:MaxSemanticSourceCharacters.");
+            remainingSourceCharacters -= safeFile.Content.Length;
             syntaxTrees.Add(CSharpSyntaxTree.ParseText(
                 safeFile.Content,
                 CSharpParseOptions.Default.WithLanguageVersion(LanguageVersion.Preview),

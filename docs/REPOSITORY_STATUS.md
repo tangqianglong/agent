@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-07 UTC (latest verification observed 2026-09-07T23:39:33.123412+00:00).
+Updated: 2026-09-07 UTC (latest verification observed 2026-09-07T23:53:41.532277+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,66 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round503
+## Latest local verification: round504
+
+Verification observed 2026-09-07T23:53:41.532277+00:00. This revision closes a full semantic-source
+admission gap: prompt indexing counts truncated display text, whereas Roslyn
+rereads complete admitted C# snapshots and retains their syntax trees. The prompt
+character budget therefore did not bound aggregate full source submitted to the
+semantic parser. Reproductions used small synthetic inputs, not memory exhaustion
+or an attack against a live service.
+
+- Add `Agent:MaxSemanticSourceCharacters` (environment setting
+  `Agent__MaxSemanticSourceCharacters`), default8,000,000, valid1..50,000,000
+  decoded UTF16 code units per indexing invocation. Its default is explicit in
+  the API configuration and validated at production startup. Direct analyzer
+  callers also reject invalid capacities, including an empty source index.
+- Capture the capacity once per invocation. After existing sensitive-content and
+  exact content-hash checks, charge actual decoded full source against remaining
+  capacity before `CSharpSyntaxTree.ParseText`. Subtraction cannot overflow or
+  wrap. A fixed IOException rejects excess input; no source is silently skipped,
+  truncated for parsing or returned as a partial public index. Operators must
+  narrow repository scope or deliberately provision and raise the validated
+  limit. Display truncation and full below-limit semantic behavior are unchanged.
+- This is an aggregate parsed-C#-input limit, not a bound on total processRSS,
+  parser complexity, per-file decoding allocation or concurrent indexing across
+  runs. Existing per-file byte, filesystem, sensitivity, cancellation and replay
+  boundaries remain in force; broader resource-envelope acceptance is pending.
+- Add46frozen tests:12public single/aggregate over-budget cases;12exact/spare
+  capacity controls retaining hidden-tail symbols and search;3actual decoded
+  snapshot cases ignoring cached size/display metadata;3sensitive/nonsemantic
+  exclusions;2partial-semantic-publication/invocation-isolation cases;14default,
+  startup and direct-call configuration cases. Fixtures cover UTF8/16/32 BOMs,
+  supplementary Unicode and both C# extension cases; original bytes are checked.
+  The new option/default was scaffolded before the red run, but the analyzer was
+  byte-identical to503. Red213=192pass/21fail: every expected failure reached
+  the call and observed that no exception was thrown. Final and repeat213pass
+  each. The same test file is byte-identical across red/final/repeat/full runs.
+- Strict locked restore with `--force`, Release build, full format,19applicable
+  Gates and23project direct/transitive NuGet vulnerability audit passed; zero
+  vulnerable rows. FullUnit5993=5974pass/14fail/5skip. Unchanged selected
+  Integration1429=909pass/520skip. Raw outcome/error-message multisets exactly
+  match503plus46newpassing cases. No existing failure/skip was removed or
+  suppressed. All23lockfiles, protected files and the Replay tuple are unchanged.
+-29validation command records precede this documentation update. The unchanged
+  v1 diagnostic projection matches rawTRX hashes, lengths and result multiplicities;
+  parentSHA/504/1 are synthetic local coordinates, not hosted checkpoint authority.
+  Upstream Roslyn ParseText/compilation source was consulted over verified HTTPS
+  at2026-09-07T23:49:16+00:00; URL/time/length/hash/excerpts are outside the checkout.
+- Hosted503run34170903166/attempt1 remains in_progress at
+  2026-09-07T23:51:22.080833+00:00, including mandatory SQL tests. Earlier501/502
+  observations06/04 also confirm existing mandatory jobs in_progress and failed
+  CodeQL. This change does not explain or fix their prior SQL/diagnostic/custody,
+  disabled code-scanning, historical allocation or WindowsTLS failures. No SQL
+  CHECK normalization was guessed and no job was restarted or setting changed.
+
+Post-document Gates and reviewed source-only new-branch storage are recorded
+separately. No CRM/mainAPI/Node integration, protected/denied scope, release,
+signing/deploy, merge/main mutation or duplicate local source snapshot. Generated
+output remains in the existing classified archive. Goal active/incomplete.
+**repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round503
 
 Verification observed 2026-09-07T23:39:33.123412+00:00. This revision hardens optional project
 XML dependency indexing. The previous XDocument.Parse call admitted internal DTD

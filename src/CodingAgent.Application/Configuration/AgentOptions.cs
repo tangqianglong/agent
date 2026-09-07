@@ -10,6 +10,7 @@ public sealed class AgentOptions
     public const int MaximumPatchSetPreparationBytes = 64_000_000;
     public const int MaximumPatchSetChanges = 100_000;
     public const int MaximumValidationFeedbackCharacters = 10_000_000;
+    public const int MaximumSemanticSourceCharacters = 50_000_000;
     public const int MinimumCommandTimeoutSeconds = 1;
     public const int MaximumCommandTimeoutSeconds = 3_600;
     public const int MinimumCommandOutputLength = 1;
@@ -85,6 +86,8 @@ public sealed class AgentOptions
     public int MaxIndexFileBytes { get; set; } = 2_000_000;
     public int MaxIndexedFileCharacters { get; set; } = 40_000;
     public int MaxProjectIndexCharacters { get; set; } = 1_500_000;
+    // Full decoded C# input retained by Roslyn, independent of truncated prompt text.
+    public int MaxSemanticSourceCharacters { get; set; } = 8_000_000;
     public int MaxProjectTreeEntries { get; set; } = 250_000;
     public int MaxSemanticSymbols { get; set; } = 20_000;
     public int MaxSemanticReferences { get; set; } = 100_000;
@@ -180,6 +183,7 @@ public sealed class AgentOptions
         ValidateIntegerRange(MaxIndexFileBytes, 1, 100_000_000, nameof(MaxIndexFileBytes));
         ValidateIntegerRange(MaxIndexedFileCharacters, 1, 10_000_000, nameof(MaxIndexedFileCharacters));
         ValidateIntegerRange(MaxProjectIndexCharacters, 1, 50_000_000, nameof(MaxProjectIndexCharacters));
+        ValidateIntegerRange(MaxSemanticSourceCharacters, 1, MaximumSemanticSourceCharacters, nameof(MaxSemanticSourceCharacters));
         ValidateIntegerRange(MaxProjectTreeEntries, 1, 10_000_000, nameof(MaxProjectTreeEntries));
         ValidateIntegerRange(MaxSemanticSymbols, 0, 10_000_000, nameof(MaxSemanticSymbols));
         ValidateIntegerRange(MaxSemanticReferences, 0, 10_000_000, nameof(MaxSemanticReferences));
