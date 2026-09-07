@@ -38,7 +38,57 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round478
+## Latest local verification: round479
+
+Round479 corrects one SQL startup schema-contract mismatch: actual default
+expressions were passed through `NormalizePredicate`, but the reviewed revocation
+clock default was stored as raw `sysutcdatetime()`. The canonical actual value
+therefore could not equal the raw expected value. The expected reviewed
+`SYSUTCDATETIME()` now uses the same existing normalizer. This does not change the
+normalizer, SQL DDL, default names/columns, metadata queries, strict comparisons or
+failure behavior. One existing test's raw-string expectation was corrected to the
+canonical contract; existing missing/wrong-default rejection cases remain intact.
+
+Validation on the existing Windows host:
+
+- Expected-red regression: **13 = 6 passed / 6 failed / 1 SQL-only skip**, explicitly
+  reproducing `sysutcdatetime()` versus `sysutcdatetime`. Raw failures are retained.
+- After the correction, **12 new portable cases passed**. A new actual-SQL metadata
+  case invokes the production `ValidateDefaultsAsync` and requires no default
+  errors from the reviewed schema; it is **1 local skip**, not SQL acceptance.
+  There is no configured local SQL test endpoint and no skip-policy change.
+- Whole action-journal schema test class: **100 = 49 passed / 51 SQL-only skips**.
+  This includes 37 existing portable cases and 12 new portable cases; the 51
+  unexecuted cases must not be treated as passes.
+- Full Unit: **5699 = 5680 passed / 14 failed / 5 skipped**. The same **68** SQL-free
+  Integration baseline plus new regressions: **81 = 80 passed / 1 skipped**.
+  Inherited `(testName, outcome, error message)` multisets exactly match round478,
+  preserving duplicate display-name multiplicity. Raw solution exit **1** remains.
+- Strict locked-mode restore, zero-warning/error Release build and whole-solution
+  format verification passed. All **1254** recorded build inputs matched the
+  tested source before this status-document-only update.
+- NuGet.org direct/transitive audit inspected exactly **23 solution projects** with
+  **zero vulnerable rows**; **23 lockfiles**, Replay and the protected catalog
+  source remain unchanged. The catalog remains **26 cases / 14 failures**.
+  **17 applicable Gates passed** without edits to their enforcement rules.
+- The diagnostic projection matched actual TRX hashes, lengths and outcome
+  multiplicities. Parent SHA plus **479/1** are explicitly **synthetic local
+  canary coordinates**, not GitHub provenance or checkpoint authority.
+
+Hosted476 contained **144 mixed action-journal schema error blocks** that included
+this default mismatch and four independent trigger mismatches. This change is not
+a claim that those 144 tests, the triggers, agent-job/conversation checks, SQL
+privileges or append-only recovery failures are fixed. Latest read-only observations
+still show runs **34133870308** (round477) and **34136128672** (round478) in progress.
+The inherited full-Python failures and **24 Windows TLS failures** remain unresolved;
+they were not rerun or bypassed. CRM/main API/Node, denied410/431/458 boundaries,
+checkpoint authority and publication/deployment settings remain untouched.
+No user files or old archives were moved/deleted, and no local source-version
+backup was created. Actual mandatory SQL and other live acceptance remain pending.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Prior local verification: round478
 
 Round478 makes Unix safe-read lock ownership explicit. SHA256, byte/text reads
 and bounded file copying release the same admitted handle's shared flock before

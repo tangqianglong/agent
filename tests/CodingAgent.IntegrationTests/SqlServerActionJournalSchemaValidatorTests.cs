@@ -649,7 +649,7 @@ public sealed class SqlServerActionJournalSchemaValidatorTests(SqlServerAgentJob
             "DF_AgentCommandApprovalOperatorCredentialRevocations_RevokedAtUtc",
             GetProperty<string>(defaultConstraint, "Name"));
         Assert.Equal("RevokedAtUtc", GetProperty<string>(defaultConstraint, "Column"));
-        Assert.Equal("sysutcdatetime()", GetProperty<string>(defaultConstraint, "NormalizedDefinition"));
+        Assert.Equal(NormalizePredicate("SYSUTCDATETIME()"), GetProperty<string>(defaultConstraint, "NormalizedDefinition"));
 
         var fragments = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string[]>>(
             fragmentsField.GetValue(null));
@@ -2908,6 +2908,78 @@ public sealed class SqlServerActionJournalSchemaValidatorTests(SqlServerAgentJob
             altered.Message,
             StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void DefaultNormalization_AllReviewedSpecificationsUseTheActualMetadataCanonicalForm()
+    {
+        var defaults = GetStaticValues(GetValidatorType(), "RequiredDefaults").ToArray();
+        Assert.NotEmpty(defaults);
+        foreach (var specification in defaults)
+        {
+            var expected = GetProperty<string>(specification, "NormalizedDefinition");
+            Assert.Equal(NormalizePredicate(expected), expected);
+        }
+    }
+
+    [Theory]
+    [InlineData("SYSUTCDATETIME()")]
+    [InlineData("(sysutcdatetime())")]
+    [InlineData(" ( ( SYSUTCDATETIME ( ) ) ) ")]
+    [InlineData("\r\n(SYSUTCDATETIME())\r\n")]
+    public void DefaultNormalization_ReviewedClockMetadataMatchesSpecification(string definition)
+    {
+        Assert.Equal(
+            GetProperty<string>(GetCredentialRevocationDefaultSpecification(), "NormalizedDefinition"),
+            NormalizePredicate(definition));
+    }
+
+    [Theory]
+    [InlineData("(GETUTCDATE())")]
+    [InlineData("(GETDATE())")]
+    [InlineData("(SYSDATETIME())")]
+    [InlineData("(SYSDATETIMEOFFSET())")]
+    [InlineData("(CURRENT_TIMESTAMP)")]
+    [InlineData("(DATEADD(SECOND, 1, SYSUTCDATETIME()))")]
+    public void DefaultNormalization_DifferentClockDefinitionsRemainRejected(string definition)
+    {
+        Assert.NotEqual(
+            GetProperty<string>(GetCredentialRevocationDefaultSpecification(), "NormalizedDefinition"),
+            NormalizePredicate(definition));
+    }
+
+    [Fact]
+    public void DefaultNormalization_ReviewedSchemaClockExpressionMatchesSpecification()
+    {
+        var schema = File.ReadAllText(SqlServerAgentJobStoreDatabase.FindSchemaScript());
+        var matches = Regex.Matches(schema,
+            @"CONSTRAINT\s+DF_AgentCommandApprovalOperatorCredentialRevocations_RevokedAtUtc\s+DEFAULT\s+(?<expression>[^,\r\n]+),");
+        var match = Assert.Single(matches.Cast<Match>());
+        var expression = match.Groups["expression"].Value.Trim();
+        Assert.Equal("SYSUTCDATETIME()", expression);
+        var specification = GetCredentialRevocationDefaultSpecification();
+        Assert.Equal("RevokedAtUtc", GetProperty<string>(specification, "Column"));
+        Assert.Equal("DF_AgentCommandApprovalOperatorCredentialRevocations_RevokedAtUtc",
+            GetProperty<string>(specification, "Name"));
+        Assert.Equal(GetProperty<string>(specification, "NormalizedDefinition"), NormalizePredicate(expression));
+    }
+
+    [SqlServerConfiguredFact]
+    public async Task DefaultNormalization_ActualReviewedSqlMetadataPassesProductionDefaultValidation()
+    {
+        database.RequireAvailable();
+        await using var connection = new SqlConnection(await CreateSchemaDatabaseAsync());
+        await connection.OpenAsync();
+        var errors = new List<string>();
+        var validateDefaults = GetValidatorType().GetMethod(
+            "ValidateDefaultsAsync", BindingFlags.NonPublic | BindingFlags.Static);
+        Assert.NotNull(validateDefaults);
+        await Assert.IsAssignableFrom<Task>(validateDefaults.Invoke(null, [connection, errors, CancellationToken.None]));
+        Assert.Empty(errors);
+    }
+
+    private static object GetCredentialRevocationDefaultSpecification() =>
+        Assert.Single(GetStaticValues(GetValidatorType(), "RequiredDefaults"), value =>
+            GetProperty<string>(value, "Table") == "AgentCommandApprovalOperatorCredentialRevocations");
 
     [SqlServerConfiguredFact]
     public async Task StartupValidator_RejectsMissingAndAlteredOperatorCredentialRevocationDefault()

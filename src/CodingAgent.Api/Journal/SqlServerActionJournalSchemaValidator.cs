@@ -2271,7 +2271,7 @@ internal static class SqlServerActionJournalSchemaValidator
             "AgentCommandApprovalOperatorCredentialRevocations",
             "DF_AgentCommandApprovalOperatorCredentialRevocations_RevokedAtUtc",
             "RevokedAtUtc",
-            "sysutcdatetime()")
+            NormalizePredicate("SYSUTCDATETIME()"))
     ];
     private static readonly ForeignKeySpecification[] RequiredForeignKeys =
     [
