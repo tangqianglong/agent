@@ -38,7 +38,67 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round489
+## Latest local verification: round490
+
+Round490 changes only **test-owned SQL database file growth**, not production SQL
+or the fixture isolation/lifetime contract. The factory now registers ownership,
+configures ROWS/LOG files in fixed **4MB growth increments**, and only then applies
+the requested schema. Logical file names are discovered rather than assumed;
+database targets must match the exact generated prefix plus GuidN, file-name
+literals are escaped, and server metadata is read back. Configuration failures
+propagate. The factory source change is one awaited call; the helper is test-only.
+No SIZE/MAXSIZE, recovery model, system/model database settings, append-only guards,
+early deletion, Reset publication, collection teardown or mandatory CI test
+selection was changed. This reduces growth overshoot, **not total retained size**.
+
+The collection retains old database generations through teardown. Inspection found
+178 textual factory callsites in30files and50reset callsites in3files; these are
+not dynamic invocation or database counts. The official CREATE DATABASE reference
+was observed over verified HTTPS documenting model-derived initial allocation and
+64MB default growth for current SQL Server. Actual collection footprint has not
+been measured, so this change does not establish that runner disk exhaustion is
+resolved or explain the earlier disposed-CTS crashes.
+
+Validation on the existing Windows host:
+
+- Reviewed expected-red: **23 = 21 passed / 1 assertion failure / 1 skipped**.
+  The failing factory-order test specifically found the missing configuration
+  call. After wiring it, the unchanged new helper/tests report **22 passed /
+  1 skipped**. Combined with existing isolation tests: **27 = 25 passed / 2 skipped**.
+  No SQL parser package or platform/global-install workaround was introduced.
+- Three declared configured SQL cases cover empty schema, full schema, and a
+  hostile renamed logical log file. They assert actual file growth, emit measured
+  allocation, and compare system database settings. They are **one local theory
+  skip, zero local SQL rows executed**, not measured footprint or SQL acceptance.
+- Full Unit: **5700 = 5681 passed / 14 failed / 5 skipped**. Selected Integration:
+  prior201 plus23new, **224 = 214 passed / 10 skipped**. Exact inherited
+  `(testName, outcome, error message)` multisets including multiplicity match489.
+  Existing failure exits remain failures, not baseline exemptions.
+- Strict `--locked-mode --force` restore, zero-warning/error Release build, format
+  and **17 Gates** passed. NuGet direct/transitive audit: **23 projects, zero
+  vulnerable rows**, all23lockfiles unchanged. All1262reviewed build inputs matched
+  before this status-only update; final Replay/runtime/text Gates follow it.
+- Production sources, schema, tools, workflows, protected catalog/formatter/test
+  hashes and Replay are byte-unchanged. The v1 diagnostic projection matches raw
+  local TRX hashes, lengths and result multiplicities. ParentSHA/490/1 coordinates
+  are synthetic local diagnostics, not GitHub provenance or acceptance authority.
+
+At **2026-09-07T19:02:16Z / September8 03:02:16 Shanghai**, existing489 run
+**34152951173**, attempt1, remained in_progress with mandatory SQL tests running.
+Its CodeQL job101838810418 failed; authenticated annotations again state code
+scanning is not enabled. No repository settings, permissions or paid features
+were changed, and no run was dispatched/rerun/cancelled. Hosted486 remains the
+terminal disk-exhaustion observation with no complete SQL diagnostic artifact;
+its failed signed-log downloads were not retried. Inherited483 failures,
+484/485aborts, fullPython **4324 / 84 failures / 243 errors / 46 skips**,24WindowsTLS
+failures and protected catalog14failures remain unresolved/not revalidated here.
+
+Source history remains on GitHub with one active checkout and classified generated
+output. No user files, old archives, CRM integration or denied scopes were changed.
+
+**Overall: repository/local contract NOT passed; live production acceptance pending.**
+
+## Previous local verification: round489
 
 Round489 is a **test-only archive admission correction**, not a production path
 validation change. Hosted484 and485 reported an assertion failure in the combined

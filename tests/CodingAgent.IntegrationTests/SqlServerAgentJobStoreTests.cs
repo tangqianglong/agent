@@ -3817,6 +3817,7 @@ public sealed class SqlServerAgentJobStoreDatabase : IAsyncLifetime
         _databases.Add(databaseName);
 
         var databaseConnection = WithDatabase(_masterConnectionString, databaseName);
+        await SqlServerFixtureFileGrowth.ConfigureAsync(databaseConnection);
         if (!string.IsNullOrWhiteSpace(schema))
             await ExecuteBatchesAsync(databaseConnection, schema);
         return databaseConnection;
