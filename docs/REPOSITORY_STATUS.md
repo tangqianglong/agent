@@ -38,7 +38,63 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round479
+## Latest local verification: round481
+
+Round481 defers four reviewed CHECK-constraint installations until the preceding
+legacy ADD COLUMN batches have executed. The job owner and conversation owner,
+idempotency-pair and hash-format checks previously bound new columns in the outer
+migration batch before those dynamic additions. Only the four literal ADD plus
+`WITH CHECK CHECK` statement pairs now execute through constant `sys.sp_executesql`.
+Decoding those four literals and removing their wrappers reproduces the original
+SQL file byte-for-byte: predicates, enabling/trust checks, guards, order, collation,
+owner backfill, fail-closed throws and transaction/GO boundaries are unchanged.
+No dynamic identifiers/user data, validator relaxation or test-fixture bypass was
+introduced. Existing populated-legacy and rejection tests remain unchanged.
+
+Validation on the existing Windows host:
+
+- Four new portable regressions failed before the SQL change and passed afterward.
+  The full-schema fresh/original-legacy/reapplication SQL theory has two configured
+  parameter rows, but is reported locally as **one skipped theory**, not two passes.
+  No local SQL test endpoint is configured; actual SQL execution remains pending.
+- Focused migration selection: **14 = 4 passed / 10 SQL-only skips**. Both existing
+  table-schema source-contract cases also passed. Skipped cases are not acceptance.
+- Full Unit: **5699 = 5680 passed / 14 failed / 5 skipped**. Same 81 Integration
+  baseline plus new cases: **86 = 84 passed / 2 skipped**. Exact inherited
+  `(testName, outcome, error message)` multisets match round479. Raw solution exit
+  **1** and all 14 protected catalog failures remain, with no tolerance/retry.
+- Strict locked-mode restore, zero-warning/error Release build, whole-solution
+  format verification and **17 applicable Gates** passed. All **1255** reviewed
+  build inputs matched before this status-document-only update. An initial new-test
+  analyzer error was corrected using the required `Assert.Single` predicate overload;
+  the analyzer itself was not disabled or changed.
+- NuGet.org direct/transitive audit: **23 projects / zero vulnerable rows**;
+  **23 lockfiles**, Replay and the protected catalog source are unchanged.
+  Raw TRX hashes/lengths and diagnostic outcome multiplicities were checked.
+  Parent SHA plus **481/1** are explicitly synthetic local diagnostic coordinates,
+  not hosted provenance, checkpoint authority or production acceptance.
+
+Actual round478 run **34136128672** is terminal failure. Its pinned job log and
+minimized diagnostic artifact were fetched once; artifact digest, source/run/attempt,
+shape and console totals were verified without archive extraction or retaining a ZIP.
+Hosted Unit: **5701 = 5682 passed / 15 failed / 4 skipped**; Integration:
+**4969 = 4543 passed / 419 failed / 7 skipped**. Integration cardinality differs from
+round477 by **442**; this is not a same-coverage improvement claim. Four selected
+legacy migration methods still failed with missing owner/idempotency column errors.
+The separate protected Linux custody step was skipped and its upload failed.
+Hosted raw TRX hashes remain producer declarations, not independently downloaded raw
+TRX evidence. Round479 run **34137682143** was still in progress at the read-only
+observation on **2026-09-07 at 15:58 UTC**; it was not restarted.
+
+Round480's rejected formatter/test edit was not retried or replaced. Formatter/tests,
+denied410/431/458 boundaries, CRM/main API/Node, checkpoint authority and all
+publication/deployment/settings controls remain untouched. Inherited full-Python
+failures and **24 Windows TLS failures** remain unresolved and were not rerun here.
+No source-version backups, user-file moves/deletes or additional checkout were made.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Prior local verification: round479
 
 Round479 corrects one SQL startup schema-contract mismatch: actual default
 expressions were passed through `NormalizePredicate`, but the reviewed revocation

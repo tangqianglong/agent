@@ -630,16 +630,16 @@ IF EXISTS
 )
     ALTER TABLE agent.AgentJobs DROP CONSTRAINT CK_AgentJobs_ResourceOwner;
 
-ALTER TABLE agent.AgentJobs WITH CHECK
+EXEC sys.sp_executesql N'ALTER TABLE agent.AgentJobs WITH CHECK
     ADD CONSTRAINT CK_AgentJobs_ResourceOwner CHECK
     (
         LEN(TenantIdSha256) = 64 AND
-        TenantIdSha256 NOT LIKE '%[^0-9a-f]%' AND
+        TenantIdSha256 NOT LIKE ''%[^0-9a-f]%'' AND
         LEN(PrincipalIdSha256) = 64 AND
-        PrincipalIdSha256 NOT LIKE '%[^0-9a-f]%'
+        PrincipalIdSha256 NOT LIKE ''%[^0-9a-f]%''
     );
 ALTER TABLE agent.AgentJobs WITH CHECK
-    CHECK CONSTRAINT CK_AgentJobs_ResourceOwner;
+    CHECK CONSTRAINT CK_AgentJobs_ResourceOwner;';
 
 IF OBJECT_ID(N'agent.AgentJobEvents', N'U') IS NULL
 BEGIN
@@ -839,16 +839,16 @@ IF EXISTS
     ALTER TABLE agent.AgentConversationEntries
         DROP CONSTRAINT CK_AgentConversationEntries_ResourceOwner;
 
-ALTER TABLE agent.AgentConversationEntries WITH CHECK
+EXEC sys.sp_executesql N'ALTER TABLE agent.AgentConversationEntries WITH CHECK
     ADD CONSTRAINT CK_AgentConversationEntries_ResourceOwner CHECK
     (
         LEN(TenantIdSha256) = 64 AND
-        TenantIdSha256 NOT LIKE '%[^0-9a-f]%' AND
+        TenantIdSha256 NOT LIKE ''%[^0-9a-f]%'' AND
         LEN(PrincipalIdSha256) = 64 AND
-        PrincipalIdSha256 NOT LIKE '%[^0-9a-f]%'
+        PrincipalIdSha256 NOT LIKE ''%[^0-9a-f]%''
     );
 ALTER TABLE agent.AgentConversationEntries WITH CHECK
-    CHECK CONSTRAINT CK_AgentConversationEntries_ResourceOwner;
+    CHECK CONSTRAINT CK_AgentConversationEntries_ResourceOwner;';
 
 IF EXISTS
 (
@@ -859,7 +859,7 @@ IF EXISTS
     ALTER TABLE agent.AgentConversationEntries
         DROP CONSTRAINT CK_AgentConversationEntries_IdempotencyPair;
 
-ALTER TABLE agent.AgentConversationEntries WITH CHECK
+EXEC sys.sp_executesql N'ALTER TABLE agent.AgentConversationEntries WITH CHECK
     ADD CONSTRAINT CK_AgentConversationEntries_IdempotencyPair CHECK
     (
         (IdempotencyKeySha256 IS NULL AND IdempotencyRequestSha256 IS NULL)
@@ -867,7 +867,7 @@ ALTER TABLE agent.AgentConversationEntries WITH CHECK
         (IdempotencyKeySha256 IS NOT NULL AND IdempotencyRequestSha256 IS NOT NULL)
     );
 ALTER TABLE agent.AgentConversationEntries WITH CHECK
-    CHECK CONSTRAINT CK_AgentConversationEntries_IdempotencyPair;
+    CHECK CONSTRAINT CK_AgentConversationEntries_IdempotencyPair;';
 
 IF EXISTS
 (
@@ -878,20 +878,20 @@ IF EXISTS
     ALTER TABLE agent.AgentConversationEntries
         DROP CONSTRAINT CK_AgentConversationEntries_IdempotencyHashFormats;
 
-ALTER TABLE agent.AgentConversationEntries WITH CHECK
+EXEC sys.sp_executesql N'ALTER TABLE agent.AgentConversationEntries WITH CHECK
     ADD CONSTRAINT CK_AgentConversationEntries_IdempotencyHashFormats CHECK
     (
         (IdempotencyKeySha256 IS NULL AND IdempotencyRequestSha256 IS NULL)
         OR
         (
             LEN(IdempotencyKeySha256) = 64
-            AND IdempotencyKeySha256 NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2
+            AND IdempotencyKeySha256 NOT LIKE ''%[^0-9a-f]%'' COLLATE Latin1_General_100_BIN2
             AND LEN(IdempotencyRequestSha256) = 64
-            AND IdempotencyRequestSha256 NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2
+            AND IdempotencyRequestSha256 NOT LIKE ''%[^0-9a-f]%'' COLLATE Latin1_General_100_BIN2
         )
     );
 ALTER TABLE agent.AgentConversationEntries WITH CHECK
-    CHECK CONSTRAINT CK_AgentConversationEntries_IdempotencyHashFormats;
+    CHECK CONSTRAINT CK_AgentConversationEntries_IdempotencyHashFormats;';
 
 IF EXISTS
 (
