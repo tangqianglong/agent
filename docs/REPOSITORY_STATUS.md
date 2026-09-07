@@ -38,7 +38,63 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round472
+## Latest local verification: round473
+
+The previous actual hosted run 34119949001 (head 846963b14cc3326a687feaef95690d2c14521534)
+is terminal failure: Unit 5,417 = 5,392 passed / 21 failed / four skipped;
+Integration 4,975 = 4,103 passed / 865 failed / seven skipped. The final log has
+zero QUOTENAME syntax failures but 859 extracted error blocks for unsupported
+`ALTER ANY DATABASE EVENT SESSION`. All five round472 SQL cases failed during
+shared initialization before their bodies. This is not SQL migration acceptance.
+CodeQL independently reports that code scanning is not enabled; settings and
+requirements have not been changed or bypassed.
+
+This revision repairs that production schema permission applicability:
+
+- Reject null and unreviewed EngineEdition values before schema changes and again
+  before the permission batch. Existing reviewed engines remain 1/2/3/4/5/8.
+- Execute literal database-event DENYs for all three existing restricted roles
+  on Azure SQL Database (5) and Managed Instance (8). SQL Server (1/2/3/4) does
+  not expose that database-scoped capability; do not change server/login grants.
+  No catch, swallowed permission error, startup-validator bypass or fixture bypass.
+- Keep all other SQL and role/object/schema/procedure permissions byte-identical.
+  Reversing only the reviewed guards/event-DENY changes reconstructs parent SQL
+  exactly. `sys.fn_builtin_permissions` is deliberately not a capability probe:
+  Microsoft's documentation says it returns a superset across platforms.
+- Five new source-contract cases: all five failed against old SQL, all five passed
+  after the production-only repair; both previous default-migration contracts pass.
+- Eleven real SQL cases are defined: three role fresh/reapply/inherited-GRANT
+  denial cases, six null/unreviewed-platform guard cases and two selected-cloud
+  branch execution/error-propagation cases. Injected platform values do not prove
+  actual Azure acceptance. Local SQL is unconfigured: three new methods and two
+  previous methods skipped, zero actual SQL cases executed. No CRM/SQL instance
+  was started; normal hosted mandatory SQL validation remains required.
+
+Validation: strict `--locked-mode --force` restore, zero-warning/error Release
+build, whole-solution format, direct/transitive NuGet audit (23 projects, no
+vulnerable rows), all 23 unchanged locks, NuGet/Replay/text/runtime/shell Gates
+and Windows manifest validation passed. Full Unit 5,422 = 5,404 passed / 14 failed /
+four NotExecuted; all inherited 5,417 (name, outcome, error message) tuples are
+identical to round472, with only five new passes. Protected catalog remains
+26 cases / 14 failures / unchanged hash; raw Unit exit 1 is preserved. The same
+68 scoped Integration cases passed with identical tuples. Additional affected
+permission suites: 88 total, 44 passed / 44 skipped, not 88 passes. Selected Python
+workflow contracts: 188 = 184 passed / four skipped; recovery/publication:
+92 = 91 passed / one skipped. No recorded execution input drift.
+
+The 24 inherited Windows TLS failures and full Python discovery result (4,324
+cases, 84 failures, 243 errors, 46 skips) remain unresolved; no TLS-specific retry,
+certificate/native workaround, repinning or replacement checker. No redundant
+full Python rerun for this unrelated SQL repair. Replay tuple and denied boundaries
+are unchanged. Only reviewed source changes go to an explicit development branch;
+no CI skip, merge, force push, release tag/dispatch, signing, publication, deployment
+or repository feature/permission/visibility changes. One checkout, reused build
+output and classified evidence; no local source-version copies or user-file cleanup.
+Node/main API remains unconnected, only CRM is paused, live acceptance is pending.
+
+**repository/local contract NOT passed; live production acceptance pending**
+
+## Previous local verification: round472
 
 The previous actual hosted run 34116529590 (head 4805d6349168fa535ec1c7228fd3a570f0e8c319)
 completed with failure. Its Linux recovery publish/help/artifact-validation step

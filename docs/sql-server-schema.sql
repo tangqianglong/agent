@@ -22,6 +22,11 @@ SET NUMERIC_ROUNDABORT OFF;
 SET QUOTED_IDENTIFIER ON;
 GO
 
+/* Reject unreviewed platforms before changing the schema. */
+DECLARE @SchemaPermissionEngineEdition int = TRY_CONVERT(int, SERVERPROPERTY(N'EngineEdition'));
+IF @SchemaPermissionEngineEdition IS NULL OR @SchemaPermissionEngineEdition NOT IN (1, 2, 3, 4, 5, 8)
+    THROW 51510, 'Unsupported SQL engine edition for the reviewed schema permission contract.', 1;
+
 BEGIN TRANSACTION;
 
 IF SCHEMA_ID(N'agent') IS NULL
@@ -11532,6 +11537,11 @@ IF DATABASE_PRINCIPAL_ID(N'coding_agent_commit_retention_auditor') IS NULL
     CREATE ROLE coding_agent_commit_retention_auditor AUTHORIZATION dbo;
 GO
 
+/* Recheck at this batch boundary before applying any role permissions. */
+DECLARE @SchemaPermissionEngineEdition int = TRY_CONVERT(int, SERVERPROPERTY(N'EngineEdition'));
+IF @SchemaPermissionEngineEdition IS NULL OR @SchemaPermissionEngineEdition NOT IN (1, 2, 3, 4, 5, 8)
+    THROW 51510, 'Unsupported SQL engine edition for the reviewed schema permission contract.', 1;
+
 GRANT EXECUTE ON OBJECT::agent.RegisterRetainedGitReference TO coding_agent_runtime;
 GRANT EXECUTE ON OBJECT::agent.ListReadyRetainedGitReferences TO coding_agent_runtime;
 GRANT EXECUTE ON OBJECT::agent.ClaimRetainedGitReferenceDeletion TO coding_agent_runtime;
@@ -11577,7 +11587,7 @@ DENY EXECUTE ON OBJECT::agent.ScheduleRetainedGitReferenceRetry TO coding_agent_
 DENY EXECUTE ON OBJECT::agent.CompleteRetainedGitReferenceDeletion TO coding_agent_commit_retention_operator;
 DENY EXECUTE ON OBJECT::agent.MarkRetainedGitReferenceManualRecovery TO coding_agent_commit_retention_operator;
 DENY EXECUTE ON OBJECT::agent.GetRetainedGitReferenceHealth TO coding_agent_commit_retention_operator;
-DENY ALTER ANY DATABASE AUDIT, ALTER ANY DATABASE EVENT SESSION,
+DENY ALTER ANY DATABASE AUDIT,
     ALTER ANY DATABASE SCOPED CONFIGURATION, ALTER ANY ROLE, ALTER ANY SCHEMA, ALTER ANY USER,
     CREATE PROCEDURE, CREATE ROLE, CREATE TABLE, CREATE USER
     TO coding_agent_commit_retention_operator;
@@ -11600,7 +11610,7 @@ DENY EXECUTE ON OBJECT::agent.ScheduleRetainedGitReferenceRetry TO coding_agent_
 DENY EXECUTE ON OBJECT::agent.CompleteRetainedGitReferenceDeletion TO coding_agent_commit_retention_auditor;
 DENY EXECUTE ON OBJECT::agent.MarkRetainedGitReferenceManualRecovery TO coding_agent_commit_retention_auditor;
 DENY EXECUTE ON OBJECT::agent.GetRetainedGitReferenceHealth TO coding_agent_commit_retention_auditor;
-DENY ALTER ANY DATABASE AUDIT, ALTER ANY DATABASE EVENT SESSION,
+DENY ALTER ANY DATABASE AUDIT,
     ALTER ANY DATABASE SCOPED CONFIGURATION, ALTER ANY ROLE, ALTER ANY SCHEMA, ALTER ANY USER,
     CREATE PROCEDURE, CREATE ROLE, CREATE TABLE, CREATE USER, DELETE, EXECUTE, INSERT, UPDATE
     TO coding_agent_commit_retention_auditor;
@@ -11865,8 +11875,18 @@ DENY ALTER, CONTROL, DELETE, INSERT, TAKE OWNERSHIP, UPDATE
     ON OBJECT::agent.AgentLlmDispatchAttempts TO coding_agent_llm_token_ledger_auditor;
 DENY ALTER, CONTROL, DELETE, EXECUTE, INSERT, TAKE OWNERSHIP, UPDATE
     ON SCHEMA::agent TO coding_agent_llm_token_ledger_auditor;
-DENY ALTER ANY DATABASE AUDIT, ALTER ANY DATABASE EVENT SESSION,
+DENY ALTER ANY DATABASE AUDIT,
     ALTER ANY DATABASE SCOPED CONFIGURATION, ALTER ANY ROLE, ALTER ANY SCHEMA, ALTER ANY USER,
     CREATE PROCEDURE, CREATE ROLE, CREATE TABLE, CREATE USER, DELETE, EXECUTE, INSERT, UPDATE
     TO coding_agent_llm_token_ledger_auditor;
+
+/* Database-scoped event sessions exist on Azure SQL Database (5) and Managed Instance (8).
+   SQL Server (1/2/3/4) has server-scoped sessions; do not change server/login permissions here.
+   Dynamic literals avoid binding an unsupported database permission on SQL Server. */
+IF @SchemaPermissionEngineEdition IN (5, 8)
+BEGIN
+    EXEC(N'DENY ALTER ANY DATABASE EVENT SESSION TO coding_agent_commit_retention_operator;');
+    EXEC(N'DENY ALTER ANY DATABASE EVENT SESSION TO coding_agent_commit_retention_auditor;');
+    EXEC(N'DENY ALTER ANY DATABASE EVENT SESSION TO coding_agent_llm_token_ledger_auditor;');
+END;
 GO
