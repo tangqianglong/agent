@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using CodingAgent.Api.Journal;
 using CodingAgent.Application.ActionJournal;
+using CodingAgent.Domain.Models;
 using Microsoft.Data.SqlClient;
 
 namespace CodingAgent.IntegrationTests;
@@ -1803,23 +1804,7 @@ public sealed class SqlServerDurableOperationStoreTests(SqlServerAgentJobStoreDa
     }
 
     private static Task InsertLeasedJobAsync(string connectionString, ActionJournalLease lease) =>
-        ExecuteAsync(
-            connectionString,
-            """
-            INSERT agent.AgentJobs
-            (
-                JobId, Status, Payload, CreatedAt, UpdatedAt, CancellationRequested,
-                LeaseOwner, LeaseExpiresAt, FencingToken, IdempotencyKeyHash, IdempotencyRequestHash
-            )
-            VALUES
-            (
-                @JobId, 1, N'{}', SYSUTCDATETIME(), SYSUTCDATETIME(), 0,
-                @LeaseOwner, DATEADD(minute, 5, SYSUTCDATETIME()), @FencingToken, NULL, NULL
-            );
-            """,
-            new SqlParameter("@JobId", SqlDbType.UniqueIdentifier) { Value = lease.JobId },
-            new SqlParameter("@LeaseOwner", SqlDbType.NVarChar, 200) { Value = lease.LeaseOwner },
-            new SqlParameter("@FencingToken", SqlDbType.BigInt) { Value = lease.FencingToken });
+        SqlServerOwnedJobSeed.InsertLeasedJobAsync(connectionString, lease, AgentResourceOwner.LocalDevelopment, 120);
 
     private static async Task ExecuteAsync(
         string connectionString,

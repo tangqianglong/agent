@@ -38,7 +38,80 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round491
+## Latest local verification: round492
+
+Round492 corrects **test-only SQL job seeds in three existing classes**:
+ActionJournal, DurableOperationStore and LlmOperationStore. Hosted489 terminal
+console and digest-verified diagnostic results establish **81 fixture-insertion
+failures (27/28/26)** because required TenantIdSha256 was omitted. All three seed
+helpers also omitted PrincipalIdSha256. The production NOT NULL canonical owner
+columns are correct and unchanged; this patch does not introduce owner defaults,
+relax constraints or establish that the substantive hosted assertions now pass.
+
+A shared test helper requires an explicit AgentResourceOwner and binds both
+owner digests as separate Char(64) parameters. The three wrappers explicitly
+choose LocalDevelopment. Original signatures, existing assertions, parameterized
+lease identity, fence/status/payload/idempotency values, server timestamps and
+millisecond-versus-five-minute expiry arithmetic are preserved. Command timeouts
+remain exactly **60/120/60 seconds**. The initial planning assumption that all
+three used120seconds was caught before any existing wrapper changed; the reviewed
+red added a required positive timeout and rejection tests. No production, CRM,
+main API, Node integration, schema, workflow, protected or previously denied
+implementation changed.
+
+Validation on the existing Windows host:
+
+- Initial expected-red **13 = 4 passed / 8 failed / 1 skipped**; after correcting
+  the timeout assumption, reviewed expected-red **15 = 6 passed / 8 failed /
+  1 skipped**. Final focused results are **15 = 14 passed / 1 skipped**, repeated
+  identically. The tests are byte-identical to the reviewed-red version. They
+  cover SQL/parameter contracts, explicit independent owners, hostile lease-owner
+  parameterization, missing identities, overflow, finite timeouts and all three
+  source wrappers. Two declared configured-SQL rows check persisted values and
+  SQL515 rejection of each NULL owner parameter with no rejected row persisted.
+  Locally these appear as one explicit skip: **zero configured SQL rows ran**.
+- Before rewiring, the original three-class baseline was **103 = 18 passed /
+  85 skipped**. Final full Unit is **5700 = 5681 passed / 14 failed / 5 skipped**;
+  selected Integration is **359 = 263 passed / 96 skipped**. Exact
+  `(testName, outcome, error message)` multisets, including multiplicity, match
+  inherited full Unit/242Integration plus the selected baseline and new rows,
+  accounting for one overlapping schema test. Existing failures are not suppressed.
+- Strict `--locked-mode --force` restore, zero-warning/error Release build,
+  formatting,17applicable Gates and the23-project direct/transitive NuGet audit
+  passed; zero vulnerable rows. Independent comparison verified30command records,
+  all1266workspace inputs against the reviewed build,23unchanged lockfiles,
+  protected hashes and the unchanged Replay tuple. The v1 diagnostic projection
+  matches raw local TRX hashes, lengths and result multiplicities. ParentSHA/492/1
+  coordinates are synthetic local diagnostics, not GitHub provenance or authority.
+
+Hosted489 run **34152951173**, attempt1, mandatory job101838810154 finished with
+failure at **2026-09-07T19:34:09Z**. Console and verified diagnostic totals agree:
+Unit **5702 = 5683 passed / 15 failed / 4 skipped**; Integration **5092 =
+4642 passed / 443 failed / 7 skipped**. Its new archive capability9/9 and archive
+command52/52, trigger declaration30/30, trigger mismatch27/27 and fixture
+isolation5/5 rows passed; concurrency was28=25passed/3failed. These are observations
+of489, not evidence that later490/491/492changes passed. The report artifact ZIP
+was digest-verified in memory; private raw TRX was not independently downloaded
+and rehashed. Diagnostics remain non-authoritative.
+
+**The81hosted seed failures are not declared resolved until current hosted
+execution proves it.** The separate ExpectedReceiptSchemaVersion migration
+failure, check-constraint serialization mismatches, IMPERSONATE setup errors and
+other owner-omitting fixtures are outside this patch. Existing490/491mandatory
+SQL remained pending at the latest pre-document read. Inherited14local catalog
+failures, protected formatter-related hosted failure, earlier CTS aborts, disk
+exhaustion, fullPython **4324 / 84 failures / 243 errors / 46 skips** and24WindowsTLS
+failures remain unresolved; fullPython/TLS were not rerun here. Code-scanning
+settings and all denied scopes remain untouched. No live production acceptance
+or authorized release/signing/deployment occurred.
+
+Source versions remain in GitHub via reviewed nondefault pushes, with one active
+checkout plus Git metadata. Generated output stays in the existing classified
+archive; no source snapshots, duplicate checkout, user-file deletion or move.
+
+**Overall: repository/local contract NOT passed; live production acceptance pending.**
+
+## Previous local verification: round491
 
 Round491 changes **test-owned SSE HTTP clients**, not production API, telemetry,
 CRM integration or native connection lifetime. The capacity and finalization
