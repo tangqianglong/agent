@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Data.SqlClient;
 
@@ -2545,8 +2546,10 @@ internal static class SqlServerActionJournalSchemaValidator
                     NormalizeSqlModuleDefinition(expected.ReviewedDefinition),
                     StringComparison.Ordinal))
             {
-                errors.Add(
-                    $"TRIGGER:agent.{expected.Name} definition does not match the reviewed canonical definition");
+                errors.Add(CreateTriggerDefinitionMismatchMessage(
+                    expected.Name,
+                    NormalizeSqlModuleDefinition(expected.ReviewedDefinition),
+                    normalizedDefinition));
             }
 
             if (ContainsExecuteAs(normalizedDefinition))
@@ -2554,6 +2557,55 @@ internal static class SqlServerActionJournalSchemaValidator
             if (ContainsDynamicSql(normalizedDefinition))
                 errors.Add($"TRIGGER:agent.{expected.Name} must not use dynamic SQL");
         }
+    }
+
+    private static string CreateTriggerDefinitionMismatchMessage(
+        string triggerName,
+        string normalizedReviewedDefinition,
+        string normalizedActualDefinition)
+    {
+        // Diagnostic metadata only: never echo SQL tokens, literals or comments from the database.
+        // The caller retains the exact ordinal canonical comparison and every other trigger check.
+        var reviewed = normalizedReviewedDefinition.AsSpan();
+        var actual = normalizedActualDefinition.AsSpan();
+        var reviewedTokens = reviewed.Split(SqlModuleTokenSeparator);
+        var actualTokens = actual.Split(SqlModuleTokenSeparator);
+        var reviewedCount = 0;
+        var actualCount = 0;
+        var firstDifference = 0;
+        var tokenIndex = 0;
+        while (true)
+        {
+            var hasReviewed = reviewedTokens.MoveNext() && !reviewed.IsEmpty;
+            var hasActual = actualTokens.MoveNext() && !actual.IsEmpty;
+            if (!hasReviewed && !hasActual) break;
+            tokenIndex++;
+            if (hasReviewed) reviewedCount++;
+            if (hasActual) actualCount++;
+            if (firstDifference == 0 &&
+                (!hasReviewed || !hasActual || !reviewed[reviewedTokens.Current].SequenceEqual(actual[actualTokens.Current])))
+                firstDifference = tokenIndex;
+        }
+
+        var reviewedHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(normalizedReviewedDefinition)));
+        var actualHash = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(normalizedActualDefinition)));
+        var counts = FormattableString.Invariant(
+            $"reviewed_tokens={reviewedCount}; actual_tokens={actualCount}; first_difference_token={firstDifference}");
+        return $"TRIGGER:agent.{triggerName} definition does not match the reviewed canonical definition; " +
+            $"diagnostic[v1 reviewed_sha256={reviewedHash}; actual_sha256={actualHash}; " +
+            $"reviewed_declaration={DescribeSqlTriggerDeclaration(normalizedReviewedDefinition)}; " +
+            $"actual_declaration={DescribeSqlTriggerDeclaration(normalizedActualDefinition)}; {counts}]";
+    }
+
+    private static string DescribeSqlTriggerDeclaration(string normalizedDefinition)
+    {
+        if (normalizedDefinition.StartsWith("create\u001for\u001falter\u001ftrigger\u001f", StringComparison.Ordinal))
+            return "create-or-alter";
+        if (normalizedDefinition.StartsWith("create\u001ftrigger\u001f", StringComparison.Ordinal))
+            return "create";
+        if (normalizedDefinition.StartsWith("alter\u001ftrigger\u001f", StringComparison.Ordinal))
+            return "alter";
+        return "other";
     }
 
     private static string NormalizeSqlModuleDefinition(string definition)

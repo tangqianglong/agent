@@ -38,7 +38,66 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round482
+## Latest local verification: round483
+
+Round483 adds bounded troubleshooting metadata to the existing strict canonical
+trigger-definition rejection. Retained hosted479 diagnostics contain 145 action-
+journal incompatibility blocks naming four trigger mismatches, but do not expose
+the stored definition or distinguish declaration differences from body drift.
+No root cause is assumed: CREATE/ALTER declarations are **not** canonicalized away.
+The existing ordinal comparison, tokenizer, fragments, events, execution-state,
+CALLER and dynamic-SQL checks are unchanged. Reversing only the message call and
+removing its two new helpers/import reproduces the original validator byte-for-byte.
+
+The diagnostic includes SHA256 fingerprints of the complete normalized definitions,
+allowlisted declaration labels, normalized-token counts and a one-based first
+mismatch position. It does not echo SQL tokens, body text, literals, comments or
+identifiers from database metadata. Token comparison uses spans rather than an
+additional token array. Fingerprints/positions are diagnostic information, never
+schema-admission, checkpoint or production-acceptance authority.
+
+Validation on the existing Windows host:
+
+- The unchanged-message extraction built cleanly. New expected-red results:
+  **26 = 1 passed / 24 diagnostic assertion failures / 1 SQL-only theory skip**.
+  After implementation, **25 portable cases pass** with the same unchanged tests.
+  Cases cover exact hashes/index/counts, declaration allowlisting, body/header drift,
+  empty/prefix inputs, comments/case, one-million-character private content,
+  single-line bounded output, and binding to the unchanged actual rejection branch.
+- The configured real-SQL theory reads actual `sys.sql_modules` metadata and calls
+  the production trigger validator before/after body drift. Its **2 parameter rows**
+  are **1 local skip**, not SQL execution. Entire focused validator selection:
+  **126 = 74 passed / 52 SQL-only skips**. No local SQL endpoint is configured.
+- Full Unit: **5699 = 5680 passed / 14 failed / 5 skipped**. Same **89** Integration
+  baseline plus new26: **115 = 111 passed / 4 skipped**. Exact inherited
+  `(testName, outcome, error message)` multisets, including duplicate multiplicity,
+  match round482. Both full-suite runs retained exit **1**; no failures were waived.
+- Strict `--locked-mode --force` restore, zero-warning/error Release build, whole-
+  solution format verification and **17 applicable Gates** passed on final source.
+  Initial hand review and the text-hygiene Gate found raw control characters in
+  three new classifier literals. They were changed to equivalent C# Unicode escapes;
+  the failed Gate record remains, and build, focused/full tests, format, audit and
+  all17Gates were rerun. No existing test, normalizer or Gate was weakened.
+- NuGet direct/transitive audit: **23 projects / zero vulnerable rows**;
+  **23 lockfiles**, Replay and protected catalog/formatter sources unchanged.
+  All **1257** final build inputs matched before this status-only update. Local
+  diagnostic raw TRX hashes, lengths and outcome multiplicities were verified.
+  Parent SHA plus **483/1** are synthetic local coordinates, not hosted provenance.
+
+Round481 run **34141124874** and round482 run **34142865546** were still in progress
+at the read-only **2026-09-07 16:42 UTC / 2026-09-08 00:42 Shanghai** observations.
+Neither was restarted. This new source revision needs its own hosted validation;
+stored-definition evidence and real SQL acceptance remain pending.
+
+Inherited full-Python failures, **24 Windows TLS failures** and the repository's
+CodeQL feature/settings blocker remain unresolved. Denied410/431/458/480 and
+CRM/main API/Node, signing, release/deployment, permissions/settings and checkpoint
+authority remain untouched. One checkout and classified output/build/cache reuse;
+no local source-version copies or user-file moves/deletes.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Prior local verification: round482
 
 Round482 preserves the actionable, fail-closed job-store startup error for known
 incompatible columns. Previously, required-column metadata errors were collected,
