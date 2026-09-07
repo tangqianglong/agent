@@ -464,7 +464,7 @@ jobs:
 
       - name: Build and push untagged unattested app candidate by digest
         id: app-build
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
         with:
           builder: ${{ steps.buildx-primary.outputs.name }}
           context: .
@@ -494,7 +494,7 @@ jobs:
 
       - name: Build and push untagged unattested sandbox candidate by digest
         id: sandbox-build
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
         with:
           builder: ${{ steps.buildx-primary.outputs.name }}
           context: .
@@ -554,7 +554,7 @@ jobs:
 
       - name: Rebuild and push app candidate with independent builder and no cache
         id: app-rebuild
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
         with:
           builder: ${{ steps.buildx-repro.outputs.name }}
           context: .
@@ -584,7 +584,7 @@ jobs:
 
       - name: Rebuild and push sandbox candidate with independent builder and no cache
         id: sandbox-rebuild
-        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a
         with:
           builder: ${{ steps.buildx-repro.outputs.name }}
           context: .
