@@ -478,7 +478,8 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
             "(LEN(TENANTIDSHA256)=(64)ANDNOTTENANTIDSHA256LIKE'%[^0-9a-f]%'AND" +
             "LEN(PRINCIPALIDSHA256)=(64)ANDNOTPRINCIPALIDSHA256LIKE'%[^0-9a-f]%')";
         if (SqlServerDefinitionNormalizer.Normalize(definition) != expectedConstraint)
-            errors.Add($"{objectName} has an incompatible definition");
+            errors.Add($"{objectName} has an incompatible definition" +
+                SqlServerCheckDefinitionDiagnostic.Describe(expectedConstraint, SqlServerDefinitionNormalizer.Normalize(definition)));
 
         return errors;
     }
@@ -550,7 +551,8 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
         if (isUntrusted == true)
             errors.Add($"{objectName} must be trusted");
         if (SqlServerDefinitionNormalizer.Normalize(definition) != expectedDefinition)
-            errors.Add($"{objectName} has an incompatible definition");
+            errors.Add($"{objectName} has an incompatible definition" +
+                SqlServerCheckDefinitionDiagnostic.Describe(expectedDefinition, SqlServerDefinitionNormalizer.Normalize(definition)));
 
         return errors;
     }

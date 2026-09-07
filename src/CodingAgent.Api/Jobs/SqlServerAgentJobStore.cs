@@ -2890,7 +2890,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 "IDEMPOTENCYKEYHASHISNOTNULLANDIDEMPOTENCYREQUESTHASHISNOTNULL)";
             if (SqlServerDefinitionNormalizer.Normalize(constraintDefinition) != expectedConstraint)
                 errors.Add(
-                    "CHECK_CONSTRAINT:AgentJobs:CK_AgentJobs_IdempotencyPair has an incompatible definition");
+                    "CHECK_CONSTRAINT:AgentJobs:CK_AgentJobs_IdempotencyPair has an incompatible definition" +
+                    SqlServerCheckDefinitionDiagnostic.Describe(expectedConstraint, SqlServerDefinitionNormalizer.Normalize(constraintDefinition)));
         }
 
         await ValidateDecisionIdempotencyIndexAsync(connection, errors, cancellationToken);
@@ -3071,7 +3072,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             "LEN(DECISIONIDEMPOTENCYREQUESTHASH)=64AND" +
             "DECISIONIDEMPOTENCYREQUESTHASHNOTLIKE'%[^0-9a-f]%'COLLATELATIN1_GENERAL_100_BIN2))";
         if (SqlServerDefinitionNormalizer.Normalize(definition) != expectedDefinition)
-            errors.Add($"{objectName} has an incompatible definition");
+            errors.Add($"{objectName} has an incompatible definition" +
+                SqlServerCheckDefinitionDiagnostic.Describe(expectedDefinition, SqlServerDefinitionNormalizer.Normalize(definition)));
     }
 
     private static async Task ValidateDecisionSubmissionProcedureAsync(
@@ -3195,7 +3197,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             "(LEN(TENANTIDSHA256)=(64)ANDNOTTENANTIDSHA256LIKE'%[^0-9a-f]%'AND" +
             "LEN(PRINCIPALIDSHA256)=(64)ANDNOTPRINCIPALIDSHA256LIKE'%[^0-9a-f]%')";
         if (SqlServerDefinitionNormalizer.Normalize(definition) != expectedConstraint)
-            errors.Add($"{objectName} has an incompatible definition");
+            errors.Add($"{objectName} has an incompatible definition" +
+                SqlServerCheckDefinitionDiagnostic.Describe(expectedConstraint, SqlServerDefinitionNormalizer.Normalize(definition)));
     }
 
     private static async Task ValidateOwnerJobIndexAsync(
@@ -3536,7 +3539,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             "TRY_CONVERT(UNIQUEIDENTIFIER,JSON_VALUE(PAYLOAD,N'$.parentJobId'))=PARENTJOBIDAND" +
             "PARENTJOBID<>JOBIDANDTRY_CONVERT(INT,JSON_VALUE(PAYLOAD,N'$.attempt'))>(1)))";
         if (SqlServerDefinitionNormalizer.Normalize(definition) != expectedConstraint)
-            errors.Add($"{objectName} has an incompatible definition");
+            errors.Add($"{objectName} has an incompatible definition" +
+                SqlServerCheckDefinitionDiagnostic.Describe(expectedConstraint, SqlServerDefinitionNormalizer.Normalize(definition)));
     }
 
     private static async Task ValidateRetryLineageTopologyAsync(
@@ -3627,7 +3631,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             "DEPLOYMENTROUTESCHEMAVERSION=(1)ANDLEN(DEPLOYMENTROUTESHA256)=(64)AND" +
             "NOTDEPLOYMENTROUTESHA256LIKE'%[^0-9a-f]%')";
         if (SqlServerDefinitionNormalizer.Normalize(definition) != expectedConstraint)
-            errors.Add($"{objectName} has an incompatible definition");
+            errors.Add($"{objectName} has an incompatible definition" +
+                SqlServerCheckDefinitionDiagnostic.Describe(expectedConstraint, SqlServerDefinitionNormalizer.Normalize(definition)));
     }
 
     private static async Task ValidateNextAttemptConstraintAsync(
@@ -3672,7 +3677,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         const string expectedConstraint =
             "(NEXTATTEMPTATISNULLORSTATUS=(1)ANDLEASEOWNERISNULLANDLEASEEXPIRESATISNULL)";
         if (SqlServerDefinitionNormalizer.Normalize(definition) != expectedConstraint)
-            errors.Add($"{objectName} has an incompatible definition");
+            errors.Add($"{objectName} has an incompatible definition" +
+                SqlServerCheckDefinitionDiagnostic.Describe(expectedConstraint, SqlServerDefinitionNormalizer.Normalize(definition)));
     }
 
     private static async Task ValidateClaimIndexAsync(

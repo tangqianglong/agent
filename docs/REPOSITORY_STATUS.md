@@ -38,7 +38,94 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round496
+## Latest local verification: round497
+
+Round497 adds **bounded, non-SQL CHECK-definition mismatch diagnostics** at eight
+existing rejection sites covering six AgentJobs and three conversation checks.
+Existing error prefixes are retained. The suffix contains only SHA256 digests of
+already-normalized strings, UTF16 lengths and a one-based ordinal first-difference
+position (zero when equal). It is invariant-culture, single-line ASCII under320
+characters; SQL text, literals, comments and differing characters are never echoed.
+The helper reuses the existing bounded Utf8ContentHash implementation. Its scan and
+hashing remain linear in input length, with bounded auxiliary hash storage. This
+is not a claim that the unchanged normalizer has bounded auxiliary allocation;
+normalization is repeated only on the existing mismatch path.
+
+Only diagnostic suffixes change in the two existing production files. Removing
+these exact suffixes independently reconstructs every original byte. Rejection
+expressions, canonical constants, catalog queries/read ordinals, disabled/trusted/
+replication checks, startup refusal, DDL, existing tests, protected sources and
+Replay remain unchanged. Diagnostics are not equality or acceptance authority:
+malformed UTF16 strings can have the same fallback UTF8 hash and still differ
+ordinally. No normalizer relaxation or guessed SQL serialization fix is included.
+
+Observed local verification at **2026-09-07T21:37:41.359614+00:00**:
+
+- Strict `--locked-mode --force` restore and both Release builds passed. No
+  `--force-evaluate` or lockfile regeneration was used.
+- Meaningful red: **76 =47passed/25failed/4skipped**. All25failures were new
+  assertions for missing diagnostics; the50inherited scoped cases remained
+ 47passed/3skipped. Reviewed new test bytes were frozen before production edits.
+- Focused final and identical repeat: **76 =72passed/4skipped**. The25new local
+  cases cover nine exact source/canonical bindings, independent hashes/ordinal
+  positions, empty/equal/prefix/case distinctions, Unicode/surrogate boundaries,
+  UTF8 fallback, private million-character SQL, culture invariance, null rejection
+  and a32768byte auxiliary-allocation ceiling on preallocated million-character
+  inputs. These are helper-local bounds, not a general SQL startup memory bound.
+- Complete Unit: **5700 =5681passed/14failed/5skipped**. Selected Integration:
+  **1421 =902passed/519skipped**. Exact test-name/outcome/error-message multiplicities
+  equal round496 plus25new passing local cases and one configuredSQL skip, with
+  the identical inherited selection filter. No failure/skip was reclassified.
+- The new configuredSQL fact declares nine isolated constraint mutations, actual
+  catalog/private-validator checks, eighteen public-startup refusal attempts and
+  restoration of original catalog metadata/error multiplicities. **It did not
+  execute locally**. It does not assert that an otherwise incompatible fresh
+  schema is accepted. Existing configuredSQL skips remain skips.
+- Full-solution formatting, **19applicable Gates** and **23project direct/transitive
+  NuGet vulnerability audit** passed with zero vulnerable rows. All23lockfiles and
+  Replay remain unchanged. Independent comparison checked29command records and
+  all1271workspace inputs. Three post-document Gates/upload review are separate.
+- Unchanged v1diagnostic export matches rawTRX hashes, byte lengths and result
+  multiplicities. ParentSHA/497/1 is synthetic local provenance, not GitHub
+  provenance, checkpoint evidence or production acceptance authority.
+
+Authenticated terminal hosted493run34159077190/attempt1, head
+f527ca685c6f703651600dda8cfe9e820bc13f89, mandatory job101856919928, remains a failure:
+Unit5702=5683passed/15failed/4skipped; Integration5170=4728passed/435failed/7skipped.
+Its raw log is2402371bytes, SHA256
+`802ec663092d7cd51403274b1a8d290703525acde31916773a8216327d3a256a`.
+It contains141AgentJobs CHECK mismatch errors and11conversation CHECK mismatch
+errors; the earlier492observation had142job errors, not the same evidence. Actual
+serialized CHECK definitions have not been retrieved. **This diagnostic change
+does not resolve those141+11hosted errors**. Hosted rawTRX was not independently
+downloaded/hashed; logs and artifact inventory are diagnostic observations only.
+
+Round495negative-borrow/100000 allocation207912>204104 remains preserved and
+unresolved, despite not reproducing here. Inherited14local Unit failures, hosted
+protected formatter/catalog issues, SQL serialization/permissions/disk failures,
+prior fullPython4324/84failures/243errors/46skips and24WindowsTLS failures remain
+open. FullPython/TLS/configuredSQL were not rerun here. No denied410/431/458/480/
+487/488scope, formatter/checkpoint/exporter behavior, CRM or Node integration was
+changed. No native/TLS/certificate/plaintext workaround or permission broadening.
+
+Read-only inspection retained a nonexistent ConversationStore path lookup and a
+canonical-extraction parser failure; corrected inspection used ConversationMemory
+and actual method declarations. An initial guarded suffix matcher found zero
+sites and stopped before changing either existing production file; the corrected
+matcher verified all eight and reconstructed original bytes. These are tooling
+errors, not red-test evidence. Microsoft web-tool searches returned no usable
+source; no official retrieval evidence or citation is invented.
+
+Source versions remain on reviewed nondefault branches of the private GitHub
+repository; one active checkout plus Git metadata remains locally. No user file
+was moved/deleted, no per-round source copy or duplicate checkout was made, and
+all generated output stays in the existing classified archive. No force-push,
+merge, release, signing, deployment, workflow dispatch/rerun/cancel or repository
+settings change occurred. A source push is not hosted CI or production acceptance.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round496
 
 Round496 completes the remaining **four positive leased-root fixture wrappers**
 for DeveloperSessionCheckpoint, WorkspaceCheckpoint, DeveloperSessionStep and
