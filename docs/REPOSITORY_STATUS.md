@@ -38,7 +38,70 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round484
+## Latest local verification: round485
+
+Round485 corrects the shared SQL integration fixture, not production schema or
+validation policy. Pinned hosted481 and482 each contain **54** append-only recovery
+evidence failures in `SqlServerAgentJobStoreDatabase.ResetAsync`. The previous
+reset disabled every agent-table constraint before bulk deletion; the immutable
+recovery trigger rejected deletion, preventing the final constraint re-trust phase.
+Reset now creates a fresh fixture-owned database using the existing full schema,
+configures admission mode0 at expected version1, and publishes the connection string
+only after both operations succeed. It never erases old evidence or disables a
+trigger/constraint. The existing owned-database creation, tracking and collection
+teardown are byte-unchanged. This uses one extra disposable database per reset,
+retained until collection teardown; hosted resource/runtime impact remains pending.
+All **47** source call sites reset at test start before capturing a connection string
+or constructing stores. No existing test method or production source/schema changed.
+
+Validation on the existing Windows host:
+
+- New expected-red results on the unchanged fixture: **4 = 1 passed / 2 assertion
+  failures / 1 SQL-only theory skip**. After correction, the same unchanged tests
+  report **3 passed / 1 skipped**. Portable contracts bind to the actual reset
+  method and its publication order/no-mutation path; an executable test verifies
+  an uninitialized fixture stays unavailable without opening a connection.
+- The real-SQL theory has **2 configured rows**, with and without a canary row.
+  It checks generation isolation, retained old canary state, initialized admission,
+  trusted/enabled constraints, unchanged trigger hashes, and actual append-only
+  rejection even for a zero-row delete. These rows are **1 local skip**, not SQL
+  execution or acceptance. The existing locally-unconfigured SQL boundary is intact.
+- Full Unit: **5700 = 5681 passed / 14 failed / 5 skipped**. Same **117** Integration
+  baseline plus new tests: **121 = 114 passed / 7 skipped**. Exact inherited
+  `(testName, outcome, error message)` multisets, including duplicate multiplicity,
+  match round484. Full-suite exit **1** is retained; no failure was waived.
+- Strict `--locked-mode --force` restore, zero-warning/error Release build, format
+  verification and **17 applicable Gates** passed. Two earlier compile failures
+  are retained: a missing Roslyn namespace import and an analyzer-required
+  equivalent assertion form, both corrected before expected-red execution.
+  No compiler warning, analyzer, test or Gate was disabled/suppressed.
+- NuGet audit: **23 projects / zero direct or transitive vulnerable rows**;
+  **23 lockfiles**, Replay and protected catalog/formatter sources are unchanged.
+  All **1258** final build inputs matched before this status-only update. Local
+  diagnostic raw TRX hashes, lengths and outcome multiplicities were verified;
+  parent SHA plus **485/1** are synthetic local coordinates, not hosted provenance.
+
+Pinned round482 run **34142865546**, attempt1, is terminal failure. Its log and
+payload-minimized diagnostics were downloaded once with digest verification and
+in-memory ZIP handling. Hosted Unit: **5701 = 5682 passed / 15 failed / 4 skipped**;
+Integration: **5010 = 4596 passed / 407 failed / 7 skipped**. All **5** new admission
+cases passed (**2 portable / 3 real SQL**), and the existing legacy-column rejection
+case changed from failed to passed. However, one existing hostile-observer SSE case
+changed from passed to failed: expected active-stream gauge0, observed1. Thus hosted
+inherited outcomes are NOT identical to481; the new failure remains unresolved.
+Round483 and484 were still in progress at **2026-09-07 17:19 UTC / September8 01:19
+Shanghai**. No run was dispatched, restarted, rerun or cancelled. This fixture
+revision requires its own hosted SQL validation; earlier runs cannot validate it.
+
+Inherited full-Python failures, **24 Windows TLS failures**, catalog failures and
+the CodeQL feature/settings blocker remain unresolved. Denied410/431/458/480,
+CRM/main API/Node, release/signing/deployment and permissions/settings remain
+untouched. One checkout; generated outputs stay classified with cache/build reuse.
+No source-version copies, source ZIPs, binary backups or user-file moves/deletes.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Prior local verification: round484
 
 Round484 addresses the permission-query collation conflict observed in pinned hosted
 runs479 and481. A minimal ledger-auditor identity was rejected while reading

@@ -3794,42 +3794,11 @@ public sealed class SqlServerAgentJobStoreDatabase : IAsyncLifetime
     public async Task ResetAsync()
     {
         if (ConnectionString is null) return;
-        await using var connection = new SqlConnection(ConnectionString);
-        await connection.OpenAsync();
-        await using var command = connection.CreateCommand();
-        command.CommandText = """
-            DECLARE @Sql nvarchar(max);
-
-            SELECT @Sql = STRING_AGG(
-                CAST(N'ALTER TABLE ' + QUOTENAME(schemaName.name) + N'.' + QUOTENAME(tableName.name) +
-                    N' NOCHECK CONSTRAINT ALL;' AS nvarchar(max)),
-                NCHAR(10))
-            FROM sys.tables AS tableName
-            INNER JOIN sys.schemas AS schemaName ON schemaName.schema_id = tableName.schema_id
-            WHERE schemaName.name = N'agent';
-            IF NULLIF(@Sql, N'') IS NOT NULL EXEC sys.sp_executesql @Sql;
-
-            SELECT @Sql = STRING_AGG(
-                CAST(N'DELETE FROM ' + QUOTENAME(schemaName.name) + N'.' + QUOTENAME(tableName.name) + N';'
-                    AS nvarchar(max)),
-                NCHAR(10))
-            FROM sys.tables AS tableName
-            INNER JOIN sys.schemas AS schemaName ON schemaName.schema_id = tableName.schema_id
-            WHERE schemaName.name = N'agent'
-              AND tableName.name NOT IN
-                  (N'AgentSubmissionAdmissionControl', N'AgentSubmissionAdmissionEvents');
-            IF NULLIF(@Sql, N'') IS NOT NULL EXEC sys.sp_executesql @Sql;
-
-            SELECT @Sql = STRING_AGG(
-                CAST(N'ALTER TABLE ' + QUOTENAME(schemaName.name) + N'.' + QUOTENAME(tableName.name) +
-                    N' WITH CHECK CHECK CONSTRAINT ALL;' AS nvarchar(max)),
-                NCHAR(10))
-            FROM sys.tables AS tableName
-            INNER JOIN sys.schemas AS schemaName ON schemaName.schema_id = tableName.schema_id
-            WHERE schemaName.name = N'agent';
-            IF NULLIF(@Sql, N'') IS NOT NULL EXEC sys.sp_executesql @Sql;
-            """;
-        await command.ExecuteNonQueryAsync();
+        // Never erase append-only evidence or disable integrity guards to reuse a database.
+        // Prior generations remain fixture-owned and are disposed at collection teardown.
+        var connectionString = await CreateDatabaseAsync(File.ReadAllText(FindSchemaScript()));
+        await SetSubmissionAdmissionModeAsync(connectionString, expectedVersion: 1, newMode: 0);
+        ConnectionString = connectionString;
     }
 
     public async Task<string> CreateDatabaseAsync(string schema)
