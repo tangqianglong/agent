@@ -2853,11 +2853,12 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
 
         bool? isConstraintDisabled = null;
         bool? isConstraintUntrusted = null;
+        bool? isConstraintNotForReplication = null;
         string? constraintDefinition = null;
         await using (var command = connection.CreateCommand())
         {
             command.CommandText = """
-                SELECT cc.is_disabled, cc.is_not_trusted, cc.definition
+                SELECT cc.is_disabled, cc.is_not_trusted, cc.definition, cc.is_not_for_replication
                 FROM sys.schemas AS s
                 INNER JOIN sys.tables AS t ON t.schema_id = s.schema_id
                 INNER JOIN sys.check_constraints AS cc ON cc.parent_object_id = t.object_id
@@ -2871,6 +2872,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 isConstraintDisabled = reader.GetBoolean(0);
                 isConstraintUntrusted = reader.GetBoolean(1);
                 constraintDefinition = reader.GetString(2);
+                isConstraintNotForReplication = reader.GetBoolean(3);
             }
         }
 
@@ -2880,6 +2882,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 errors.Add("CHECK_CONSTRAINT:AgentJobs:CK_AgentJobs_IdempotencyPair must be enabled");
             if (isConstraintUntrusted == true)
                 errors.Add("CHECK_CONSTRAINT:AgentJobs:CK_AgentJobs_IdempotencyPair must be trusted");
+            if (isConstraintNotForReplication == true)
+                errors.Add("CHECK_CONSTRAINT:AgentJobs:CK_AgentJobs_IdempotencyPair must apply during replication");
 
             const string expectedConstraint =
                 "(IDEMPOTENCYKEYHASHISNULLANDIDEMPOTENCYREQUESTHASHISNULLOR" +
@@ -3155,11 +3159,12 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     {
         bool? isDisabled = null;
         bool? isUntrusted = null;
+        bool? isNotForReplication = null;
         string? definition = null;
         await using (var command = connection.CreateCommand())
         {
             command.CommandText = """
-                SELECT cc.is_disabled, cc.is_not_trusted, cc.definition
+                SELECT cc.is_disabled, cc.is_not_trusted, cc.definition, cc.is_not_for_replication
                 FROM sys.schemas AS s
                 INNER JOIN sys.tables AS t ON t.schema_id = s.schema_id
                 INNER JOIN sys.check_constraints AS cc ON cc.parent_object_id = t.object_id
@@ -3173,6 +3178,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 isDisabled = reader.GetBoolean(0);
                 isUntrusted = reader.GetBoolean(1);
                 definition = reader.GetString(2);
+                isNotForReplication = reader.GetBoolean(3);
             }
         }
 
@@ -3182,6 +3188,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             errors.Add($"{objectName} must be enabled");
         if (isUntrusted == true)
             errors.Add($"{objectName} must be trusted");
+        if (isNotForReplication == true)
+            errors.Add($"{objectName} must apply during replication");
 
         const string expectedConstraint =
             "(LEN(TENANTIDSHA256)=(64)ANDNOTTENANTIDSHA256LIKE'%[^0-9a-f]%'AND" +
@@ -3489,11 +3497,12 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     {
         bool? isDisabled = null;
         bool? isUntrusted = null;
+        bool? isNotForReplication = null;
         string? definition = null;
         await using (var command = connection.CreateCommand())
         {
             command.CommandText = """
-                SELECT cc.is_disabled, cc.is_not_trusted, cc.definition
+                SELECT cc.is_disabled, cc.is_not_trusted, cc.definition, cc.is_not_for_replication
                 FROM sys.schemas AS s
                 INNER JOIN sys.tables AS t ON t.schema_id = s.schema_id
                 INNER JOIN sys.check_constraints AS cc ON cc.parent_object_id = t.object_id
@@ -3507,6 +3516,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 isDisabled = reader.GetBoolean(0);
                 isUntrusted = reader.GetBoolean(1);
                 definition = reader.GetString(2);
+                isNotForReplication = reader.GetBoolean(3);
             }
         }
 
@@ -3516,6 +3526,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             errors.Add($"{objectName} must be enabled");
         if (isUntrusted == true)
             errors.Add($"{objectName} must be trusted");
+        if (isNotForReplication == true)
+            errors.Add($"{objectName} must apply during replication");
 
         const string expectedConstraint =
             "(ISJSON(PAYLOAD)=(1)ANDTRY_CONVERT(INT,JSON_VALUE(PAYLOAD,N'$.attempt'))ISNOTNULLAND(" +
@@ -3577,11 +3589,12 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     {
         bool? isDisabled = null;
         bool? isUntrusted = null;
+        bool? isNotForReplication = null;
         string? definition = null;
         await using (var command = connection.CreateCommand())
         {
             command.CommandText = """
-                SELECT cc.is_disabled, cc.is_not_trusted, cc.definition
+                SELECT cc.is_disabled, cc.is_not_trusted, cc.definition, cc.is_not_for_replication
                 FROM sys.schemas AS s
                 INNER JOIN sys.tables AS t ON t.schema_id = s.schema_id
                 INNER JOIN sys.check_constraints AS cc ON cc.parent_object_id = t.object_id
@@ -3595,6 +3608,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 isDisabled = reader.GetBoolean(0);
                 isUntrusted = reader.GetBoolean(1);
                 definition = reader.GetString(2);
+                isNotForReplication = reader.GetBoolean(3);
             }
         }
 
@@ -3604,6 +3618,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             errors.Add($"{objectName} must be enabled");
         if (isUntrusted == true)
             errors.Add($"{objectName} must be trusted");
+        if (isNotForReplication == true)
+            errors.Add($"{objectName} must apply during replication");
 
         const string expectedConstraint =
             "(DEPLOYMENTROUTESCHEMAVERSIONISNULLANDDEPLOYMENTROUTESHA256ISNULLOR" +
@@ -3621,11 +3637,12 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     {
         bool? isDisabled = null;
         bool? isUntrusted = null;
+        bool? isNotForReplication = null;
         string? definition = null;
         await using (var command = connection.CreateCommand())
         {
             command.CommandText = """
-                SELECT cc.is_disabled, cc.is_not_trusted, cc.definition
+                SELECT cc.is_disabled, cc.is_not_trusted, cc.definition, cc.is_not_for_replication
                 FROM sys.schemas AS s
                 INNER JOIN sys.tables AS t ON t.schema_id = s.schema_id
                 INNER JOIN sys.check_constraints AS cc ON cc.parent_object_id = t.object_id
@@ -3639,6 +3656,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 isDisabled = reader.GetBoolean(0);
                 isUntrusted = reader.GetBoolean(1);
                 definition = reader.GetString(2);
+                isNotForReplication = reader.GetBoolean(3);
             }
         }
 
@@ -3648,6 +3666,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             errors.Add($"{objectName} must be enabled");
         if (isUntrusted == true)
             errors.Add($"{objectName} must be trusted");
+        if (isNotForReplication == true)
+            errors.Add($"{objectName} must apply during replication");
 
         const string expectedConstraint =
             "(NEXTATTEMPTATISNULLORSTATUS=(1)ANDLEASEOWNERISNULLANDLEASEEXPIRESATISNULL)";

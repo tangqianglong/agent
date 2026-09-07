@@ -38,7 +38,75 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round493
+## Latest local verification: round494
+
+Round494 tightens **five AgentJobs CHECK startup admission paths**:
+IdempotencyPair, ResourceOwner, RetryLineage, DeploymentRouteIdentity and
+NextAttemptAt. Each now reads `is_not_for_replication` and independently rejects
+replication exemption with `must apply during replication`. The additional catalog
+bit is ordinal3; the existing definition stays at ordinal2. Enabled/trusted and
+exact canonical-definition comparisons, missing-object behavior and error
+aggregation are unchanged. Removing exactly the reviewed additions reconstructs
+every original production-store byte. No DDL, normalizer, expected constraint
+string, runtime authorization, workflow or existing test assertion changed.
+
+New tests bind all five catalog queries, nullable flags, ordinal reads and refusal
+branches; pin the five exact canonical strings and prior trust checks; and verify
+startup wiring. One configured SQL fact declares **five mutation cycles and ten
+startup rejection attempts**. It preserves the exact stored CHECK definition,
+verifies enabled/trusted metadata and row counts, requires precisely one new
+replication error while preserving the complete baseline error multiset, then
+restores the original CHECK in finally and verifies restoration. Existing baseline
+definition errors are not accepted or hidden. This real-SQL fact **did not execute
+locally**; one explicit skip is not database acceptance.
+
+Actual local verification, independently compared at **2026-09-07T20:38:20Z**:
+
+- Initial test-only compilation failed with CS1061 for two IsKind calls. The
+  missing Microsoft.CodeAnalysis import was added before executable tests ran;
+  that initial failure remains recorded. Reviewed expected-red was **12 =
+  6 passed / 5 failed / 1 skipped**, with all five intended missing-catalog-column
+  assertions failing against unchanged production. Final and repeat were both
+  **12 = 11 passed / 1 skipped**; test bytes match the reviewed-red version.
+- Full Unit remains **5700 = 5681 passed / 14 failed / 5 skipped**. Selected
+  Integration is **1383 = 866 passed / 517 skipped**. The exact multiset of
+  test name, outcome and error message equals the inherited493 full selection
+  plus the twelve new cases, including multiplicity. No inherited result was
+  removed or reclassified, and the selection is not the complete Integration suite.
+- Strict `--locked-mode --force` restore, Release build and full solution
+  formatting verification passed. All **23 projects** passed the direct/transitive
+  NuGet audit with zero vulnerable rows. All23lockfiles, protected sources and
+  Replay are unchanged. **19 applicable repository Gates** passed; no live HA/DR
+  acceptance evidence was supplied or inferred.
+- Independent comparison verified **30 command records**, all1268workspace
+  inputs against the reviewed build, exact reversible five-method production
+  scope, unchanged DDL and the unchanged v1 diagnostic export against raw TRX
+  hashes, lengths and result multiplicity. ParentSHA/494/1 is synthetic local
+  diagnostic identity, not GitHub provenance or checkpoint authority. The three
+  post-document Gates and source-only upload review are recorded separately.
+
+Authenticated metadata observed at **2026-09-07T20:37:37Z** reports hosted491
+run34156161103/attempt1 completed with failure and three artifacts; its terminal
+logs and those artifacts were not inspected in this round. Hosted492
+run34157671571 remained in progress with no artifacts. Their CodeQL jobs failed;
+no repository settings were changed. Hosted493run34159077190 remained in progress
+at20:35:19Z, when all1267remote source blobs/modes and unchanged main were verified.
+These observations do not establish that494 or earlier changes passed hosted SQL.
+
+Separate CHECK serialization mismatches, IMPERSONATE fixture errors, conversation
+constraints, earlier CTS aborts and runner disk exhaustion remain unresolved.
+The14local Unit failures, inherited fullPython4324/84failures/243errors/46skips and
+24WindowsTLS failures remain; fullPython/TLS were not rerun. CRM/main API/Node
+integration, all previously denied scopes and protected files are untouched.
+No TLS/native-loader/certificate/plaintext workaround, release signing, deployment,
+workflow dispatch/rerun/cancel, force-push or permissions/paid-feature change occurred.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+This is source-version storage and a stricter repository contract, not production
+acceptance. Local version snapshots, duplicate checkouts and binary backups were
+not created; generated evidence stays in the existing classified output archive.
+
+## Previous local verification: round493
 
 Round493 addresses a **production SQL legacy-upgrade compilation boundary**.
 The authenticated hosted489 log records Invalid column name failures in
