@@ -38,7 +38,79 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round485
+## Latest local verification: round486
+
+Round486 corrects a trigger-declaration compatibility rejection without relaxing
+reviewed body or execution-state checks. Pinned terminal483 run **34144747050**,
+attempt1, reports four distinct trigger mismatches: reviewed CREATE OR ALTER,
+stored CREATE, two fewer tokens and first difference2. Each tuple appears145times
+in its console; these are diagnostic occurrences, not unique test counts. Tests
+now prove that changing ONLY the declaration reproduces all **4 complete stored
+normalized-definition SHA256 values**, not merely matching a suffix length.
+
+The existing ordinal equality was first extracted into a private predicate with
+byte-verified identical behavior. After meaningful expected-red tests, that
+predicate gained only two anchored header variants: CREATE TRIGGER and ALTER
+TRIGGER against a reviewed CREATE OR ALTER TRIGGER. Every remaining token must
+match exactly. The shared SQL normalizer, all procedure/fragment checks, trigger
+metadata/event/execution-state checks, raw diagnostic metadata and schema are
+byte-unchanged. Neither literals, grouping, operators nor body tokens are removed.
+The diagnostic AST contract now binds to the extracted predicate; its configured
+expectation independently enumerates the three concrete reviewed SQL spellings,
+while body drift must retain its exact original raw-hash mismatch diagnostic.
+
+Validation on the existing Windows host:
+
+- New expected-red: **25 = 16 passed / 8 assertion failures / 1 SQL theory skip**.
+  The extracted baseline predicate is exactly the original ordinal comparison.
+  Final unchanged new tests: **24 passed / 1 skipped**. The four full-hash proofs,
+  malformed/embedded declarations and exhaustive replacement/deletion/insertion
+  of each suffix token cover all four reviewed definitions and declaration forms.
+- Combined new and existing diagnostic cases: **51 = 49 passed / 2 skipped**.
+  The new configured theory has **6 real-SQL rows** (three declarations, unchanged
+  or drifted body). It validates actual stored definitions in fixture-owned
+  databases and expects only body drift to reject. These rows are **1 local skip**,
+  not SQL execution or acceptance; original diagnostic SQL rows also remain skipped.
+- Full Unit: **5700 = 5681 passed / 14 failed / 5 skipped**. Same **121** Integration
+  baseline plus25new: **146 = 138 passed / 8 skipped**. Exact inherited
+  `(testName, outcome, error message)` multisets, including multiplicity, match485.
+  Full-suite exit1 is retained; no existing failure is waived.
+- Strict `--locked-mode --force` restore, zero-warning/error Release build, format
+  and **17 applicable Gates** passed. All **1259** build inputs matched before this
+  status-only update. Both test files are unchanged since expected-red execution.
+  Local diagnostic raw TRX hashes/lengths/outcome multiplicities match; parent SHA
+  plus **486/1** are synthetic local coordinates, not hosted provenance.
+- NuGet audit: **23 projects / zero direct or transitive vulnerable rows**;
+  **23 lockfiles**, Replay and protected catalog/formatter sources are unchanged.
+
+Terminal483 diagnostics confirm all **27** new cases passed (25portable/2realSQL),
+but four inherited outcomes changed passed-to-failed versus482: two SSE finalization
+and two broad-database-metadata visibility cases. These failures remain unresolved.
+The log and diagnostic artifact were acquired once with digest verification and
+in-memory ZIP handling; they are diagnostic-only, not acceptance authority.
+
+Pinned485 run **34147750655**, attempt1, is also terminal failure. At **2026-09-07
+17:42:37 UTC / September8 01:42:37 Shanghai**, the Integration test host aborted
+with an unhandled `ObjectDisposedException` from `CancellationTokenSource.Cancel`
+on a thread-pool worker. Its reported partial Integration counts are **3740 =
+3732 passed / 1 failed / 7 skipped**; Unit **5702 = 5683 passed / 15 failed / 4 skipped**.
+The Integration failure is an Event archive unexpected-entry/reparse-point case.
+**1297** case occurrences present in483 are absent; no new fixture-isolation or
+trigger-diagnostic rows were reported. Missing cases are not passed or skipped,
+and reduced failure counts are not improvement. The sparse crash stack does not
+establish a causal link to fixture isolation. Its SQL isolation/resource impact
+therefore remains unvalidated.485 log/artifact were acquired once/digest-verified.
+484 was still in progress at **17:43 UTC**; no CI run was rerun/restarted/cancelled.
+
+Inherited full-Python failures,24WindowsTLS failures, catalog failures and the
+CodeQL feature/settings blocker remain unresolved. Denied410/431/458/480 and
+CRM/main API/Node, release/signing/deployment and permissions/settings are
+untouched. One checkout; generated output remains classified with cache/build
+reuse. No source-version copies/ZIPs/binary backups or user-file moves/deletes.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Prior local verification: round485
 
 Round485 corrects the shared SQL integration fixture, not production schema or
 validation policy. Pinned hosted481 and482 each contain **54** append-only recovery

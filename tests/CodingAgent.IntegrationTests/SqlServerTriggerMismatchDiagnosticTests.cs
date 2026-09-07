@@ -30,8 +30,8 @@ public sealed class SqlServerTriggerMismatchDiagnosticTests(SqlServerAgentJobSto
             "NormalizeSqlModuleDefinition(expected.ReviewedDefinition), normalizedDefinition)"), call));
         var rejection = call.Ancestors().OfType<IfStatementSyntax>().First();
         Assert.True(SyntaxFactory.AreEquivalent(SyntaxFactory.ParseExpression(
-            "!string.Equals(normalizedDefinition, NormalizeSqlModuleDefinition(expected.ReviewedDefinition), " +
-            "StringComparison.Ordinal)"), rejection.Condition));
+            "!MatchesReviewedTriggerDefinition(normalizedDefinition, " +
+            "NormalizeSqlModuleDefinition(expected.ReviewedDefinition))"), rejection.Condition));
         var statement = Assert.Single(Assert.IsType<BlockSyntax>(rejection.Statement).Statements);
         Assert.True(SyntaxFactory.AreEquivalent(SyntaxFactory.ParseStatement(
             "errors.Add(CreateTriggerDefinitionMismatchMessage(expected.Name, " +
@@ -151,7 +151,14 @@ public sealed class SqlServerTriggerMismatchDiagnosticTests(SqlServerAgentJobSto
         var prefix = $"TRIGGER:agent.{TriggerName} definition does not match the reviewed canonical definition";
         var mismatches = errors.Where(e => e.StartsWith(prefix, StringComparison.Ordinal)).ToArray();
         if (changeBody) Assert.NotEqual(reviewed, actual);
-        if (string.Equals(reviewed, actual, StringComparison.Ordinal))
+        // Independent concrete SQL spellings, not the production admission predicate.
+        var reviewedSpellings = new[]
+        {
+            reviewed,
+            Normalize(reviewedText.Replace("CREATE OR ALTER TRIGGER", "CREATE TRIGGER", StringComparison.Ordinal)),
+            Normalize(reviewedText.Replace("CREATE OR ALTER TRIGGER", "ALTER TRIGGER", StringComparison.Ordinal))
+        };
+        if (reviewedSpellings.Contains(actual, StringComparer.Ordinal))
         {
             Assert.Empty(mismatches);
         }

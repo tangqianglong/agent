@@ -2541,10 +2541,9 @@ internal static class SqlServerActionJournalSchemaValidator
                     errors.Add($"TRIGGER:agent.{expected.Name} definition is missing required fragment: {fragment}");
             }
 
-            if (!string.Equals(
+            if (!MatchesReviewedTriggerDefinition(
                     normalizedDefinition,
-                    NormalizeSqlModuleDefinition(expected.ReviewedDefinition),
-                    StringComparison.Ordinal))
+                    NormalizeSqlModuleDefinition(expected.ReviewedDefinition)))
             {
                 errors.Add(CreateTriggerDefinitionMismatchMessage(
                     expected.Name,
@@ -2557,6 +2556,23 @@ internal static class SqlServerActionJournalSchemaValidator
             if (ContainsDynamicSql(normalizedDefinition))
                 errors.Add($"TRIGGER:agent.{expected.Name} must not use dynamic SQL");
         }
+    }
+
+    private static bool MatchesReviewedTriggerDefinition(string actual, string reviewed)
+    {
+        if (string.Equals(actual, reviewed, StringComparison.Ordinal)) return true;
+
+        // SQL Server stores the applied CREATE/ALTER form of CREATE OR ALTER TRIGGER.
+        // Only that leading declaration may differ; every remaining token must match exactly.
+        const string reviewedPrefix = "create\u001for\u001falter\u001ftrigger\u001f";
+        const string createPrefix = "create\u001ftrigger\u001f";
+        const string alterPrefix = "alter\u001ftrigger\u001f";
+        if (!reviewed.StartsWith(reviewedPrefix, StringComparison.Ordinal) || reviewed.Length <= reviewedPrefix.Length)
+            return false;
+        var actualPrefixLength = actual.StartsWith(createPrefix, StringComparison.Ordinal) ? createPrefix.Length :
+            actual.StartsWith(alterPrefix, StringComparison.Ordinal) ? alterPrefix.Length : 0;
+        return actualPrefixLength != 0 &&
+            actual.AsSpan(actualPrefixLength).SequenceEqual(reviewed.AsSpan(reviewedPrefix.Length));
     }
 
     private static string CreateTriggerDefinitionMismatchMessage(
