@@ -443,12 +443,13 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
             "CHECK_CONSTRAINT:AgentConversationEntries:CK_AgentConversationEntries_ResourceOwner";
         bool? isDisabled = null;
         bool? isUntrusted = null;
+        bool? isNotForReplication = null;
         string? definition = null;
 
         await using (var command = connection.CreateCommand())
         {
             command.CommandText = """
-                SELECT cc.is_disabled, cc.is_not_trusted, cc.definition
+                SELECT cc.is_disabled, cc.is_not_trusted, cc.definition, cc.is_not_for_replication
                 FROM sys.schemas AS s
                 INNER JOIN sys.tables AS t ON t.schema_id = s.schema_id
                 INNER JOIN sys.check_constraints AS cc ON cc.parent_object_id = t.object_id
@@ -462,6 +463,7 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
                 isDisabled = reader.GetBoolean(0);
                 isUntrusted = reader.GetBoolean(1);
                 definition = reader.GetString(2);
+                isNotForReplication = reader.GetBoolean(3);
             }
         }
 
@@ -473,6 +475,8 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
             errors.Add($"{objectName} must be enabled");
         if (isUntrusted == true)
             errors.Add($"{objectName} must be trusted");
+        if (isNotForReplication == true)
+            errors.Add($"{objectName} must apply during replication");
 
         const string expectedConstraint =
             "(LEN(TENANTIDSHA256)=(64)ANDNOTTENANTIDSHA256LIKE'%[^0-9a-f]%'AND" +
@@ -516,12 +520,13 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
         var objectName = $"CHECK_CONSTRAINT:AgentConversationEntries:{constraintName}";
         bool? isDisabled = null;
         bool? isUntrusted = null;
+        bool? isNotForReplication = null;
         string? definition = null;
 
         await using (var command = connection.CreateCommand())
         {
             command.CommandText = """
-                SELECT cc.is_disabled, cc.is_not_trusted, cc.definition
+                SELECT cc.is_disabled, cc.is_not_trusted, cc.definition, cc.is_not_for_replication
                 FROM sys.schemas AS s
                 INNER JOIN sys.tables AS t ON t.schema_id = s.schema_id
                 INNER JOIN sys.check_constraints AS cc ON cc.parent_object_id = t.object_id
@@ -539,6 +544,7 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
                 isDisabled = reader.GetBoolean(0);
                 isUntrusted = reader.GetBoolean(1);
                 definition = reader.GetString(2);
+                isNotForReplication = reader.GetBoolean(3);
             }
         }
 
@@ -550,6 +556,8 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
             errors.Add($"{objectName} must be enabled");
         if (isUntrusted == true)
             errors.Add($"{objectName} must be trusted");
+        if (isNotForReplication == true)
+            errors.Add($"{objectName} must apply during replication");
         if (SqlServerDefinitionNormalizer.Normalize(definition) != expectedDefinition)
             errors.Add($"{objectName} has an incompatible definition" +
                 SqlServerCheckDefinitionDiagnostic.Describe(expectedDefinition, SqlServerDefinitionNormalizer.Normalize(definition)));

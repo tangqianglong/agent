@@ -38,7 +38,101 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round497
+## Latest local verification: round498
+
+Round498 rejects **replication-exempt conversation CHECK constraints** during
+startup. The existing resource-owner and generic CHECK validators now append
+`cc.is_not_for_replication` to their queries at ordinal3 and aggregate an explicit
+`must apply during replication` refusal when it is true. The generic validator
+covers both idempotency-pair and idempotency-hash-format constraints: two validator
+sites cover three constraints. This strengthens admission; it does not modify
+DDL or repair incompatible SQL definitions.
+
+Original ordinals0/1/2, missing/disabled/untrusted guards, canonical constants,
+normalization, diagnostic suffixes, fixed/parameterized routing and startup error
+aggregation remain unchanged. Reversing the eight reviewed literal edits
+independently reconstructed every original production byte. All existing tests,
+protected files, denied scopes, CRM/main-API/Node integration and Replay are
+unchanged. Microsoft Learn's `sys.check_constraints` documentation confirms
+`is_not_for_replication` is the distinct metadata bit for the NOT FOR REPLICATION
+option; direct page retrieval succeeded after empty search responses. This
+reference is not live SQL validation evidence.
+
+Observed local verification at **2026-09-07T21:51:25.691515+00:00**:
+
+- Strict `--locked-mode --force` restore and both Release builds passed. No
+  `--force-evaluate` or lockfile regeneration was used.
+- Meaningful red: **84 =76passed/3failed/5skipped**. All three failures were new
+  replication-bit/refusal assertions; four other new controls already passed.
+  Reviewed new test bytes were frozen before the production fix.
+- Focused final and identical repeat: **84 =79passed/5skipped**. New local coverage
+  is seven passing cases: three metadata/refusal bindings, three exact canonical/
+  trust/missing/diagnostic/routing controls and one startup aggregation control.
+- Complete Unit: **5700 =5680passed/15failed/5skipped**. Selected Integration:
+  **1429 =909passed/520skipped**, using the unchanged inherited selection filter.
+  The initial exact result comparator **FAILED**: one additional Unit allocation
+  failure compared with round497 is retained below. All other test-name/outcome/
+  error-message multiplicities match round497 plus seven new passing local cases
+  and one configuredSQL skip. Full outcome equivalence is explicitly **false**.
+  No tests were rerun to obtain green, no allocation threshold or test was changed,
+  and no failing result or skip was reclassified.
+- New configuredSQL coverage declares three actual NOT FOR REPLICATION catalog
+  mutations, six public-startup refusal attempts, and exact metadata/error-multiset/
+  row-count restoration in an isolated test database. **It did not execute locally**.
+  It preserves inherited definition errors and is not fresh-schema startup or
+  actual replication-agent acceptance.
+- Full-solution formatting, **19applicable Gates** and a **23project direct/transitive
+  NuGet vulnerability audit** passed with zero vulnerable rows. All23lockfiles and
+  Replay remain unchanged. Comparison verified29command records and1272workspace
+  inputs. Three post-document Gates and source-upload review are separate.
+- Unchanged v1diagnostic export matches rawTRX hashes, lengths and result
+  multiplicities, including the additional failure. ParentSHA/498/1 is synthetic
+  local provenance, not GitHub/checkpoint/production-acceptance authority.
+
+Additional unresolved failure observed in this complete run:
+
+```text
+CodingAgent.UnitTests.ActionJournal.CanonicalJsonBoundedSerializationTests.
+RejectedOutputAvoidsCanonicalArrayAndStringAllocation(kind: "cjk", length: 100000)
+Rejected canonical output allocated 1024600; ceiling=845343; legacy=1300528.
+```
+
+Its causal relationship to this small SQL metadata change has not been established;
+it is not dismissed as noise or claimed fixed. The original failed comparison is
+preserved. The revised evidence comparator explicitly records this delta rather
+than reporting an unchanged full suite. A plan-writer NameError was also retained
+as a tooling error, not a Gate result; no production/test file was changed by it.
+The earlier round495 negative-borrow allocation failure207912>204104 remains
+unresolved even though it did not recur here. The inherited14Unit failures,
+protected formatter/catalog failures, SQL permission/disk issues, original Python
+4324/84failures/243errors/46skips and24WindowsTLS failures remain pending.
+
+Authenticated hosted494run34160242393/attempt1, head
+bc4715cdd867bbcdbeaa2228e5e21ff5cae4f456, is completed/failure; mandatory job
+101860291400 failed. Its job log was unavailable after two bounded, verified-TLS
+signed-blob fetch attempts. No local job log or independently verified rawTRX was
+obtained, and no response status/cause or individual test results are inferred.
+No transport workaround, run restart, workflow rerun or cancellation occurred.
+
+At2026-09-07T21:51:39.849136+00:00, hosted497run34163852116/attempt1 was still
+in_progress. Its1271source blobs/modes matched19c807935b781a7999e18344fc1f15858f40c376,
+private repository identity was verified and main remained unchanged. Its new
+CHECK diagnostics were not yet available. The earlier493log's141AgentJobs and
+11conversation definition errors remain unresolved; no guessed normalization
+relaxation was made. Prior hosted failures and CodeQL feature acceptance remain
+pending. This section makes no hosted498CI success claim.
+
+Versions use the private GitHub repository on reviewed nondefault development
+branches; main is not merged or force-updated. Locally there is one active checkout
+plus Git metadata, not per-round source snapshots, duplicate checkouts, ZIPs or
+binary version backups. Generated evidence remains under the existing classified
+`F:\kakou-agent-generated-archive-20260902` root. No user files were moved or deleted.
+No release, signing, deployment, workflow dispatch/rerun/cancel or repository
+settings/permission change is authorized by this source checkpoint.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round497
 
 Round497 adds **bounded, non-SQL CHECK-definition mismatch diagnostics** at eight
 existing rejection sites covering six AgentJobs and three conversation checks.
