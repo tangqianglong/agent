@@ -200,7 +200,8 @@ public sealed class AgentJobEventStreamConcurrencyTests
         factory.UseKestrel(options => options.Listen(
             IPAddress.Loopback, 0,
             listenOptions => listenOptions.Protocols = http2 ? HttpProtocols.Http2 : HttpProtocols.Http1));
-        using var client = factory.CreateClient();
+        using var bootstrapClient = factory.CreateClient();
+        using var client = SseDisconnectTestClient.Create(bootstrapClient.BaseAddress!);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var jobId = await CreateQueuedJobAsync(client, PrimaryApiKey, version);
         using var first = await OpenEventStreamAsync(client, jobId, PrimaryApiKey, timeout.Token, version);
@@ -294,11 +295,8 @@ public sealed class AgentJobEventStreamConcurrencyTests
             IPAddress.Loopback, 0,
             listenOptions => listenOptions.Protocols = http2 ? HttpProtocols.Http2 : HttpProtocols.Http1));
         using var bootstrapClient = factory.CreateClient();
-        using var client = new HttpClient(new SocketsHttpHandler { ResponseDrainTimeout = TimeSpan.Zero })
-        {
-            BaseAddress = bootstrapClient.BaseAddress
-        };
-        using var followupClient = factory.CreateClient();
+        using var client = SseDisconnectTestClient.Create(bootstrapClient.BaseAddress!);
+        using var followupClient = SseDisconnectTestClient.Create(bootstrapClient.BaseAddress!);
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var jobId = await CreateQueuedJobAsync(client, PrimaryApiKey, version);
         var nextJobId = await CreateQueuedJobAsync(client, PrimaryApiKey, version);

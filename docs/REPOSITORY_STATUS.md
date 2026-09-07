@@ -38,7 +38,68 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round490
+## Latest local verification: round491
+
+Round491 changes **test-owned SSE HTTP clients**, not production API, telemetry,
+CRM integration or native connection lifetime. The capacity and finalization
+hostile-observer tests now use an explicit zero-response-drain client for every
+stream, including follow-up streams. Existing HTTP/1 and HTTP/2, blocking/throwing
+observer, terminal/disconnect, capacity, response, metric and two-second server
+assertions are unchanged. Bootstrap clients only provide the Kestrel address.
+
+The exact hosted483 errors for three SSE rows were gauge0-versus1 assertions
+following response disposal. Installed-runtime tests confirm the default client
+wait is two seconds; the earlier finalization test disabled draining only for its
+first client. All12original rows nevertheless passed in the local baseline.
+This removes a test-client timing precondition, **not a locally reproduced hosted
+failure or demonstrated production permit-leak repair**. Two archive permission
+rows also investigated failed during CREATE DATABASE/file expansion before any
+permission validation; their names do not establish an authorization defect.
+
+Validation on the existing Windows host:
+
+- Expected-red: **18 = 14 passed / 4 failed**, no skips. New coverage comprises
+  one executable handler check, three wiring rows and two real plaintext loopback
+  rows proving peer EOF/reset and ordinary-request reuse of the still-live client.
+  The loopback server never completes the chunked response. No TLS, native-loader,
+  global-install or connection-context workaround was added.
+- On final reviewed bytes, **18/18 passed in three consecutive focused runs**:
+  six new cases and12existing hostile-observer cases. Full Unit remains
+  **5700 = 5681 passed / 14 failed / 5 skipped**. Selected Integration is
+  **242 = 232 passed / 10 skipped**. The exact inherited full-Unit plus224-case
+  Integration `(testName, outcome, error message)` multisets match490, including
+  multiplicity. Full-suite failure exits remain failures.
+- Strict `--locked-mode --force` restore, zero-warning/error Release build,
+  final formatting,17applicable Gates and23-project direct/transitive NuGet
+  vulnerability audit passed; zero vulnerable rows and23unchanged lockfiles.
+  The initial formatting check failed on exactly4indentation spaces in a new
+  catch filter; that record is retained. After correcting only those spaces,
+  the reviewed build, focused/full suites and formatting were rerun. All1264
+  source inputs matched the reviewed build before this status-only update.
+  Post-document text, runtime-exclusion and Replay Gates are required before upload.
+- Protected sources, all production/workflow/SQL bytes, and every existing
+  concurrency assertion are unchanged. Replay remains
+  `openai-transport/v8 | semantic-kernel-json/v10 | bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec`.
+  The unchanged v1 projection matches raw TRX hashes, lengths and outcome
+  multiplicity. Its parentSHA/491/1 coordinates are **synthetic local diagnostics**,
+  not hosted provenance or checkpoint/acceptance authority.
+
+No configured SQL rows or collection disk footprint were measured locally.
+Round490file-growth hosted acceptance, earlier SQL failures and disposed-CTS
+aborts, inherited full Python4324/84failures/243errors/46skips and24WindowsTLS
+failures remain unresolved. Existing489/490mandatory SQL jobs were still running
+at the authenticated pre-upload observation; both CodeQL jobs failed with the
+previously recorded code-scanning-not-enabled annotations. No run/settings actions,
+permissions changes or paid-feature enablement were performed.
+
+Source storage remains one checkout plus Git metadata, with generated evidence
+in the existing classified archive and reviewed source-only nondefault pushes.
+No local version copies, user-file deletion/movement, main-branch merge, signing,
+release or deployment is authorized by this change.
+
+**Overall: repository/local contract NOT passed; live production acceptance pending.**
+
+## Previous local verification: round490
 
 Round490 changes only **test-owned SQL database file growth**, not production SQL
 or the fixture isolation/lifetime contract. The factory now registers ownership,
