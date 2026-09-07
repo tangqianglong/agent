@@ -17,8 +17,10 @@ public sealed class SqlServerLlmTokenLedgerSource : ILlmTokenLedgerSource
         WHERE database_id = DB_ID();
         """;
 
+    // Resolve mixed catalog/permission collations before DISTINCT and ORDER BY without
+    // folding case/accent-distinct identities before the ordinal client-side set.
     internal const string PermissionSql = """
-        SELECT DISTINCT PermissionIdentity
+        SELECT DISTINCT PermissionIdentity COLLATE Latin1_General_100_BIN2 AS PermissionIdentity
         FROM
         (
             SELECT N'object:agent.AgentRunAttempts:' + permission_name AS PermissionIdentity

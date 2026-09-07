@@ -38,7 +38,63 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round483
+## Latest local verification: round484
+
+Round484 addresses the permission-query collation conflict observed in pinned hosted
+runs479 and481. A minimal ledger-auditor identity was rejected while reading
+`PermissionSql`: SQL reported conflicting `SQL_Latin1_General_CP1_CI_AS` and
+`Latin1_General_CI_AI` collations in `UNION ALL`/`DISTINCT`/`ORDER BY`. The outer
+permission-identity projection now explicitly uses `Latin1_General_100_BIN2` before
+DISTINCT and ordering by its alias. Binary identity comparison avoids case/accent
+folding before the existing ordinal client-side set; DATABASE_DEFAULT is not used.
+Reversing this one projection and removing its two-line comment reproduces the
+original source byte-for-byte. All eight permission branches, predicates, metadata
+visibility and server-edition checks, source-context and permission-snapshot
+comparison, exception handling and fail-closed decisions remain unchanged.
+
+Validation on the existing Windows host:
+
+- One new portable production-query contract failed on the unchanged source, then
+  passed without changing the test. Focused ledger coverage: **61 = 51 passed /
+  10 SQL-only skips**. Existing tests are byte-unchanged after removing new methods.
+- Configured SQL coverage adds **4 executable cases**: three database collations
+  exercising actual minimal-auditor reads then mutation identities from all eight
+  permission branches, plus a mixed-implicit-collation projection test derived from
+  the production query. The latter requires the old projection to fail and the new
+  projection to retain case/accent/Unicode distinctions while deduplicating exact
+  identities. The three-row theory and one fact are **2 local skips**, not passes.
+  No local SQL endpoint is configured; this correction still needs hosted execution.
+- Full Unit: **5700 = 5681 passed / 14 failed / 5 skipped**. Same **115** Integration
+  baseline plus new SQL tests: **117 = 111 passed / 6 skipped**. Exact inherited
+  `(testName, outcome, error message)` multisets, including duplicate multiplicity,
+  match round483. Full-suite exit **1** remains visible; no failure was waived.
+- Strict `--locked-mode --force` restore, zero-warning/error Release build, whole-
+  solution format verification and **17 applicable Gates** passed. NuGet audit:
+  **23 projects / zero direct or transitive vulnerable rows**. **23 lockfiles**,
+  Replay and protected catalog/formatter sources are unchanged. All **1257** build
+  inputs matched before this status-only update. Diagnostic raw TRX hashes, lengths
+  and outcome multiplicities were verified; parent SHA plus **484/1** are synthetic
+  local coordinates, not GitHub provenance or acceptance authority.
+
+Pinned round481 run **34141124874**, attempt1, is terminal failure. Its authenticated
+read-only diagnostics were downloaded once with digest verification; ZIP processed
+in memory only. Hosted Unit: **5701 = 5682 passed / 15 failed / 4 skipped**; hosted
+Integration: **5005 = 4591 passed / 407 failed / 7 skipped**. Its six named upgrade-
+check regression cases passed (four portable and two real-SQL rows); the ledger
+minimal-auditor collation failure remains in that pre484 revision. Aggregate count
+changes are not proof of fixing other failures. Round482 **34142865546** and
+round483 **34144747050** were still live at **2026-09-07 16:57 UTC /
+2026-09-08 00:57 Shanghai**; neither was restarted, rerun or cancelled.
+
+Inherited full-Python failures, **24 Windows TLS failures**, other hosted SQL
+failures and CodeQL feature/settings blocker remain unresolved. Denied410/431/458/
+480 and CRM/main API/Node, transport configuration, signing, release/deployment,
+permissions/settings and checkpoint authority remain untouched. One checkout and
+classified output/build/cache reuse; no source copies or user-file moves/deletes.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Prior local verification: round483
 
 Round483 adds bounded troubleshooting metadata to the existing strict canonical
 trigger-definition rejection. Retained hosted479 diagnostics contain 145 action-

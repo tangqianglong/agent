@@ -155,6 +155,23 @@ public sealed class LlmTokenLedgerAuditTests
     }
 
     [Fact]
+    public void SqlSource_PermissionIdentityUsesExplicitBinaryCollationBeforeDistinctAndOrdering()
+    {
+        Assert.StartsWith(
+            "SELECT DISTINCT PermissionIdentity COLLATE Latin1_General_100_BIN2 AS PermissionIdentity\nFROM",
+            SqlServerLlmTokenLedgerSource.PermissionSql,
+            StringComparison.Ordinal);
+        Assert.EndsWith(
+            ") AS effective_permissions\nORDER BY PermissionIdentity;",
+            SqlServerLlmTokenLedgerSource.PermissionSql,
+            StringComparison.Ordinal);
+        Assert.Equal(
+            1,
+            SqlServerLlmTokenLedgerSource.PermissionSql.Split(" COLLATE ", StringSplitOptions.None).Length - 1);
+        Assert.DoesNotContain("DATABASE_DEFAULT", SqlServerLlmTokenLedgerSource.PermissionSql, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void SqlSource_PermissionScanIncludesRecoveryTableMutationSurface()
     {
         Assert.Contains(

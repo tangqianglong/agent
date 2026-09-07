@@ -167,6 +167,140 @@ public sealed class SqlServerLlmTokenLedgerAuditTests(SqlServerAgentJobStoreData
             issue => issue.Code == LlmTokenLedgerIssueCode.IdentityHasMutationPermissions);
     }
 
+    [SqlServerConfiguredTheory]
+    [InlineData("SQL_Latin1_General_CP1_CI_AS")]
+    [InlineData("Latin1_General_CI_AI")]
+    [InlineData("Latin1_General_100_CS_AS")]
+    public async Task Source_CrossCollationPermissionScanPreservesMinimalAndMutationIdentities(
+        string databaseCollation)
+    {
+        database.RequireAvailable();
+        Assert.Contains(databaseCollation, new[]
+        {
+            "SQL_Latin1_General_CP1_CI_AS", "Latin1_General_CI_AI", "Latin1_General_100_CS_AS"
+        });
+        var adminConnectionString = await database.CreateDatabaseAsync(string.Empty);
+        var builder = new SqlConnectionStringBuilder(adminConnectionString);
+        var databaseName = builder.InitialCatalog;
+        builder.InitialCatalog = "master";
+        builder.Pooling = false;
+        await ExecuteAsync(
+            builder.ConnectionString,
+            $"ALTER DATABASE [{databaseName.Replace("]", "]]", StringComparison.Ordinal)}] COLLATE {databaseCollation};");
+        await database.ApplySchemaAsync(adminConnectionString);
+        await EnableSnapshotIsolationAsync(adminConnectionString);
+        await using var identity = await LedgerAuditLogin.CreateAsync(adminConnectionString, databaseName);
+        var environmentVariable = $"CODING_AGENT_LEDGER_AUDIT_TEST_{Guid.NewGuid():N}";
+        using var environment = new EnvironmentVariableScope(environmentVariable, identity.ConnectionString);
+        var source = new SqlServerLlmTokenLedgerSource();
+
+        var minimalSnapshot = await source.ReadAsync(environmentVariable, 30, 100, CancellationToken.None);
+        Assert.True(minimalSnapshot.Permissions.IsSelectOnly);
+        Assert.Empty(minimalSnapshot.Permissions.EffectiveMutationPermissions);
+        Assert.True(LlmTokenLedgerAuditScanner.Scan(minimalSnapshot, LlmTokenLedgerAuditMode.Quiescent).Passed);
+
+        await ExecuteAsync(
+            adminConnectionString,
+            "CREATE PROCEDURE agent.LedgerAuditCollationProbe AS SELECT 1;");
+        await using (var connection = new SqlConnection(adminConnectionString))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE USER [ledger_collation_target] WITHOUT LOGIN;
+                DECLARE @Grantee nvarchar(258) = QUOTENAME(@LoginName);
+                DECLARE @Sql nvarchar(max) =
+                    N'GRANT UPDATE ON OBJECT::agent.AgentRunAttempts TO ' + @Grantee + N';' +
+                    N'GRANT UPDATE ON OBJECT::agent.AgentLlmOperations TO ' + @Grantee + N';' +
+                    N'GRANT UPDATE ON OBJECT::agent.AgentLlmDispatchAttempts TO ' + @Grantee + N';' +
+                    N'GRANT UPDATE ON OBJECT::agent.AgentLlmTokenReservationRecoveries TO ' + @Grantee + N';' +
+                    N'GRANT EXECUTE ON SCHEMA::agent TO ' + @Grantee + N';' +
+                    N'GRANT EXECUTE ON OBJECT::agent.LedgerAuditCollationProbe TO ' + @Grantee + N';' +
+                    N'GRANT CREATE TABLE TO ' + @Grantee + N';' +
+                    N'GRANT IMPERSONATE ON USER::ledger_collation_target TO ' + @Grantee + N';';
+                EXEC sys.sp_executesql @Sql;
+                """;
+            command.Parameters.Add(new SqlParameter("@LoginName", SqlDbType.NVarChar, 128) { Value = identity.LoginName });
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var mutationSnapshot = await source.ReadAsync(environmentVariable, 30, 100, CancellationToken.None);
+        Assert.False(mutationSnapshot.Permissions.IsSelectOnly);
+        foreach (var permission in new[]
+                 {
+                     "object:agent.AgentRunAttempts:UPDATE",
+                     "object:agent.AgentLlmOperations:UPDATE",
+                     "object:agent.AgentLlmDispatchAttempts:UPDATE",
+                     "object:agent.AgentLlmTokenReservationRecoveries:UPDATE",
+                     "schema:agent:EXECUTE",
+                     "object:agent.LedgerAuditCollationProbe:EXECUTE",
+                     "database:CREATE TABLE",
+                     "database:IMPERSONATE USER"
+                 })
+        {
+            Assert.Contains(permission, mutationSnapshot.Permissions.EffectiveMutationPermissions, StringComparer.Ordinal);
+        }
+        var report = LlmTokenLedgerAuditScanner.Scan(mutationSnapshot, LlmTokenLedgerAuditMode.Quiescent);
+        Assert.False(report.Passed);
+        Assert.Contains(report.Issues, issue => issue.Code == LlmTokenLedgerIssueCode.IdentityHasMutationPermissions);
+    }
+
+    [SqlServerConfiguredFact]
+    public async Task PermissionProjection_MixedImplicitCollationsPreservesCaseAccentAndUnicodeIdentities()
+    {
+        database.RequireAvailable();
+        var connectionString = await database.CreateDatabaseAsync(string.Empty);
+        var permissionSql = Assert.IsType<string>(typeof(SqlServerLlmTokenLedgerSource)
+            .GetField("PermissionSql", BindingFlags.Static | BindingFlags.NonPublic)!
+            .GetRawConstantValue());
+        var projection = permissionSql[..permissionSql.IndexOf("\nFROM", StringComparison.Ordinal)];
+        const string setup = """
+            DECLARE @LeftNames TABLE (PermissionIdentity nvarchar(256) COLLATE SQL_Latin1_General_CP1_CI_AS);
+            DECLARE @RightNames TABLE (PermissionIdentity nvarchar(256) COLLATE Latin1_General_CI_AI);
+            INSERT @LeftNames VALUES
+                (N'object:agent.Probe:EXECUTE'),
+                (N'object:agent.probe:EXECUTE'),
+                (N'object:agent.Próbe:EXECUTE');
+            INSERT @RightNames VALUES
+                (N'object:agent.Probe:EXECUTE'),
+                (N'object:agent.probe:EXECUTE'),
+                (N'object:agent.Probé:EXECUTE'),
+                (N'object:agent.測試:EXECUTE'),
+                (N'object:agent.🔒:EXECUTE');
+            """;
+        const string suffix = """
+            FROM
+            (
+                SELECT PermissionIdentity FROM @LeftNames
+                UNION ALL
+                SELECT PermissionIdentity FROM @RightNames
+            ) AS effective_permissions
+            ORDER BY PermissionIdentity;
+            """;
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var originalCommand = connection.CreateCommand();
+        originalCommand.CommandText = setup + "\nSELECT DISTINCT PermissionIdentity\n" + suffix;
+        await Assert.ThrowsAsync<SqlException>(async () =>
+        {
+            await using var originalReader = await originalCommand.ExecuteReaderAsync();
+            while (await originalReader.ReadAsync()) { }
+        });
+
+        await using var command = connection.CreateCommand();
+        command.CommandText = setup + "\n" + projection + "\n" + suffix;
+        await using var reader = await command.ExecuteReaderAsync();
+        var identities = new List<string>();
+        while (await reader.ReadAsync())
+            identities.Add(reader.GetString(0));
+        var expected = new[]
+        {
+            "object:agent.Probe:EXECUTE", "object:agent.probe:EXECUTE", "object:agent.Próbe:EXECUTE",
+            "object:agent.Probe\u0301:EXECUTE", "object:agent.測試:EXECUTE", "object:agent.🔒:EXECUTE"
+        };
+        Assert.Equal(expected.Order(StringComparer.Ordinal), identities.Order(StringComparer.Ordinal));
+    }
+
     [SqlServerConfiguredFact]
     public async Task Source_BroadDatabaseMetadataVisibilityPermissionFailsClosed()
     {
