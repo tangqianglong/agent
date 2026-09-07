@@ -38,7 +38,79 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round486
+## Latest local verification: round489
+
+Round489 is a **test-only archive admission correction**, not a production path
+validation change. Hosted484 and485 reported an assertion failure in the combined
+nested-evidence/unexpected-entry/reparse test. Its link was an extra root entry,
+so exact-root admission rejected it before the expected reparse check. This is
+not evidence of a security bypass. The portable structural checks now have a
+separate, accurately named test. Seven new declared link cases cover the archive
+root, manifest, segments directory, segment, detached evidence, unexpected root
+entry and unexpected segment entry. Required-entry links must retain the reparse
+diagnostic; extra-entry links must retain the existing root/segment-set diagnostic.
+The tests verify the original authenticated archive before and after rejection,
+compare source manifest/segment/evidence hashes, and unlink aliases without
+recursively traversing their targets before fixture cleanup.
+
+The original named test reported one local pass but could silently return on
+link-creation failure. A separate local capability probe confirmed Windows
+`ERROR_PRIVILEGE_NOT_HELD` (1314, HRESULT0x80070522). The new discovery probe reports
+an explicit skip ONLY for that Windows IOException. Permission-denied, disk-full,
+sharing, missing-file, unsupported-platform and non-Windows errors are not converted
+to skips; nine classification regressions passed. No privilege, global setting,
+native-loader or platform workaround was applied. This is not a fabricated local
+expected-red result: the inherited hosted failure is the observed failing test.
+
+Validation on the existing Windows host:
+
+- Focused archive/capability selection: **55 = 54 passed / 1 skipped**. All seven
+  declared real-link cases are represented by **one local theory skip**, not seven
+  executed cases. Their actual rejection and source-preservation assertions still
+  require a capable hosted run; zero local symlink rows executed.
+- Full Unit: **5700 = 5681 passed / 14 failed / 5 skipped**. Selected Integration:
+  prior146 plus55 archive cases, **201 = 192 passed / 9 skipped**. The exact inherited
+  `(testName, outcome, error message)` multisets, including multiplicity, match486.
+  The full-suite exit1 remains a failure, not an accepted baseline exemption.
+- Strict `--locked-mode --force` restore, zero-warning/error Release build, format
+  and **17 Gates** passed. Direct/transitive NuGet vulnerability audit covered all
+  **23 solution projects with zero vulnerable rows**; all23lockfiles are unchanged.
+  All1260reviewed build inputs matched. Final source admission also checks Replay,
+  runtime-state exclusion and repository text hygiene after this status edit.
+- All production source, tools, workflows, schema, fixtures, Replay identities and
+  the three protected catalog/formatter/test hashes are byte-unchanged. The only
+  reviewed source changes are this status and two archive test files. Diagnostic
+  exporter remains v1; the local projection uses synthetic parentSHA/489/1 coordinates
+  and is not hosted provenance, checkpoint authority or production acceptance.
+
+Hosted486 run **34149347110**, attempt1, is now terminal failure. Job101828120245
+completed at **2026-09-07T18:36:17Z**. The mandatory SQL test step and diagnostic
+projection both failed; minimized diagnostic upload was skipped and the terminal
+artifact inventory contains no mandatory-test diagnostic report. Its authenticated
+runner annotation records `System.IO.IOException: No space left on device` while
+writing the runner diagnostic log. This establishes an observed disk-exhaustion
+failure, not the outcomes of the missing SQL cases or the cause of earlier CTS
+aborts. No complete job log was acquired: two bounded HTTPS attempts failed, with
+the classified retry returning404 from the signed blob URL. No certificate or
+transport policy was changed, and no further log retry was made in this turn.
+The completed CodeQL job101828120385 also failed; authenticated check annotations
+explicitly report that code scanning is not enabled for this repository. No
+repository settings, permissions, paid features or workflow protections were changed.
+Hosted484 and485 Integration runs aborted with an unhandled disposed
+CancellationTokenSource.Cancel/threadpool stack. Partial counts, missing tests and
+low-disk warnings do not establish their specific crash cause or complete SQL
+validation. No487implementation exists;488has only an ordinary plan. Neither is a
+tested change.
+
+Inherited full Python **4324 / 84 failures / 243 errors / 46 skips**,24WindowsTLS
+failures, protected catalog14failures, hosted483 added inherited failures and
+incomplete/aborted hosted SQL validation remain unresolved. No new source version
+is production accepted. Version storage remains one active checkout plus Git
+metadata and GitHub source history, with classified generated output only.
+
+**Overall: repository/local contract NOT passed; live production acceptance pending.**
+
+## Previous local verification: round486
 
 Round486 corrects a trigger-declaration compatibility rejection without relaxing
 reviewed body or execution-state checks. Pinned terminal483 run **34144747050**,

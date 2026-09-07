@@ -1270,7 +1270,7 @@ public sealed class EventArchiveCommandTests
     }
 
     [Fact]
-    public async Task VerifyEvidence_RejectsNestedEvidenceUnexpectedEntriesAndReparsePoints()
+    public async Task VerifyEvidence_RejectsNestedEvidenceAndUnexpectedEntries()
     {
         using var fixture = await ArchiveFixture.CreateAsync();
         var parent = Path.GetDirectoryName(fixture.ArchivePath)!;
@@ -1310,32 +1310,125 @@ public sealed class EventArchiveCommandTests
             Assert.Equal(EventArchiveCommand.IntegrityFailureExitCode, extraExitCode);
             Assert.Contains("archive", extraError.ToString(), StringComparison.OrdinalIgnoreCase);
 
-            var reparseCopy = Path.Combine(parent, "reparse-copy");
-            CopyDirectory(fixture.ArchivePath, reparseCopy);
-            var linkPath = Path.Combine(reparseCopy, "segment-link.cae");
-            try
-            {
-                File.CreateSymbolicLink(linkPath, Path.Combine(reparseCopy, "segments", "00000001.cae"));
-            }
-            catch (Exception exception) when (exception is UnauthorizedAccessException or IOException or PlatformNotSupportedException)
-            {
-                return;
-            }
-            var reparseError = new StringWriter();
-            var reparseExitCode = await EventArchiveCommand.RunAsync(
-                [
-                    "verify-evidence", "--archive", reparseCopy, "--evidence", evidencePath,
-                    "--evidence-key-env", evidenceKeyEnvironment
-                ],
-                new StringWriter(),
-                reparseError,
-                CancellationToken.None);
-            Assert.Equal(EventArchiveCommand.IntegrityFailureExitCode, reparseExitCode);
-            Assert.Contains("reparse", reparseError.ToString(), StringComparison.OrdinalIgnoreCase);
+
         }
         finally
         {
             Environment.SetEnvironmentVariable(evidenceKeyEnvironment, null);
+        }
+    }
+
+    [ArchiveSymbolicLinkTheory]
+    [InlineData("archive", "reparse")]
+    [InlineData("manifest", "reparse")]
+    [InlineData("segments", "reparse")]
+    [InlineData("segment", "reparse")]
+    [InlineData("evidence", "reparse")]
+    [InlineData("unexpected-root-entry", "archive root")]
+    [InlineData("unexpected-segment-entry", "segment set")]
+    public async Task VerifyEvidence_RejectsSymbolicLinksWithoutChangingBoundSource(
+        string placement,
+        string expectedDiagnostic)
+    {
+        using var fixture = await ArchiveFixture.CreateAsync();
+        var parent = Path.GetDirectoryName(fixture.ArchivePath)!;
+        var evidencePath = Path.Combine(parent, "verification.json");
+        var evidenceKeyEnvironment = SetEvidenceKey();
+        var links = new List<(string Path, bool IsDirectory)>();
+        try
+        {
+            await CreateAuthenticatedEvidenceAsync(fixture, evidencePath, evidenceKeyEnvironment);
+            var manifestPath = Path.Combine(fixture.ArchivePath, "manifest.json");
+            var segmentsPath = Path.Combine(fixture.ArchivePath, "segments");
+            var segmentPath = Path.Combine(segmentsPath, "00000001.cae");
+            Assert.Equal(new[] { segmentPath }, Directory.GetFiles(segmentsPath));
+            var sourceHashes = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var path in new[] { manifestPath, segmentPath, evidencePath })
+            {
+                sourceHashes.Add(path, Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(path))));
+            }
+            var original = await VerifyAsync(fixture.ArchivePath, evidencePath);
+            Assert.Equal(EventArchiveCommand.SuccessExitCode, original.ExitCode);
+            Assert.Equal(string.Empty, original.Error);
+
+            var archivePath = Path.Combine(parent, "linked-copy");
+            var selectedEvidencePath = evidencePath;
+            if (placement == "archive")
+            {
+                CreateLink(archivePath, fixture.ArchivePath, isDirectory: true);
+            }
+            else
+            {
+                Directory.CreateDirectory(archivePath);
+                var copiedManifest = Path.Combine(archivePath, "manifest.json");
+                if (placement == "manifest") CreateLink(copiedManifest, manifestPath, isDirectory: false);
+                else File.Copy(manifestPath, copiedManifest);
+
+                var copiedSegments = Path.Combine(archivePath, "segments");
+                if (placement == "segments") CreateLink(copiedSegments, segmentsPath, isDirectory: true);
+                else
+                {
+                    Directory.CreateDirectory(copiedSegments);
+                    var copiedSegment = Path.Combine(copiedSegments, "00000001.cae");
+                    if (placement == "segment") CreateLink(copiedSegment, segmentPath, isDirectory: false);
+                    else File.Copy(segmentPath, copiedSegment);
+                }
+
+                if (placement is "unexpected-root-entry" or "unexpected-segment-entry")
+                {
+                    var extraParent = placement == "unexpected-root-entry" ? archivePath : copiedSegments;
+                    CreateLink(Path.Combine(extraParent, "segment-link.cae"), segmentPath, isDirectory: false);
+                }
+                if (placement == "evidence")
+                {
+                    selectedEvidencePath = Path.Combine(parent, "linked-evidence.json");
+                    CreateLink(selectedEvidencePath, evidencePath, isDirectory: false);
+                }
+            }
+            Assert.Single(links);
+            var result = await VerifyAsync(archivePath, selectedEvidencePath);
+            Assert.Equal(EventArchiveCommand.IntegrityFailureExitCode, result.ExitCode);
+            Assert.Contains(expectedDiagnostic, result.Error, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(parent, result.Error, StringComparison.OrdinalIgnoreCase);
+            foreach (var (path, hash) in sourceHashes)
+            {
+                Assert.Equal(hash, Convert.ToHexString(SHA256.HashData(await File.ReadAllBytesAsync(path))));
+            }
+            var after = await VerifyAsync(fixture.ArchivePath, evidencePath);
+            Assert.Equal(EventArchiveCommand.SuccessExitCode, after.ExitCode);
+            Assert.Equal(string.Empty, after.Error);
+
+            void CreateLink(string path, string target, bool isDirectory)
+            {
+                if (isDirectory) Directory.CreateSymbolicLink(path, target);
+                else File.CreateSymbolicLink(path, target);
+                links.Add((path, isDirectory));
+                Assert.True((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0);
+            }
+
+            async Task<(int ExitCode, string Error)> VerifyAsync(string archive, string evidence)
+            {
+                var error = new StringWriter();
+                var exitCode = await EventArchiveCommand.RunAsync(
+                    [
+                        "verify-evidence", "--archive", archive, "--evidence", evidence,
+                        "--evidence-key-env", evidenceKeyEnvironment
+                    ],
+                    new StringWriter(),
+                    error,
+                    CancellationToken.None);
+                return (exitCode, error.ToString());
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(evidenceKeyEnvironment, null);
+            // Unlink before recursive fixture cleanup; never traverse the source target.
+            foreach (var (path, isDirectory) in links)
+            {
+                if (isDirectory) Directory.Delete(path, recursive: false);
+                else File.Delete(path);
+            }
         }
     }
 
