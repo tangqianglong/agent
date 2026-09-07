@@ -1401,6 +1401,8 @@ VALUES
 
 DECLARE @RunAttemptDefaultName sysname;
 DECLARE @RunAttemptDefaultColumn sysname;
+-- EXEC(string) accepts strings and variables, not inline function expressions.
+DECLARE @RunAttemptDefaultSql nvarchar(max);
 DECLARE RunAttemptLlmDefaultCursor CURSOR LOCAL FAST_FORWARD FOR
     SELECT ConstraintName, ColumnName FROM @AgentRunAttemptLlmDefaults;
 OPEN RunAttemptLlmDefaultCursor;
@@ -1416,8 +1418,11 @@ BEGIN
           AND dc.name = @RunAttemptDefaultName
           AND c.name = @RunAttemptDefaultColumn
     )
-        EXEC(N'ALTER TABLE agent.AgentRunAttempts ADD CONSTRAINT ' + QUOTENAME(@RunAttemptDefaultName) +
-            N' DEFAULT (0) FOR ' + QUOTENAME(@RunAttemptDefaultColumn) + N';');
+    BEGIN
+        SET @RunAttemptDefaultSql = N'ALTER TABLE agent.AgentRunAttempts ADD CONSTRAINT ' + QUOTENAME(@RunAttemptDefaultName) +
+            N' DEFAULT (0) FOR ' + QUOTENAME(@RunAttemptDefaultColumn) + N';';
+        EXEC(@RunAttemptDefaultSql);
+    END;
 
     FETCH NEXT FROM RunAttemptLlmDefaultCursor INTO @RunAttemptDefaultName, @RunAttemptDefaultColumn;
 END;

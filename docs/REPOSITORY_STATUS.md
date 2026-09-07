@@ -38,7 +38,62 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round471
+## Latest local verification: round472
+
+The previous actual hosted run 34116529590 (head 4805d6349168fa535ec1c7228fd3a570f0e8c319)
+completed with failure. Its Linux recovery publish/help/artifact-validation step
+passed, verifying round471 on the intended producer. Mandatory .NET tests did not:
+Unit 5,415 = 5,390 passed / 21 failed / four skipped; Integration 4,771 = 3,903
+passed / 861 failed / seven skipped. The retained console log contains 851 extracted
+error-message blocks with `Incorrect syntax near 'QUOTENAME'`, a common schema
+initialization failure, not 851 independent defects. CodeQL separately reports
+that code scanning is not enabled; its requirement/settings remain unchanged.
+
+This revision repairs the production `sql-server-schema.sql` LLM-default cursor:
+build the Unicode dynamic DDL in a variable before `EXEC`, rather than passing
+inline function expressions to `EXEC(string)`. Both `QUOTENAME` calls, all 12
+constraint/column mappings, zero defaults, object/column/name existence guard,
+transaction, cursor scope, permissions and fail-closed errors remain intact.
+No parser/package dependency or workflow exception was introduced.
+
+- Two new source-contract tests: red baseline one failed / one passed against the
+  old production SQL; both passed after the SQL-only repair.
+- Five actual SQL regression cases are defined (four theory rows plus one fact):
+  fresh/repeated migration, missing 0/1/6/12 defaults, exact names/columns/zero
+  values, stable existing constraint IDs and foreign-default collision rejection.
+  Local SQL is not configured: discovery reports two skipped methods, zero
+  executed SQL tests. These skips are not SQL engine acceptance. The normal hosted
+  mandatory SQL job must prove the repair; no CRM or local SQL instance was used.
+- Strict `--locked-mode --force` restore, Release build (zero warnings/errors),
+  full-solution format and direct/transitive NuGet vulnerability audit passed.
+  All 23 projects audited with no vulnerable rows; all 23 lockfiles unchanged.
+- Full Unit: 5,417 total, 5,399 passed, 14 failed, four NotExecuted. All inherited
+  5,415 (test name, outcome, error message) tuples match round471 exactly; only
+  the two new passing source-contract cases were added. Protected catalog remains
+  26 cases / 14 failures with unchanged source hash. Raw Unit exit 1 is retained.
+- The same 68 scoped Integration cases passed with identical inherited tuples.
+  The 24 inherited Windows TLS failures remain unresolved and were not retried.
+- Selected Python workflow contracts: 188 total, 184 passed, four existing skips.
+  Recovery/publication: 92 total, 91 passed, one existing skip. Existing NuGet,
+  Replay, text/runtime, shell and Windows Kubernetes manifest Gates passed.
+
+Before this SQL change, the entire 86-module Python release-validator discovery
+was also run against clean head 4805d6349168fa535ec1c7228fd3a570f0e8c319: 4,324 tests,
+84 failures, 243 errors, 46 skips, exit 1, no input drift. Failures include executable
+contract drift, process-settlement source slicing and two Windows owned-process
+cleanup errors. They are unresolved and were not hidden by the selected passing
+suite. This SQL-only repair does not claim to fix those independent contracts.
+No TLS/certificate/native-loader workaround or fail-closed hash/check bypass was
+introduced. Full discovery was not redundantly rerun after this unrelated edit.
+
+Source-only development-branch storage is separate from production approval.
+No skip directive, force push, merge, tag, release dispatch, signing or deployment.
+Replay, protected boundaries, one-checkout storage and classified artifacts remain
+unchanged. Node/main API and live acceptance remain pending; only CRM is paused.
+
+**repository/local contract NOT passed; live production acceptance pending**
+
+## Previous local verification: round471
 
 Hosted round470 run 34112459707 is terminal failure: recovery dependency admission
 failed and CodeQL again reported that code scanning is not enabled. No repository
