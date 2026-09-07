@@ -38,7 +38,92 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round494
+## Latest local verification: round495
+
+Round495 corrects **test-only SQL root-job fixture admission**, not a production
+policy or CHECK definition. The shared owned-job seed still supplied `{}` even
+though unchanged `CK_AgentJobs_RetryLineage` requires root attempt one and no
+parent. It now supplies exactly `{"attempt":1}`. SourceIntegrationJournal and
+DurableCommandApproval fixture wrappers now delegate to that helper with explicit
+LocalDevelopment owner identity. Their original120second timeout, server times,
+five-minute lease, job/lease/fencing parameters, status, cancellation and NULL
+idempotency semantics remain. Only those wrapper bodies and required imports
+change. Two old helper-test payload expectations were tightened before reviewed
+red; every other existing assertion and production/DDL/workflow byte is unchanged.
+
+New tests cover four payload/owner/duration combinations, both wrapper bindings,
+and unchanged root CHECK requirements in create/upgrade paths. The configured
+SQL theory invokes each real private wrapper against the complete production
+schema. It verifies owner/lease/fence/status/cancellation/idempotency/root payload
+and datetimeoffset bounds obtained from SQL Server, then attempts five illegal
+root payload updates per wrapper. Every attempt must fail SQL547 naming
+RetryLineage and leave the row unchanged. These **two configured cases and ten
+rejection attempts did not execute locally**. The focused union has two explicit
+skips, including the existing configured helper theory; neither is SQL acceptance.
+
+Actual local verification independently compared at **2026-09-07T20:59:52Z**:
+
+- Strict `--locked-mode --force` restore and Release builds passed without a
+  compilation failure. Meaningful expected-red was **23 = 11 passed / 10 failed /
+  2 skipped**: four old payload expectations, four semantic root-payload cases
+  and both missing wrapper delegations failed as intended. Final and repeat were
+  both **23 = 21 passed / 2 skipped**, with both reviewed test files byte-identical
+  to their red versions.
+- First full Unit run was **5700 = 5680 passed / 15 failed / 5 skipped**. Besides
+  inherited14failures, negative-borrow/100000 numeric normalization allocated
+  **207912 bytes against the unchanged204104-byte ceiling**. Failed rawTRX and
+  diagnostic projection are retained. One complete same-selection repeat, with
+  no code/threshold changes, was **5700 = 5681 passed / 14 failed / 5 skipped**.
+  The extra allocation failure was not reproduced on that repeat; it is **not
+  fixed, dismissed, or reclassified as passed**.
+- Selected Integration was **1391 = 873 passed / 518 skipped** in both complete
+  attempts. The exact test-name/outcome/error-message multiset of the complete
+  repeat equals round494's selection plus eight new local cases. First Unit
+  differs only by the recorded allocation failure. This is not the full
+  Integration suite; no inherited result or skip was removed.
+- Full-solution formatting and **19 applicable repository Gates** passed. All
+  **23 projects** passed direct/transitive NuGet vulnerability audit with zero
+  vulnerable rows. All23lockfiles, protected sources, production DDL and Replay
+  are unchanged. No live HA/DR acceptance evidence was supplied.
+- Independent comparison checked **31 command records**, all1269workspace
+  inputs against the reviewed build, exact reversible helper/wrapper changes
+  and the two precise old-test expectation edits. Both unchanged v1 diagnostic
+  exports match rawTRX hashes, sizes and result multiplicities. ParentSHA/495/1
+  and /2 are synthetic local coordinates, not GitHub provenance or checkpoint
+  authority. Three final post-document Gates and source-only upload review are
+  recorded separately. An initial document-heading assertion stopped before
+  writing; three checks then ran against the old document. Those records are
+  retained but are not final post-document evidence; final checks use new labels.
+
+Authenticated terminal evidence for hosted491run34156161103/attempt1, head
+1de0e1950ee3d666a18b2ae64a12ace74142e90b, was read in this round: Unit5702=
+5683pass/15fail/4skip; Integration5123=4688pass/428fail/7skip. Mandatory-job log
+and digest-verified v1 projection agree. ZIP digest was verified in memory;
+no ZIP was retained or extracted. Hosted rawTRX was not independently downloaded
+or hashed. The6SourceIntegrationJournal and9DurableCommandApproval owner failures
+motivated this patch, but **current hosted execution has not proved those15
+failures resolved**. Earlier shared-helper consumers also need current configured
+SQL confirmation. At **2026-09-07T20:56:08Z**, hosted494run34160242393/attempt1 was
+still in progress; all1268remote source blobs/modes and unchanged private main
+were independently verified. That observation is not495acceptance.
+
+Other deficient owners, actual CHECK serialization mismatches, cryptographic
+impersonation and conversation constraints remain. Do not guess normalizations
+or broaden permissions. The14local Unit failures, hosted protected formatter
+failure, inherited fullPython4324/84failures/243errors/46skips and24WindowsTLS
+failures remain; fullPython/TLS were not rerun. The new allocation observation,
+earlier CTS aborts and hosted disk exhaustion also remain open. All denied scopes,
+CRM/main API/Node and protected files are untouched. No TLS/native-loader/
+certificate/plaintext workaround, release signing, deployment, workflow dispatch/
+rerun/cancel, force-push or settings change occurred.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+This is a reviewed fixture correction and source-version storage, not production
+acceptance. No user files were deleted or moved; no local source snapshots,
+duplicate checkouts or binary backups were created. Generated output remains
+in the existing classified archive.
+
+## Previous local verification: round494
 
 Round494 tightens **five AgentJobs CHECK startup admission paths**:
 IdempotencyPair, ResourceOwner, RetryLineage, DeploymentRouteIdentity and

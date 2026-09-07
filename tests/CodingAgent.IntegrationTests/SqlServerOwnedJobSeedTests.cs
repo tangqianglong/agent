@@ -47,7 +47,7 @@ public sealed class SqlServerOwnedJobSeedTests(SqlServerAgentJobStoreDatabase da
             VALUES
             (
                 @JobId, @TenantIdSha256, @PrincipalIdSha256,
-                1, N'{}', SYSUTCDATETIME(), SYSUTCDATETIME(), 0,
+                1, N'{"attempt":1}', SYSUTCDATETIME(), SYSUTCDATETIME(), 0,
                 @LeaseOwner, {{expiry}}, @FencingToken, NULL, NULL
             );
             """), Compact(command.CommandText));
@@ -145,7 +145,7 @@ public sealed class SqlServerOwnedJobSeedTests(SqlServerAgentJobStoreDatabase da
             Assert.Equal(owner.TenantIdSha256, reader.GetString(0));
             Assert.Equal(owner.PrincipalIdSha256, reader.GetString(1));
             Assert.Equal((byte)1, reader.GetByte(2));
-            Assert.Equal("{}", reader.GetString(3));
+            Assert.Equal("{\"attempt\":1}", reader.GetString(3));
             Assert.False(reader.GetBoolean(4));
             Assert.Equal(lease.LeaseOwner, reader.GetString(5));
             Assert.Equal(lease.FencingToken, reader.GetInt64(6));

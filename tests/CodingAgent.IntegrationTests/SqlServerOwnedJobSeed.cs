@@ -34,7 +34,7 @@ internal static class SqlServerOwnedJobSeed
                 VALUES
                 (
                     @JobId, @TenantIdSha256, @PrincipalIdSha256,
-                    1, N'{}', SYSUTCDATETIME(), SYSUTCDATETIME(), 0,
+                    1, N'{"attempt":1}', SYSUTCDATETIME(), SYSUTCDATETIME(), 0,
                     @LeaseOwner, {{expiry}}, @FencingToken, NULL, NULL
                 );
                 """
