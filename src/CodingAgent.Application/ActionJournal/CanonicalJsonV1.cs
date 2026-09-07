@@ -25,8 +25,8 @@ public static class CanonicalJsonV1
 
     public static byte[] SerializeToUtf8Bytes<T>(T value)
     {
-        var element = JsonSerializer.SerializeToElement(value, SerializerOptions);
-        return SerializeElementToUtf8Bytes(element);
+        using var document = JsonSerializer.SerializeToDocument(value, SerializerOptions);
+        return SerializeElementToUtf8Bytes(document.RootElement);
     }
 
     private static byte[] SerializeElementToUtf8Bytes(JsonElement element)
@@ -59,7 +59,8 @@ public static class CanonicalJsonV1
         out long characterCount)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maximumCharacters);
-        var element = JsonSerializer.SerializeToElement(value, SerializerOptions);
+        using var document = JsonSerializer.SerializeToDocument(value, SerializerOptions);
+        var element = document.RootElement;
         var counter = new CanonicalCharacterCounter();
         WriteCanonicalValue(null, element, counter);
         characterCount = counter.Count;

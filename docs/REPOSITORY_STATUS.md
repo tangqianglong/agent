@@ -38,7 +38,109 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round498
+## Latest local verification: round499
+
+Round499 removes avoidable owned intermediate-DOM clones from canonical byte
+serialization and bounded character admission. Both synchronous entry points now
+use a lexically scoped `JsonSerializer.SerializeToDocument` and consume its
+`RootElement` before disposal. Completed input documents are disposed on success,
+size refusal and later canonical-validation errors. Public output remains an
+independent byte array or string; no borrowed input element escapes.
+
+Fresh inspection of the installed runtime10.0.11 official dotnet/runtime sources
+corrects the initial implementation attribution: WriteElement calls JsonElement.Parse,
+which delegates to JsonDocument.ParseValue and copies UTF8 input into an owned
+unpooled array; it does not directly call RootElement.Clone. WriteDocument instead
+returns a caller-owned document sharing the pooled serialization buffer. This
+change uses the framework's existing API, not a custom serializer, allocator,
+runtime patch or native/TLS workaround. Failures before a document is created
+remain framework-owned; this does not claim pool-return or erasure guarantees
+for a throwing converter before successful materialization. It still serializes
+the complete input into a DOM and is **not a bounded DTO, cold-pool, aggregate-process,
+private-payload-erasure or RSS contract**.
+
+Only two call-site replacements change production. Their exact reversal reproduces
+every byte of the parent CanonicalJsonV1.cs. Serializer options, canonical writers,
+string/numeric normalization, converter behavior, getter count, public signatures,
+version, fail-closed validation and Replay remain unchanged. No existing test or
+allocation ceiling was changed. Protected sources, denied scopes, DDL, workflow
+and CRM/main-API/Node integration remain untouched.
+
+Observed local verification at **2026-09-07T22:05:22.701912+00:00**:
+
+- Strict `--locked-mode --force` restore and both Release builds passed; no
+  `--force-evaluate` or lockfile regeneration was used.
+- Meaningful red: **189 =179passed/10failed**. All failures were new: eight
+  allocation guards detected the retained DOM copy and two lexical-disposal
+  source bindings failed. All166inherited scoped tests and13new compatibility
+  controls passed. The new test bytes were frozen before production edits.
+- Focused final and identical repeat: **189passed**, including all23new cases.
+  New tests cover eight measured allocations, two source lifetime guards, three
+  independent-output/reuse checks, four once-only-getter entry paths, five failure
+  type/message controls and caller-owned JsonDocument preservation. Existing
+  oracle/differential/Unicode/numeric/rejection controls remain intact.
+- New allocation measurements are isolated only from unrelated xUnit classes;
+  existing parallel tests/settings remain unchanged. Each measures one synchronous
+  call after four warm-ups, excludes input/oracle/assertion allocations, and keeps
+  the decoded-UTF16-plus65536byte ceiling unchanged between red/final/repeat.
+  Final and repeat allocations match exactly in all eight cases:
+
+| Input / repeated units | Before bytes | After bytes | Ceiling bytes |
+| --- | ---: | ---: | ---: |
+| ASCII /100000 |300192|200176|265536|
+| ASCII /300000 |900192|600176|665536|
+| CJK /100000 |500288|200272|265536|
+| CJK /300000 |1500288|600272|665536|
+| HTML-sensitive /100000 |800192|200176|265536|
+| HTML-sensitive /300000 |2400192|600176|665536|
+| Supplementary /100000 |1600288|400272|465536|
+| Supplementary /300000 |4800288|1200272|1265536|
+
+- Complete Unit: **5723 =5704passed/14failed/5skipped**. Selected Integration:
+  **1429 =909passed/520skipped** with the exact inherited selection filter.
+  Apart from23new passing tests and the previously failed498CJK allocation case
+  now passing, all test-name/outcome/error-message multiplicities match498.
+  Full exact inheritance is false because that outcome changed; no new regression
+  is observed in this selected scope. No tests were retried merely to obtain green
+  and no skip was reclassified.
+- Full-solution format, **19applicable Gates** and **23project direct/transitive
+  NuGet vulnerability audit** passed with zero vulnerable rows. All23lockfiles and
+  Replay are unchanged. Comparison verified29command records and1273workspace
+  inputs. Three post-document Gates and source-upload review are separate.
+- Unchanged v1diagnostic export matches rawTRX hashes, byte lengths and result
+  multiplicities. ParentSHA/499/1 is synthetic local provenance, not GitHub,
+  checkpoint or production-acceptance authority.
+
+The498full-run CJK allocation failure1024600>845343 did not recur here. Its original
+failure and failed comparator remain preserved: this case passing in one full run,
+and controlled evidence of reduced DOM-copy allocations, do **not** establish the
+complete cause of the previous spike or prove all cold-pool/concurrent-pressure
+cases resolved. The495negative-borrow allocation failure207912>204104 also remains
+unresolved; this change does not modify numeric normalization. Inherited14Unit
+failures, protected catalog/formatter problems, SQL permission/disk issues, earlier
+Python4324/84failures/243errors/46skips and24WindowsTLS failures remain pending.
+
+Authenticated hosted497run34163852116/attempt1 remained in_progress at
+2026-09-07T22:04:56.525046+00:00; its1271blobs/modes matched pinned19c8079 and private
+main remained unchanged. Hosted498run34164744085/attempt1 was in_progress at
+2026-09-07T21:56:06.268323+00:00 with1272blobs/modes matching2ac04a2. These are dated
+observations, not terminal acceptance. Actual497CHECK diagnostics are not yet
+available; the493log's141AgentJobs and11conversation definition errors remain
+unresolved. The494log remains unavailable after its two safe failed fetches;
+no new log/test counts or response cause are inferred. No CHECK normalizer,
+transport, hosted run or CodeQL feature setting was changed to bypass these gaps.
+
+Versions remain in the private GitHub repository on reviewed nondefault branches;
+main is not merged or force-updated. One active checkout and Git metadata are used
+locally, with no per-round source snapshots, duplicate checkouts or binary/ZIP
+version backups. Generated evidence stays under the existing classified
+`F:\kakou-agent-generated-archive-20260902` root. No user files were moved/deleted.
+No release, signing, deployment, workflow dispatch/rerun/cancel or repository
+settings/permission change is authorized by this source checkpoint.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round498
 
 Round498 rejects **replication-exempt conversation CHECK constraints** during
 startup. The existing resource-owner and generic CHECK validators now append
