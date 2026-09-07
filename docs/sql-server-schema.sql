@@ -2862,6 +2862,7 @@ END;
 */
 IF COL_LENGTH(N'agent.AgentActionOperations', N'ExpectedReceiptSchemaVersion') IS NULL
     ALTER TABLE agent.AgentActionOperations ADD ExpectedReceiptSchemaVersion smallint NULL;
+GO
 
 IF EXISTS
 (
@@ -2901,6 +2902,7 @@ IF COL_LENGTH(N'agent.AgentActionOperations', N'DispatchWriterArtifactSchemaVers
     ALTER TABLE agent.AgentActionOperations ADD DispatchWriterArtifactSchemaVersion smallint NULL;
 IF COL_LENGTH(N'agent.AgentActionOperations', N'DispatchWriterArtifactSha256') IS NULL
     ALTER TABLE agent.AgentActionOperations ADD DispatchWriterArtifactSha256 char(64) COLLATE Latin1_General_100_BIN2 NULL;
+GO
 
 IF EXISTS
 (
@@ -3006,6 +3008,7 @@ IF COL_LENGTH(N'agent.AgentActionOperations', N'CommandToolArtifactSchemaVersion
     ALTER TABLE agent.AgentActionOperations ADD CommandToolArtifactSchemaVersion smallint NULL;
 IF COL_LENGTH(N'agent.AgentActionOperations', N'CommandToolArtifactSha256') IS NULL
     ALTER TABLE agent.AgentActionOperations ADD CommandToolArtifactSha256 char(64) COLLATE Latin1_General_100_BIN2 NULL;
+GO
 
 IF EXISTS
 (

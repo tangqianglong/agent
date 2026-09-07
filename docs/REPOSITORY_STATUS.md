@@ -38,7 +38,70 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round492
+## Latest local verification: round493
+
+Round493 addresses a **production SQL legacy-upgrade compilation boundary**.
+The authenticated hosted489 log records Invalid column name failures in
+`Migration_IsIdempotentTrustedAndAcceptedByStartupValidator` after removing
+historical receipt/command fields. Production SQL added nullable columns and
+referenced them in the same executable batch. The reviewed correction inserts
+exactly **three GO lines (nine bytes)** after the receipt, physical-writer and
+command-envelope additions. Removing only those lines reconstructs every
+original SQL byte. No validation/default/CHECK expression, transaction statement,
+authorization policy, runtime implementation, existing assertion or timeout is
+changed. All **20 nullable declarations and four trusted CHECK contracts** remain;
+historical provenance is not invented or backfilled.
+
+New regression coverage verifies the three compile boundaries, all 20 exact
+nullable types/sizes/collations without defaults or DML backfill, and existing
+invalid-data rejection/trust requirements. Seven configured SQL rows additionally
+exercise three full-schema legacy variants with complete migration twice and
+ActionJournal startup, exact production migration bytes with unchanged historical
+rows/NULLs, and invalid receipt/writer/command values rejected without rewriting
+stored data. These seven rows **did not execute locally**: unavailable SQL appears
+as three explicit skipped test cases, not successful database acceptance.
+
+Actual local verification (completed 2026-09-07T20:19:41Z):
+
+- Strict locked restore used `--locked-mode --force`, never `--force-evaluate`.
+  Release build and full solution formatting verification passed. The initial
+  test-only build hit xUnit2013 before test execution; collection Count equality
+  was corrected to equivalent Assert.Single. That failure remains recorded.
+- Reviewed tests against original SQL: **27 = 21 passed / 3 failed / 3 skipped**.
+  Exactly the three intended batch rows failed. With only the three GO lines:
+  **27 = 24 passed / 3 skipped**, twice, with tests byte-identical to reviewed red.
+- The prechange all-SQL-named baseline was **1211 = 699 passed / 512 skipped**.
+  Expanded selected integration is **1371 = 855 passed / 516 skipped**. Full Unit
+  remains **5700 = 5681 passed / 14 failed / 5 skipped**. Exact test-name/outcome/
+  error-message multisets match the union of inherited492, prechange SQL baseline
+  and new focused coverage; no inherited failure is hidden by changed selection.
+- All **23 projects** were audited for direct and transitive NuGet vulnerabilities:
+  zero vulnerable rows. All 23 lockfiles, protected sources and Replay are unchanged.
+  **19 applicable repository Gates** passed, including SQL deadlock observability
+  and SQL HA/DR repository contracts. No live HA/DR evidence was supplied.
+- Independent comparison verified **31 command records**, 1267 source inputs,
+  exact nine-byte SQL scope, raw TRX hashes/lengths/result multiplicity and the
+  unchanged v1 diagnostic projection. Projection coordinates parentSHA/493/1 are
+  **synthetic local diagnostics**, not GitHub provenance or checkpoint authority.
+  Post-document Gates and source-only upload review are recorded separately.
+
+At the authenticated observation **2026-09-07T20:17:35Z**, hosted491 run34156161103
+and hosted492 run34157671571 (attempt1) still had mandatory validation in progress
+and no artifacts. Their CodeQL jobs failed with annotations that code scanning
+is not enabled. Hosted490 terminal runner disk exhaustion is independently
+recorded; fixture file-growth changes have not established resource recovery.
+Current SQL behavior and the earlier owner-seed fixes still need hosted proof.
+Separate decision/retry CHECK serialization mismatches, conversation constraints,
+IMPERSONATE fixture errors, earlier CTS aborts, the 14 local Unit failures,
+inherited full-Python failures/errors and Windows TLS failures remain unresolved.
+No denied scope, permissions/settings, paid feature, native loader, certificate,
+TLS or plaintext workaround was used. CRM/main API/Node integration was untouched.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+No production release, signing, deployment or live acceptance is authorized or
+established by storing this source revision on a nondefault branch.
+
+## Previous local verification: round492
 
 Round492 corrects **test-only SQL job seeds in three existing classes**:
 ActionJournal, DurableOperationStore and LlmOperationStore. Hosted489 terminal
