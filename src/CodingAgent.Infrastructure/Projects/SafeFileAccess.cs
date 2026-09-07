@@ -156,6 +156,7 @@ internal static partial class SafeFileAccess
     private const int FGetPath = 50;
     private const int UnixLockShared = 1;
     private const int UnixLockNonBlocking = 4;
+    private const int UnixLockUnlock = 8;
 
     public static SafeFileSha256 ComputeSha256(string fullPath, long maximumBytes)
     {
@@ -172,19 +173,34 @@ internal static partial class SafeFileAccess
         using var rootHandle = OpenNoFollow(normalizedRoot, isDirectory: true);
         var canonicalRoot = GetCanonicalPath(rootHandle);
         using var fileHandle = OpenNoFollow(normalizedPath, isDirectory: false);
-        ValidateOpenedFile(fileHandle, canonicalRoot);
-        SafePathGuard.EnsureContainedPath(normalizedRoot, normalizedPath, targetMustExist: true);
+        FileStream? stream = null;
+        try
+        {
+            ValidateOpenedFile(fileHandle, canonicalRoot);
+            SafePathGuard.EnsureContainedPath(normalizedRoot, normalizedPath, targetMustExist: true);
 
-        var initialLength = RandomAccess.GetLength(fileHandle);
-        if (initialLength <= 0 || initialLength > maximumBytes)
-            throw new IOException("文件长度不在允许的安全范围内，已拒绝读取。");
+            var initialLength = RandomAccess.GetLength(fileHandle);
+            if (initialLength <= 0 || initialLength > maximumBytes)
+                throw new IOException("文件长度不在允许的安全范围内，已拒绝读取。");
 
-        using var stream = new FileStream(fileHandle, FileAccess.Read, bufferSize: 64 * 1024, isAsync: false);
-        var hash = ComputeSha256WithinLimit(stream, maximumBytes) ??
-            throw new IOException("文件长度不在允许的安全范围内，已拒绝读取。");
-        var canonicalPath = GetCanonicalPath(fileHandle);
-        ValidateAfterRead(fileHandle, canonicalRoot, normalizedRoot, normalizedPath);
-        return new SafeFileSha256(canonicalPath, hash.Sha256, hash.Length);
+            stream = new FileStream(fileHandle, FileAccess.Read, bufferSize: 64 * 1024, isAsync: false);
+            var hash = ComputeSha256WithinLimit(stream, maximumBytes) ??
+                throw new IOException("文件长度不在允许的安全范围内，已拒绝读取。");
+            var canonicalPath = GetCanonicalPath(fileHandle);
+            ValidateAfterRead(fileHandle, canonicalRoot, normalizedRoot, normalizedPath);
+            return new SafeFileSha256(canonicalPath, hash.Sha256, hash.Length);
+        }
+        finally
+        {
+            try
+            {
+                ReleaseReadLock(fileHandle);
+            }
+            finally
+            {
+                stream?.Dispose();
+            }
+        }
     }
 
     internal static (string Sha256, long Length)? ComputeSha256WithinLimit(
@@ -250,31 +266,46 @@ internal static partial class SafeFileAccess
         using var rootHandle = OpenNoFollow(normalizedRoot, isDirectory: true);
         var canonicalRoot = GetCanonicalPath(rootHandle);
         using var fileHandle = OpenNoFollow(normalizedPath, isDirectory: false);
-        ValidateOpenedFile(fileHandle, canonicalRoot);
-        SafePathGuard.EnsureContainedPath(normalizedRoot, normalizedPath, targetMustExist: true);
-
-        if (maximumBytes <= 0)
-            throw new ArgumentOutOfRangeException(nameof(maximumBytes));
-
-        var initialLength = RandomAccess.GetLength(fileHandle);
-        var lastWriteTimeUtc = File.GetLastWriteTimeUtc(fileHandle);
-        if (initialLength > maximumBytes)
+        FileStream? stream = null;
+        try
         {
-            ValidateAfterRead(fileHandle, canonicalRoot, normalizedRoot, normalizedPath);
-            return null;
-        }
+            ValidateOpenedFile(fileHandle, canonicalRoot);
+            SafePathGuard.EnsureContainedPath(normalizedRoot, normalizedPath, targetMustExist: true);
 
-        await using var stream = new FileStream(fileHandle, FileAccess.Read, bufferSize: 64 * 1024, isAsync: false);
-        var bytes = await ReadBytesWithinLimitAsync(stream, maximumBytes, cancellationToken);
-        if (bytes is null)
+            if (maximumBytes <= 0)
+                throw new ArgumentOutOfRangeException(nameof(maximumBytes));
+
+            var initialLength = RandomAccess.GetLength(fileHandle);
+            var lastWriteTimeUtc = File.GetLastWriteTimeUtc(fileHandle);
+            if (initialLength > maximumBytes)
+            {
+                ValidateAfterRead(fileHandle, canonicalRoot, normalizedRoot, normalizedPath);
+                return null;
+            }
+
+            stream = new FileStream(fileHandle, FileAccess.Read, bufferSize: 64 * 1024, isAsync: false);
+            var bytes = await ReadBytesWithinLimitAsync(stream, maximumBytes, cancellationToken);
+            if (bytes is null)
+            {
+                ValidateAfterRead(fileHandle, canonicalRoot, normalizedRoot, normalizedPath);
+                return null;
+            }
+
+            cancellationToken.ThrowIfCancellationRequested();
+            ValidateAfterRead(fileHandle, canonicalRoot, normalizedRoot, normalizedPath);
+            return new SafeBinaryFile(bytes, lastWriteTimeUtc);
+        }
+        finally
         {
-            ValidateAfterRead(fileHandle, canonicalRoot, normalizedRoot, normalizedPath);
-            return null;
+            try
+            {
+                ReleaseReadLock(fileHandle);
+            }
+            finally
+            {
+                if (stream is not null) await stream.DisposeAsync();
+            }
         }
-
-        cancellationToken.ThrowIfCancellationRequested();
-        ValidateAfterRead(fileHandle, canonicalRoot, normalizedRoot, normalizedPath);
-        return new SafeBinaryFile(bytes, lastWriteTimeUtc);
     }
 
     internal static async Task<long> CopyFileWithinLimitsAsync(
@@ -300,26 +331,41 @@ internal static partial class SafeFileAccess
         using var rootHandle = OpenNoFollow(normalizedRoot, isDirectory: true);
         var canonicalRoot = GetCanonicalPath(rootHandle);
         using var fileHandle = OpenNoFollow(normalizedPath, isDirectory: false);
-        ValidateOpenedFile(fileHandle, canonicalRoot);
-        SafePathGuard.EnsureContainedPath(normalizedRoot, normalizedPath, targetMustExist: true);
+        FileStream? stream = null;
+        try
+        {
+            ValidateOpenedFile(fileHandle, canonicalRoot);
+            SafePathGuard.EnsureContainedPath(normalizedRoot, normalizedPath, targetMustExist: true);
 
-        var initialLength = RandomAccess.GetLength(fileHandle);
-        if (initialLength > Math.Min(maximumFileBytes, maximumCopyBytes))
-            throw CreateWorkspaceCopyLimitException(maximumFileBytes, maximumCopyBytes);
+            var initialLength = RandomAccess.GetLength(fileHandle);
+            if (initialLength > Math.Min(maximumFileBytes, maximumCopyBytes))
+                throw CreateWorkspaceCopyLimitException(maximumFileBytes, maximumCopyBytes);
 
-        await using var source = new FileStream(
-            fileHandle,
-            FileAccess.Read,
-            bufferSize: 64 * 1024,
-            isAsync: false);
-        var copiedBytes = await CopyStreamWithinLimitsAsync(
-            source,
-            destination,
-            maximumFileBytes,
-            maximumCopyBytes,
-            cancellationToken);
-        ValidateAfterRead(fileHandle, canonicalRoot, normalizedRoot, normalizedPath);
-        return copiedBytes;
+            stream = new FileStream(
+                fileHandle,
+                FileAccess.Read,
+                bufferSize: 64 * 1024,
+                isAsync: false);
+            var copiedBytes = await CopyStreamWithinLimitsAsync(
+                stream,
+                destination,
+                maximumFileBytes,
+                maximumCopyBytes,
+                cancellationToken);
+            ValidateAfterRead(fileHandle, canonicalRoot, normalizedRoot, normalizedPath);
+            return copiedBytes;
+        }
+        finally
+        {
+            try
+            {
+                ReleaseReadLock(fileHandle);
+            }
+            finally
+            {
+                if (stream is not null) await stream.DisposeAsync();
+            }
+        }
     }
 
     internal static async Task<long> CopyStreamWithinLimitsAsync(
@@ -529,6 +575,16 @@ internal static partial class SafeFileAccess
             handle.Dispose();
             throw;
         }
+    }
+
+    private static void ReleaseReadLock(SafeFileHandle fileHandle)
+    {
+        // This flock was acquired outside SafeFileHandle's own lock bookkeeping.
+        // Unlock before stream disposal: descriptor aliases can otherwise retain
+        // its open-file-description lock after this read exits.
+        if ((OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()) &&
+            flock(fileHandle, UnixLockUnlock) != 0)
+            throw CreateSafeReadException(new Win32Exception(Marshal.GetLastPInvokeError()));
     }
 
     private static string GetCanonicalPath(SafeFileHandle handle)

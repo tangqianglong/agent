@@ -38,7 +38,78 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round477
+## Latest local verification: round478
+
+Round478 makes Unix safe-read lock ownership explicit. SHA256, byte/text reads
+and bounded file copying release the same admitted handle's shared flock before
+stream disposal/handle close, including early validation/limit exits, cancellation
+and destination errors. Nested cleanup still disposes the stream and handle if
+unlock fails; unlock errors remain sanitized failures. Admission lasts through
+postread containment validation. Native no-follow/close-on-exec flags, nonblocking
+fail-closed admission and Windows sharing are byte-identical to round477.
+No source reopen, sharing relaxation, retry/sleep/GC tolerance or runtime-private
+state manipulation was introduced. See `docs/SAFE_FILE_LOCK_RELEASE.md`.
+
+Validation on the existing Windows host:
+
+- Strict `--locked-mode --force` restore, zero-warning/error Release build and
+  whole-solution `dotnet format --verify-no-changes` passed. The reviewed build's
+  904 compilation/configuration/lock inputs still match the tested source.
+- New portable cases: **10 passed**. The new Linux-only descriptor-alias theory is
+  **1 explicitly skipped local theory** with **3 Linux data rows awaiting hosted
+  execution**; these are not local passes. It pauses an actual copy and requires
+  exclusive reopen after success/cancellation/destination failure while an alias
+  remains open. It does not fork, install native code or change global settings.
+- Focused safe-file/discovery/index/reference suite: **129 total = 128 passed,
+  1 skipped**. Full Unit: **5699 = 5680 passed, 14 failed, 5 skipped**. The same
+  constrained SQL-free Integration selection: **68 passed**. The solution's raw
+  exit **1** is retained. This local selection is not mandatory SQL acceptance.
+- Excluding the new class, every inherited `(testName, outcome, error message)`
+  multiset matches round477, including duplicate display-name multiplicity.
+  Protected catalog remains **26 cases / 14 failures**, with its source unchanged.
+- Actual two-TRX diagnostic export passed; raw lengths/hashes and result
+  multiplicities match. Parent SHA plus run **478/1** are explicitly **synthetic
+  local canary coordinates**, not GitHub provenance or production acceptance.
+- NuGet.org direct/transitive vulnerability audit inspected exactly **23 solution
+  projects**, reporting **zero vulnerable rows**. All **23 lockfiles** and the
+  Replay tuple remain unchanged. Replay, NuGet, text/runtime/submission/admission,
+  GitHub artifact/attestation/dependency/CodeQL/Dependabot/merge-queue and workflow
+  shell/release Gates passed without changes to their rules.
+- Existing diagnostic/upload **76 tests (2 skips)**, selected workflow **188
+  (4 skips)** and recovery/publication **92 (1 skip)** suites passed. These
+  selections overlap; do not sum them as unique coverage.
+- Retained red evidence: initial **4 missing-lifecycle source-contract failures**;
+  first postimplementation **2 source checks** matched a comment's English word
+  `while`. Rewording only that comment resolved them; neither test nor runtime
+  requirement was weakened. The inherited full-Python failures and **24 Windows
+  TLS Integration failures** remain unresolved and were not retried.
+
+Actual hosted evidence remains separate:
+
+- Round477 commit `4961a10b7a186897da0efca3589ffe56fd60db7d` is uploaded. Its private
+  remote tree's **1252 blobs/modes** match the committed source. Run **34133870308**
+  attempt **1** remains in progress at the latest observation; no rerun/dispatch,
+  release, signing, merge or settings change occurred.
+- Round476 run **34129498275**, attempt **1**, is terminal **failure**: Unit
+  **5688 = 5669 passed / 15 failed / 4 skipped**; mandatory SQL Integration
+  **4986 = 4563 passed / 416 failed / 7 skipped**. Its final log was retained
+  once. CodeQL also failed because code scanning is not enabled; no feature or
+  permission change was authorized or made.
+- Round475's two post-completion safe-file exclusive-open failures remain
+  causally unproven. Their absence from round476 minimal console output does
+  not establish named-case acceptance. The new descriptor-alias fixture models
+  an ownership lifetime risk; it does not prove how those hosted failures arose.
+  The close-on-exec flag was already present. Linux/macOS runtime acceptance of
+  the new cleanup requires actual platform evidence.
+
+No CRM/main API integration, Node execution, TLS workaround, denied410/431/458
+reroute, checkpoint authority/signing/index change, user-file deletion/move or
+local source-version backup is part of this change. Source version storage stays
+on explicit reviewed nondefault GitHub branches, with one working checkout.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Prior local verification: round477
 
 This revision adds payload-minimized diagnostics to the existing mandatory SQL
 solution test step. The actual round473 hosted artifact contained 162 members and
