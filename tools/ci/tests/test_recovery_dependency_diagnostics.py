@@ -15,7 +15,7 @@ IDENTITY = "Microsoft.Bcl.Cryptography/9.0.13"
 ASSET = "lib/net9.0/Microsoft.Bcl.Cryptography.dll"
 PUBLISHED = "Microsoft.Bcl.Cryptography.dll"
 MARKER = " diagnostic="
-EXPECTED_GRAPH = "0aaaa5d652bd8cee68ee5c6398f23ea940b18f356f87b1c9597d25da84f05505"
+EXPECTED_GRAPH = "4b921a41153ea123e728d1bbcde3dae3fa306cec0d2b1e82bc1160df5fd780b1"
 EXPECTED_LIBRARIES = "4c3705b72c1941c85959d180fe893532f07499cf7f10b468210b3994c3d638b4"
 
 

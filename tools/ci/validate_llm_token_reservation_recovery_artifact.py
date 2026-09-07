@@ -113,7 +113,9 @@ EXPECTED_LIBRARY_TYPES = {
 EXPECTED_DEPS_KEYS = frozenset(
     {"runtimeTarget", "compilationOptions", "targets", "libraries"}
 )
-EXPECTED_TARGET_GRAPH_SHA256 = "0aaaa5d652bd8cee68ee5c6398f23ea940b18f356f87b1c9597d25da84f05505"
+# Single reviewed ubuntu-24.04 / SDK 10.0.400 producer graph, not host autodetection.
+# See docs/RECOVERY_DEPENDENCY_PRODUCER_CONTRACT.md; Windows/mixed graphs fail closed.
+EXPECTED_TARGET_GRAPH_SHA256 = "4b921a41153ea123e728d1bbcde3dae3fa306cec0d2b1e82bc1160df5fd780b1"
 EXPECTED_LIBRARY_METADATA_SHA256 = "4c3705b72c1941c85959d180fe893532f07499cf7f10b468210b3994c3d638b4"
 ROOT_LIBRARY_IDENTITY = f"{ENTRYPOINT}/1.0.0"
 BANNED_DEPENDENCY_PREFIXES = (

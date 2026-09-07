@@ -38,7 +38,56 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round470
+## Latest local verification: round471
+
+Hosted round470 run 34112459707 is terminal failure: recovery dependency admission
+failed and CodeQL again reported that code scanning is not enabled. No repository
+visibility, paid feature, permissions or scanning requirements were changed.
+The hosted diagnostic identified exactly four present fileVersion differences.
+The reviewed producer is the workflow's ubuntu-24.04 SDK install, not our Windows
+local build or an SDK container. See RECOVERY_DEPENDENCY_PRODUCER_CONTRACT.md.
+
+This revision reviews one exact Linux target graph using the hosted full-graph
+fingerprint and exactly four scalar substitutions. The Windows graph and all 14
+mixed profiles remain rejected. All metadata fields, package hashes, dependency
+edges, inventory/path checks, report-writing and publication gates stay enforced.
+There is no OS selector, second accepted digest, normalization or bypass. The raw
+hosted deps manifest was not downloaded; a matching digest does not prove origin.
+The actual local Windows build still matches the historical graph and is not an
+accepted substitute for this Linux production artifact.
+
+- New producer-profile suite: 13 tests passed, including all mixed/absent/unknown
+  metadata cases and unchanged-input/no-report rejection. Initial 12-method red
+  baseline retained 30 failing assertions/subtests and two expected Linux-rejection
+  errors; the report-delta regression was added afterward. The report schema is
+  unchanged; only the actual deps hash and six-byte total-size increase differ
+  from the previous canonical full-report golden.
+- Recovery artifact/publication: 92 total, 91 passed, one existing symbolic-link
+  skip. Python workflow contracts: 188 total, 184 passed, four existing symbolic-link
+  skips. Skips are not passes. No workflow discovery or skip directive changed.
+- Strict --locked-mode --force restore, Release build (0 warnings/errors), full
+  solution --verify-no-changes format and NuGet direct/transitive vulnerability
+  audit passed. Audit: 23 projects, no vulnerable rows; all 23 locks unchanged.
+- Full Unit: 5,415 total, 5,397 passed, 14 failed, four NotExecuted. All inherited
+  (test name, outcome, error message) multisets match round470 exactly. Protected
+  catalog class remains 26 cases/14 failures and its source hash is unchanged.
+- Same 68 scoped Integration cases passed with identical inherited tuples. The
+  24 unresolved Windows TLS Integration failures were not retried; this is not a
+  full Integration pass. Raw full-Unit exit 1 remains a failure, not a green Gate.
+- Existing NuGet boundary, Replay, text/runtime and both shell Gates passed.
+  Windows manifests: 56 valid, no invalid/errors/skips; kube-linter passed with no
+  reports. All seven evidence lengths/hashes verified. Recorded commands show no
+  execution-input drift.
+
+Actual new hosted recovery admission must still be observed after source push;
+local synthetic Linux-fixture tests are not that acceptance. No workflow commands,
+lockfiles, signing/staging conditions, release dispatch or Replay tuple changed.
+Node/main-API and live production acceptance remain pending. Only CRM is paused.
+Source storage remains one checkout, no per-round source or binary backup copies.
+
+**repository/local contract NOT passed; live production acceptance pending**
+
+## Previous local verification: round470
 
 Actual hosted round469 production-ci run 34109279294 passed whole-solution
 formatting and Release build, then rejected the isolated LLM token reservation

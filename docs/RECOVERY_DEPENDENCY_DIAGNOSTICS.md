@@ -1,6 +1,12 @@
 # Recovery dependency rejection diagnostics
 
-Updated: 2026-09-07 (round470).
+Updated: 2026-09-07 (round471).
+
+The round470 account below is historical. Round471 subsequently reviews the exact
+Linux producer graph using the actual hosted fingerprints; see
+`RECOVERY_DEPENDENCY_PRODUCER_CONTRACT.md`. The diagnostic behavior, schema and
+bounds remain unchanged. Its expected graph digest follows that single reviewed
+profile; successful manifest hashes/byte counts reflect the new fixture bytes.
 
 ## Actual failure and bounded scope
 
