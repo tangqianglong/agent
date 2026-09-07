@@ -38,7 +38,82 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round495
+## Latest local verification: round496
+
+Round496 completes the remaining **four positive leased-root fixture wrappers**
+for DeveloperSessionCheckpoint, WorkspaceCheckpoint, DeveloperSessionStep and
+ActionJournalSchemaValidator. They now delegate to the existing shared seed with
+explicit `AgentResourceOwner.LocalDevelopment`, their original120second timeout,
+default five-minute SQL-time lease and the already-corrected attempt1root payload.
+Each wrapper has one internal foundation/approval caller and no alternate-owner
+fixture binding. The separate legacy AgentJobStore status-migration fixture is
+not changed. This is test-fixture admission, **not checkpoint implementation or
+production authorization changes**.
+
+Only four wrapper bodies and two required imports change. The existing root
+admission test adds four classes to each of its local and configuredSQL theories;
+all existing cases and assertions are unchanged. Removing these additions and
+reversing each exact wrapper replacement reconstructs every parent file byte.
+Shared helper, production, DDL, workflows, protected sources and Replay stay
+unchanged. Reviewed test bytes were frozen before the meaningful red execution.
+
+Observed local verification at **2026-09-07T21:17:14Z**:
+
+- Strict `--locked-mode --force` restore and both Release builds passed; no
+  `--force-evaluate` or lockfile regeneration was used.
+- Meaningful red: **27 = 21 passed / 4 failed / 2 skipped**, with exactly the four
+  newly covered legacy wrapper bindings failing. Final and repeated focused runs
+  were both **27 = 25 passed / 2 skipped**, with identical result multisets.
+- Complete Unit: **5700 = 5681 passed / 14 failed / 5 skipped**. Selected Integration:
+  **1395 = 877 passed / 518 skipped**. Exact test-name/outcome/error-message
+  multiplicities equal round495's complete unchanged-code repeat plus four new
+  passing local cases, with the identical selection filter. This is not the full
+  Integration suite. No inherited failure or skip was removed or reclassified.
+- The configuredSQL theory now declares six actual-wrapper cases, including four
+  new cases and twenty additional invalid-payload updates expected to fail547
+  without row changes. **None executed locally**. Unconfigured theories are
+  reported as single skips, not as executed data cases or database acceptance.
+- Full-solution formatting and **19 applicable repository Gates** passed. All
+  **23 projects** passed direct/transitive NuGet vulnerability audit with zero
+  vulnerable rows. All23lockfiles and the Replay tuple are unchanged.
+- Independent comparison verified29command records, all1269workspace inputs
+  against the reviewed build, exact reversible patch scope and unchanged test
+  assertions. The unchanged v1 diagnostic export matches rawTRX hashes, lengths
+  and result multiplicities. ParentSHA/496/1 is synthetic local provenance, not
+  GitHub provenance or checkpoint/acceptance authority. Three post-document Gates
+  and the source-only upload review are recorded separately.
+
+Authenticated terminal hosted492run34157671571/attempt1, head
+40f59434f584e9e3f3f3182cb4af9ce5b99acec7, mandatory job101852761253, supplied the
+failure evidence: Unit5702=5683pass/15fail/4skip; Integration5139=
+4700pass/432fail/7skip. Its bounded TLS-verified raw log is2395929bytes with SHA256
+`ddeb5449d59b66c2603bc9970d196a97c26b4b65f6251801d4d2cd24bbf84c15`.
+The selected owner-NULL failures are24+13+4+3=44. **Current hosted execution has not
+proved these44failures resolved**. Hosted rawTRX was not independently downloaded
+or hashed. An initial read-only log parser incorrectly stripped leading spaces
+and yielded zero blocks; its empty output is retained but not evidence. The
+corrected parser recovered447blocks, including these44failures.
+
+Round495's separate negative-borrow/100000 allocation failure, **207912 bytes
+against204104**, remains preserved and unresolved; its absence in this run does
+not fix or dismiss it. The14local Unit failures, hosted protected formatter,
+CHECK serialization mismatches, cryptographic impersonation, conversation
+constraints, earlier CTS aborts and disk exhaustion remain open. Inherited
+fullPython4324/84failures/243errors/46skips and24WindowsTLS failures were not rerun.
+All denied scopes and CRM/main API/Node remain untouched. No normalization
+loosening, permission broadening, TLS/native/certificate/plaintext workaround,
+release/signing/deployment, workflow dispatch/rerun/cancel, force-push or settings
+change occurred. Real GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR production
+acceptance remains pending.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+Source versions belong on reviewed nondefault GitHub branches; generated output
+remains in the existing classified archive. No user files were moved or deleted,
+and no per-round source snapshots, duplicate checkouts or binary backups were
+created. Only the single active checkout and Git metadata remain locally for
+ongoing development.
+
+## Previous local verification: round495
 
 Round495 corrects **test-only SQL root-job fixture admission**, not a production
 policy or CHECK definition. The shared owned-job seed still supplied `{}` even

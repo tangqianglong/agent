@@ -43,6 +43,10 @@ public sealed class SqlServerRootJobFixtureAdmissionTests(SqlServerAgentJobStore
     [Theory]
     [InlineData(nameof(SqlServerSourceIntegrationJournalTests))]
     [InlineData(nameof(SqlServerDurableCommandApprovalTests))]
+    [InlineData(nameof(SqlServerDeveloperSessionCheckpointStoreTests))]
+    [InlineData(nameof(SqlServerWorkspaceCheckpointStoreTests))]
+    [InlineData(nameof(SqlServerDeveloperSessionStepStoreTests))]
+    [InlineData(nameof(SqlServerActionJournalSchemaValidatorTests))]
     public void Fixture_UsesExplicitLocalOwnerAndOriginalTimeoutWithDefaultLeaseDuration(string className)
     {
         var path = RepositoryTestPaths.GetRepositoryFile("tests", "CodingAgent.IntegrationTests", className + ".cs");
@@ -80,6 +84,10 @@ public sealed class SqlServerRootJobFixtureAdmissionTests(SqlServerAgentJobStore
     [SqlServerConfiguredTheory]
     [InlineData(nameof(SqlServerSourceIntegrationJournalTests))]
     [InlineData(nameof(SqlServerDurableCommandApprovalTests))]
+    [InlineData(nameof(SqlServerDeveloperSessionCheckpointStoreTests))]
+    [InlineData(nameof(SqlServerWorkspaceCheckpointStoreTests))]
+    [InlineData(nameof(SqlServerDeveloperSessionStepStoreTests))]
+    [InlineData(nameof(SqlServerActionJournalSchemaValidatorTests))]
     public async Task ActualFixture_PersistsOwnedRootAndRejectsInvalidLineageWithoutChangingRow(string className)
     {
         database.RequireAvailable();
