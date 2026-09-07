@@ -21,6 +21,75 @@ public sealed class FileToolSecurityTests : IDisposable
         _sut = new FileTool(validator, new ProjectIndexer(options), options);
     }
 
+    public static IEnumerable<object[]> PrivateArmorInputs()
+    {
+        foreach (var label in new[] { "PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "RSA PRIVATE KEY", "DSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY", "PGP PRIVATE KEY BLOCK" })
+            foreach (var ending in new[] { false, true })
+                foreach (var codec in Enumerable.Range(0, 6))
+                    yield return [label, ending, codec];
+    }
+
+    [Theory]
+    [MemberData(nameof(PrivateArmorInputs))]
+    public async Task ReadHashAndSearch_RejectPrivateArmorInOrdinaryFileWithoutLeakingContent(string label, bool ending, int codec)
+    {
+        // Fake canary only: neither valid base64 nor usable key material. An END-only
+        // fragment must also be denied, without requiring successful key deserialization.
+        const string canary = "OwnedSyntheticArmor502";
+        var boundary = $"-----{(ending ? "END" : "BEGIN")} {label}-----";
+        if (codec % 2 != 0) boundary = boundary.ToLowerInvariant();
+        var content = "before\n世界 🌍\n" + canary + "\n" + new string('x', 1024) + "\n" + boundary;
+        var encoding = codec switch
+        {
+            0 => (Encoding)new UTF8Encoding(false, true),
+            1 => new UTF8Encoding(true, true),
+            2 => new UnicodeEncoding(false, true, true),
+            3 => new UnicodeEncoding(true, true, true),
+            4 => new UTF32Encoding(false, true, true),
+            _ => new UTF32Encoding(true, true, true)
+        };
+        var path = Path.Combine(_project, "readable.md");
+        await File.WriteAllTextAsync(path, content, encoding);
+        var before = await File.ReadAllBytesAsync(path);
+        Assert.False(SensitiveFilePolicy.IsSensitiveRelativePath("readable.md"));
+
+        var read = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            _sut.ReadFileAsync(_project, "readable.md", CancellationToken.None));
+        var hash = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            _sut.ComputeFileHashAsync(_project, "readable.md", CancellationToken.None));
+        foreach (var error in new[] { read, hash })
+        {
+            Assert.Equal("File content is sensitive and cannot be sent to the model.", error.Message);
+            Assert.Null(error.InnerException);
+            Assert.Empty(error.Data);
+            Assert.DoesNotContain(canary, error.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain(_project, error.ToString(), StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.Empty(await _sut.SearchFilesAsync(_project, canary, 10, CancellationToken.None));
+        Assert.Equal(before, await File.ReadAllBytesAsync(path));
+    }
+
+    [Theory]
+    [InlineData("-----BEGIN PUBLIC KEY-----")]
+    [InlineData("-----END RSA PUBLIC KEY-----")]
+    [InlineData("-----BEGIN CERTIFICATE-----")]
+    [InlineData("-----BEGIN CERTIFICATE REQUEST-----")]
+    [InlineData("-----BEGIN PGP PUBLIC KEY BLOCK-----")]
+    [InlineData("-----BEGIN PGP SIGNATURE-----")]
+    [InlineData("Use a private key stored outside the repository. 世界 🌍")]
+    public async Task ReadHashAndSearch_PreservePublicArmorAndOrdinaryDocumentation(string marker)
+    {
+        const string canary = "OwnedPublicArmor502";
+        var content = canary + "\n" + marker;
+        await File.WriteAllTextAsync(Path.Combine(_project, "public.md"), content);
+        Assert.False(SensitiveFilePolicy.ContainsSensitiveContent(content));
+        Assert.Equal(content, await _sut.ReadFileAsync(_project, "public.md", CancellationToken.None));
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content))),
+            await _sut.ComputeFileHashAsync(_project, "public.md", CancellationToken.None));
+        Assert.Contains(await _sut.SearchFilesAsync(_project, canary, 10, CancellationToken.None),
+            result => result.RelativePath == "public.md" && result.Snippet.Contains(canary, StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task ListFiles_HidesSensitiveFilesAndDirectories()
     {

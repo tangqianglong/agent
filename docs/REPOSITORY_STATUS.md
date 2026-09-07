@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 (Asia/Shanghai; verification began 2026-09-07 UTC).
+Updated: 2026-09-07 UTC (latest verification observed 2026-09-07T23:16:38.266063+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,63 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round501
+## Latest local verification: round502
+
+Verification observed 2026-09-07T23:16:38.266063+00:00. This revision closes a
+reproduced private-key content admission gap, not an observed real-secret leak.
+The previous heuristic recognized `privatekey` without a space; standard private
+key armor contains `PRIVATE KEY`. In ordinary readable filenames, synthetic key
+markers could therefore pass file reads, indexing/semantic planner context, and
+edit/diff admission. Existing sensitive filename and extension rules did not
+cover those ordinary filenames.
+
+- Extend only the shared content marker list with private-key label suffixes,
+  including PGP private-key blocks. Recognize algorithm/encryption variants,
+  case variants, and BEGIN/END-only fragments without requiring valid base64,
+  key parsing, or a sensitive extension. No regex or new content-size budget is
+  introduced; all existing markers, fixed denial messages, and fail-closed callers
+  remain intact. Public-key/certificate armor and ordinary documentation retain
+  their existing behavior. This remains a heuristic, not comprehensive credential
+  detection, and does not promise detection of arbitrarily encoded secrets.
+- Consulted the upstream Gitleaks private-key rule and RFC7468 over normal verified
+  HTTPS at 2026-09-07T23:11:10+00:00. Stored URL, observed time, byte length,
+  SHA-256 and relevant label lines outside the checkout. No upstream code was
+  executed and no sample private-key bodies were copied into fixtures.
+- Add147cases without removing or weakening existing tests:84actual FileTool
+  read/hash/search cases (7labels x BEGIN/END x6UTF8/16/32/BOM forms),7public-armor
+  and documentation controls,14semantic-index/planner cases, and42Developer
+  original/prospective edit cases. Tests use only synthetic non-key canaries.
+  The pre-fix run was342=202pass/140fail; all84FileTool negatives reached the
+  public read method and failed because it returned instead of denying access.
+  Final and repeat were342pass each. Reviewed tests are byte-identical across
+  red, final, repeat and full validation.
+- Strict locked restore with `--force`, Release build, full format,19applicable
+  repository Gates and23project direct/transitive NuGet vulnerability audit
+  passed; audit returned zero vulnerable rows. Full Unit5910=5891pass/14fail/5skip.
+  Unchanged selected Integration1429=909pass/520skip. Raw test-name/outcome/error
+  multisets exactly match501 plus147new passing cases; no new observed regression
+  in this selection. All23lockfiles, protected catalog/formatter files and Replay
+  tuple are unchanged. The14inherited Unit failures are not accepted or suppressed.
+-29validation command records precede this documentation update. The unchanged v1
+  diagnostics projection matches rawTRX hashes, lengths and result multiplicities.
+  Its parentSHA/502/1 coordinates are synthetic local provenance, not a GitHub
+  run, checkpoint acceptance, or production evidence. Post-document Gates and
+  reviewed source-only upload are recorded separately in the generated archive.
+- Hosted501run34168659255/attempt1 was still in_progress when independently
+  observed at2026-09-07T23:13:48.125563+00:00. This privacy fix does not resolve
+  earlier hosted mandatory SQL, diagnostic/custody upload or disabled CodeQL
+  failures. The denied/parked scopes, historical allocation failures, Windows
+  TLS failures and other broader validation gaps remain unresolved. No SQL CHECK
+  cause is inferred without actual definitions; no settings or transport bypass.
+
+No CRM/main-API/Node integration work, release/signing/deployment, workflow
+mutation or dispatch/rerun/cancel, permission change, merge or force-push. Keep
+one active checkout plus Git metadata and all generated output in the existing
+classified archive; do not create source snapshots or delete user files.
+
+**Overall: repository/local contract NOT passed; live production acceptance pending.**
+
+## Previous local verification: round501
 
 This development revision moves the existing checkout and .NET setup Actions to
 reviewed immutable commits whose official metadata declares native Node24. It

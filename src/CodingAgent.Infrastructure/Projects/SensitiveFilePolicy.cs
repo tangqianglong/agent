@@ -5,7 +5,11 @@ internal static class SensitiveFilePolicy
 {
     // Shared with indexing: keep the existing heuristic consistent at every file-read boundary.
     private static readonly string[] SensitiveMarkers =
-    ["api_key", "apikey", "api-key", "password", "clientsecret", "client_secret", "privatekey", "access_token", "refresh_token"];
+    ["api_key", "apikey", "api-key", "password", "clientsecret", "client_secret", "privatekey", "access_token", "refresh_token",
+        // Armor uses a space in PRIVATE KEY, unlike the legacy privatekey marker.
+        // Match the label suffix for algorithm/encryption variants and BEGIN/END-only
+        // fragments. Admission must not depend on a filename or successful key decoding.
+        "private key-----", "private key block-----"];
 
     public static bool ContainsSensitiveContent(string content) =>
         SensitiveMarkers.Any(marker => content.Contains(marker, StringComparison.OrdinalIgnoreCase));

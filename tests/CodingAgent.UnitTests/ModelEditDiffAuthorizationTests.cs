@@ -19,10 +19,10 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
     private const string Canary = "owned-fake-value-447-not-a-real-credential";
     private const string Denial = "File content is sensitive and cannot be sent to the model.";
     private readonly string root = Path.Combine(Path.GetTempPath(), "coding-agent-edit-447", Guid.NewGuid().ToString("N"));
-    private static readonly string[] Markers = ["api_key", "apikey", "api-key", "password", "clientsecret", "client_secret", "privatekey", "access_token", "refresh_token"];
+    private static readonly string[] Markers = ["api_key", "apikey", "api-key", "password", "clientsecret", "client_secret", "privatekey", "access_token", "refresh_token", "-----BEGIN PRIVATE KEY-----", "-----BEGIN ENCRYPTED PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN DSA PRIVATE KEY-----", "-----BEGIN EC PRIVATE KEY-----", "-----BEGIN OPENSSH PRIVATE KEY-----", "-----BEGIN PGP PRIVATE KEY BLOCK-----"];
     private static string Sensitive(int marker) => "before\n" + Canary + "\n" + string.Join("\n", Enumerable.Repeat(new string('x', 80), 10)) + "\n" + Markers[marker].ToUpperInvariant() + "=synthetic";
-    public static IEnumerable<object[]> Originals() => from marker in Enumerable.Range(0, 9) from delete in new[] { false, true } from wrongHash in new[] { false, true } select new object[] { marker, delete, wrongHash };
-    public static IEnumerable<object[]> Proposals() => from marker in Enumerable.Range(0, 9) from create in new[] { false, true } select new object[] { marker, create };
+    public static IEnumerable<object[]> Originals() => from marker in Enumerable.Range(0, Markers.Length) from delete in new[] { false, true } from wrongHash in new[] { false, true } select new object[] { marker, delete, wrongHash };
+    public static IEnumerable<object[]> Proposals() => from marker in Enumerable.Range(0, Markers.Length) from create in new[] { false, true } select new object[] { marker, create };
     public static IEnumerable<object[]> Paths() => from path in new[] { "src/.env", "src/.aws/credentials", "src/private.pem", "src/nuget.config", "src/.git/token.md", "src/client-credentials.json" } from mode in Enumerable.Range(0, 3) select new object[] { path, mode };
     public static IEnumerable<object[]> Cached() => from field in Enumerable.Range(0, 5) from mode in Enumerable.Range(0, 3) select new object[] { field, mode };
 

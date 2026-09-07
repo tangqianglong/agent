@@ -19,7 +19,7 @@ public sealed class SemanticIndexAdmissionTests(ITestOutputHelper output) : IDis
 
     public static IEnumerable<object[]> SensitiveInputs()
     {
-        foreach (var marker in new[] { "api_key", "ApIkEy", "API-KEY", "password", "ClientSecret", "client_secret", "PrivateKey", "ACCESS_TOKEN", "refresh_token" })
+        foreach (var marker in new[] { "api_key", "ApIkEy", "API-KEY", "password", "ClientSecret", "client_secret", "PrivateKey", "ACCESS_TOKEN", "refresh_token", "-----BEGIN PRIVATE KEY-----", "-----BEGIN ENCRYPTED PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN DSA PRIVATE KEY-----", "-----BEGIN EC PRIVATE KEY-----", "-----BEGIN OPENSSH PRIVATE KEY-----", "-----BEGIN PGP PRIVATE KEY BLOCK-----" })
             foreach (var truncated in new[] { false, true })
                 yield return [marker, truncated];
     }
