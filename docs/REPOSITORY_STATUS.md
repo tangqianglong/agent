@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-07 UTC (latest verification observed 2026-09-07T23:16:38.266063+00:00).
+Updated: 2026-09-07 UTC (latest verification observed 2026-09-07T23:39:33.123412+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,65 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round502
+## Latest local verification: round503
+
+Verification observed 2026-09-07T23:39:33.123412+00:00. This revision hardens optional project
+XML dependency indexing. The previous XDocument.Parse call admitted internal DTD
+entity expansion and DTD default attributes into dependency descriptors. XML
+parse failures also copied repository-controlled names into INDEX002 diagnostics.
+The reproductions use small synthetic fixtures only: no real credential, external
+resource access, production attack or unbounded amplification was exercised.
+
+- Parse the already-admitted project text through an explicit XmlReader with
+  DtdProcessing.Prohibit, null XmlResolver, and a source-length character budget.
+  Reject DTD-derived descriptors with the existing Warning/INDEX002 structure and
+  a fixed diagnostic message, without copying exception text. Independent valid
+  sibling projects still receive descriptors; ordinary raw source indexing is
+  unchanged. This is a dependency-graph admission boundary, not MSBuild execution
+  or a promise to remove all untrusted project text from model context.
+- Explicitly preserve the previous ordinary-whitespace behavior with
+  IgnoreWhitespace=true, including xml:space='preserve'. Ordinary XML declarations,
+  namespaces, predefined entities, comments/CDATA and project references retain
+  their tested semantics. No existing path, sensitive-content or replay rule is
+  relaxed. Consulted upstream .NET XML implementation and Microsoft CA3075 over
+  verified HTTPS; URL/time/hash/excerpt evidence is outside the checkout.
+- Add37tests:16DTD/encoding/extension negatives,6malformed-name diagnostic cases,
+  10ordinary-XML controls,2independent-sibling cases and3whitespace compatibility
+  cases. Initial security red was116=92pass/24fail; all16DTD cases reached actual
+  public indexing and admitted descriptors, and all6malformed cases reflected the
+  synthetic name. The initial34-test source file is byte-identical across every
+  subsequent run; no old test or assertion was removed or weakened.
+- Review caught a whitespace compatibility change in the first candidate before
+  upload. Three separately frozen additive tests produced119=117pass/2fail; the
+  correction is the explicit IgnoreWhitespace setting, not an expectation change.
+  Final and repeat focused runs are119pass each. The earlier candidate evidence
+  is retained and explicitly superseded; reviewed-final is the final validation.
+- Final strict locked restore with --force, Release build, full format,19applicable
+  Gates and23project direct/transitive NuGet audit passed (zero vulnerable rows).
+  Full Unit5947=5928pass/14fail/5skip; unchanged selected Integration1429=909pass/
+  520skip. Raw test-name/outcome/error-message multisets exactly match502 plus37new
+  passes. This is no new observed regression in that selection, not full-suite
+  acceptance: the14inherited failures and all prior unresolved gaps remain open.
+- All23lockfiles, protected catalog/formatter files and Replay tuple are unchanged.
+  Final29command records include only the intended compatibility red and inherited
+  full-suite failure as nonzero exits. Unchanged v1 diagnostic projection matches
+  rawTRX hashes, lengths and result multiplicities. Its parentSHA/503/1 coordinates
+  are synthetic local provenance, not hosted checkpoint acceptance. Earlier29
+  candidate records and both red reproductions remain available, not overwritten.
+- Hosted502run34169626895/attempt1 was still in_progress at
+  2026-09-07T23:36:38.199954+00:00; hosted501run34168659255/attempt1 was in_progress
+  at2026-09-07T23:31:25.771993+00:00. This change does not repair or explain prior
+  mandatory SQL, diagnostic/custody upload, disabled CodeQL, allocation or TLS
+  failures. No SQL normalization was guessed without actual serialized definitions.
+
+Post-document Gates and reviewed source-only nondefault-branch storage are recorded
+separately. No CRM/main-API/Node integration, protected/denied scope, workflow
+restart/settings change, merge/main mutation, release/signing or deployment.
+One active checkout only; generated output remains in the classified archive.
+Goal remains active/incomplete. **repository/local contract NOT passed; live
+production acceptance pending**.
+
+## Previous local verification: round502
 
 Verification observed 2026-09-07T23:16:38.266063+00:00. This revision closes a
 reproduced private-key content admission gap, not an observed real-secret leak.

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Xml;
 using System.Xml.Linq;
 using CodingAgent.Application.Configuration;
 using CodingAgent.Domain.Models;
@@ -305,7 +306,17 @@ internal sealed class RoslynProjectAnalyzer(AgentOptions options)
         {
             try
             {
-                var document = XDocument.Parse(projectFile.Content, LoadOptions.None);
+                // Repository project XML is untrusted data, never an entity or DTD source.
+                // Keep parsing within the already-admitted text and do not resolve resources.
+                using var text = new StringReader(projectFile.Content);
+                using var reader = XmlReader.Create(text, new XmlReaderSettings
+                {
+                    DtdProcessing = DtdProcessing.Prohibit,
+                    XmlResolver = null,
+                    IgnoreWhitespace = true, // Match XDocument.Parse with LoadOptions.None.
+                    MaxCharactersInDocument = Math.Max(1, projectFile.Content.Length)
+                });
+                var document = XDocument.Load(reader, LoadOptions.None);
                 var descriptor = new ProjectDescriptor
                 {
                     Name = Path.GetFileNameWithoutExtension(projectFile.RelativePath),
@@ -332,7 +343,9 @@ internal sealed class RoslynProjectAnalyzer(AgentOptions options)
             }
             catch (Exception exception) when (exception is System.Xml.XmlException or InvalidOperationException)
             {
-                AddDiagnostic(index, "Warning", "INDEX002", exception.Message, projectFile.RelativePath, null);
+                // Parser messages may echo repository-controlled names, values or locations.
+                AddDiagnostic(index, "Warning", "INDEX002",
+                    "Project XML was rejected by the safe dependency parser.", projectFile.RelativePath, null);
             }
         }
     }
