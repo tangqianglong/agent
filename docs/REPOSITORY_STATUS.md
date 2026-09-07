@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-07.
+Updated: 2026-09-08 (Asia/Shanghai; verification began 2026-09-07 UTC).
 
 ## Version storage policy
 
@@ -38,7 +38,65 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round481
+## Latest local verification: round482
+
+Round482 preserves the actionable, fail-closed job-store startup error for known
+incompatible columns. Previously, required-column metadata errors were collected,
+but database-definition validation still ran a retry-lineage data query against
+those missing or incompatible columns before reporting the schema error. Definition
+validation now runs only after every required column matches. The existing final
+rejection still includes column and missing-object errors. Healthy column metadata
+still dispatches every unchanged index, constraint, procedure and topology check.
+No SQL exception is caught/ignored. Reversing the single guarded initializer change
+reproduces the original production file byte-for-byte. DDL and existing tests are
+unchanged; this is not a repair of unrelated trigger, permission or recovery issues.
+
+Validation on the existing Windows host:
+
+- Two new portable syntax contracts exercise the actual validation method:
+  before the fix, **1 passed / 1 expected failure**; after it, **2 passed**.
+  The real-SQL startup theory covers absent schema, legacy columns and incompatible
+  parent-column type, with repeated real initialization calls. Its **3 configured
+  parameter rows** are **1 local theory skip**, not three executions or passes.
+- Focused startup coverage: **30 = 2 passed / 28 SQL-only skips**. Existing legacy,
+  malformed-schema and import cases remain intact. No local SQL endpoint is
+  configured; hosted mandatory SQL results are still required.
+- Full Unit: **5699 = 5680 passed / 14 failed / 5 skipped**. The same **86** scoped
+  Integration baseline plus new cases: **89 = 86 passed / 3 skipped**. Exact
+  inherited `(testName, outcome, error message)` multisets match round481, including
+  duplicate-name multiplicity. Full-suite exit **1** remains visible; no waiver.
+- Strict `--locked-mode --force` restore, Release build with no warnings/errors,
+  whole-solution format verification and **17 applicable Gates** passed. All
+  **1256** build inputs matched the tested source before this status-only update.
+  The initial new-test namespace compiler error was corrected only in the new test;
+  its failed build and the expected-red test outputs remain recorded.
+- NuGet direct/transitive audit covered **23 projects / zero vulnerable rows**.
+  **23 lockfiles**, Replay and protected catalog/formatter sources remain unchanged.
+  Catalog tests retain **26 cases / 14 failures**. Local diagnostic raw TRX hashes,
+  lengths and outcome multiplicities were verified; parent SHA plus **482/1** are
+  explicitly synthetic local coordinates, not hosted or checkpoint provenance.
+
+Pinned terminal round479 run **34137682143** failed: Unit **5701/15 failed**,
+Integration **4999/417 failed**. Its **13** added normalization cases passed,
+including the real-SQL default-metadata case; the legacy startup rejection case
+still failed. There are **30** additional Integration results versus round478,
+not fully explained by those 13 cases; no same-coverage improvement is claimed.
+Artifact digest, identities and console totals were verified without retaining or
+extracting a ZIP. Hosted raw TRX hashes remain producer declarations. A redundant
+exclusive inventory write failed after the log/summary/inventory were saved; those
+records were preserved and the log was not redownloaded. Round481 run **34141124874**
+remained in progress at **2026-09-07 16:15 UTC (2026-09-08 00:15 Shanghai)** and was
+not restarted. This new source branch requires its own hosted observation.
+
+Inherited full-Python failures and **24 Windows TLS failures** remain unresolved
+and were not rerun or bypassed. Denied410/431/458/480, CRM/main API/Node, signing,
+release/deployment, permissions/settings and checkpoint authority are untouched.
+One checkout and the existing classified output archive are reused; no user files
+were moved/deleted and no local source-version copies were created.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Prior local verification: round481
 
 Round481 defers four reviewed CHECK-constraint installations until the preceding
 legacy ADD COLUMN batches have executed. The job owner and conversation owner,

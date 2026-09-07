@@ -2762,7 +2762,11 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         }
 
         var missingObjects = RequiredDatabaseObjects.Where(required => !actualObjects.Contains(required)).ToArray();
-        var definitionErrors = await ValidateDatabaseObjectDefinitionsAsync(connection, cancellationToken);
+        // Definition validation includes data queries that require the reviewed column contract.
+        // Preserve the metadata rejection below instead of querying an incompatible table.
+        IReadOnlyList<string> definitionErrors = columnErrors.Count == 0
+            ? await ValidateDatabaseObjectDefinitionsAsync(connection, cancellationToken)
+            : [];
         if (columnErrors.Count == 0 && missingObjects.Length == 0 && definitionErrors.Count == 0) return;
 
         var details = columnErrors
