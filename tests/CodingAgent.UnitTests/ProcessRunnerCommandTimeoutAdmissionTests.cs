@@ -95,9 +95,14 @@ public sealed class ProcessRunnerCommandTimeoutAdmissionTests(ITestOutputHelper 
         var receipt = Path.Combine(directory, "receipt.json");
         await File.WriteAllTextAsync(receipt, JsonSerializer.Serialize(new
         {
-            id, throughHost, timeoutTicks = Invalid[id].Ticks,
-            exceptionType = error?.GetType().Name, resultStatus = result?.Status.ToString(),
-            dispatched, marker, finiteChildOnly = true
+            id,
+            throughHost,
+            timeoutTicks = Invalid[id].Ticks,
+            exceptionType = error?.GetType().Name,
+            resultStatus = result?.Status.ToString(),
+            dispatched,
+            marker,
+            finiteChildOnly = true
         }));
         output.WriteLine("Owned canary receipt: " + receipt);
         Assert.True(error is null && result?.Status == CommandExecutionStatus.Rejected && !dispatched,
@@ -145,7 +150,8 @@ public sealed class ProcessRunnerCommandTimeoutAdmissionTests(ITestOutputHelper 
         {
             cleanupCalls++;
             return Task.CompletedTask;
-        } : null;
+        }
+        : null;
         var result = await CreateRunner(new ProcessCleanupAdmissionGate(1))
             .RunAsync(invocation, command, cleanup, CancellationToken.None).WaitAsync(Bound);
         Assert.Equal(CommandExecutionStatus.Failed, result.Status);

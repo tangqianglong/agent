@@ -17,13 +17,13 @@ public sealed class CanonicalJsonBoundedSerializationTests(ITestOutputHelper out
     public static IEnumerable<object[]> Boundaries()
     {
         foreach (var kind in new[] { "ascii", "cjk", "html", "quote", "control", "supplementary", "newlines", "nfc", "bom", "array", "object", "number" })
-        foreach (var offset in new[] { -1, 0, 1 }) yield return new object[] { kind, offset };
+            foreach (var offset in new[] { -1, 0, 1 }) yield return new object[] { kind, offset };
     }
 
     public static IEnumerable<object[]> ResourceCases()
     {
         foreach (var kind in new[] { "ascii", "cjk", "html", "supplementary", "nfc", "newlines", "array", "number" })
-        foreach (var length in new[] { 100_000, 300_000 }) yield return new object[] { kind, length };
+            foreach (var length in new[] { 100_000, 300_000 }) yield return new object[] { kind, length };
     }
 
     [Fact]
@@ -134,7 +134,10 @@ public sealed class CanonicalJsonBoundedSerializationTests(ITestOutputHelper out
     }
 
     [Theory]
-    [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
     public void DeterministicCorpusMatchesCompleteRetainedOracle(int seed)
     {
         var random = new Random(seed);

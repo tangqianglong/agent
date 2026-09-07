@@ -17,8 +17,8 @@ public sealed partial class SemanticKernelJsonClientDurabilityTests
     public static IEnumerable<object[]> Round451_CanonicalBoundaries()
     {
         foreach (var kind in new[] { "ascii", "cjk", "nfc", "html", "supplementary" })
-        foreach (var offset in new[] { -1, 0, 1 })
-            yield return new object[] { kind, offset };
+            foreach (var offset in new[] { -1, 0, 1 })
+                yield return new object[] { kind, offset };
     }
 
     [Theory]
@@ -83,8 +83,12 @@ public sealed partial class SemanticKernelJsonClientDurabilityTests
         var allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         _round451Output.WriteLine("CACHE451 " + JsonSerializer.Serialize(new
         {
-            kind, matchingHash, payloadCharacters = payload.Length, allocated,
-            errorType = error?.GetType().FullName, errorMessage = error?.Message
+            kind,
+            matchingHash,
+            payloadCharacters = payload.Length,
+            allocated,
+            errorType = error?.GetType().FullName,
+            errorMessage = error?.Message
         }));
 
         Round451_AssertLimitError(Assert.IsType<DurableOperationIntegrityException>(error), input.OperationId);

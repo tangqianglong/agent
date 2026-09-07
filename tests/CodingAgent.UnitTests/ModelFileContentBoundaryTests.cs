@@ -23,27 +23,27 @@ public sealed class ModelFileContentBoundaryTests(ITestOutputHelper output)
     public static IEnumerable<object[]> MarkerReads()
     {
         for (var id = 0; id < Markers.Length; id++)
-        foreach (var upper in new[] { false, true })
-        foreach (var hash in new[] { false, true }) yield return [id, upper, hash];
+            foreach (var upper in new[] { false, true })
+                foreach (var hash in new[] { false, true }) yield return [id, upper, hash];
     }
 
     public static IEnumerable<object[]> SessionReads()
     {
         for (var id = 0; id < Markers.Length; id++)
-        foreach (var stale in new[] { false, true })
-        for (var mode = 0; mode < 3; mode++) yield return [id, stale, mode];
+            foreach (var stale in new[] { false, true })
+                for (var mode = 0; mode < 3; mode++) yield return [id, stale, mode];
     }
 
     public static IEnumerable<object[]> IndexedDenials()
     {
         for (var id = 0; id < Markers.Length; id++)
-        foreach (var list in new[] { false, true }) yield return [id, list];
+            foreach (var list in new[] { false, true }) yield return [id, list];
     }
 
     public static IEnumerable<object[]> PathDenials()
     {
         foreach (var path in new[] { "src/.env", "src/credentials.json", "src/private.pem", "src/.aws/Settings.json" })
-        for (var mode = 0; mode < 4; mode++) yield return [path, mode];
+            for (var mode = 0; mode < 4; mode++) yield return [path, mode];
     }
 
     [Theory, MemberData(nameof(MarkerReads))]
@@ -137,9 +137,12 @@ public sealed class ModelFileContentBoundaryTests(ITestOutputHelper output)
         const string content = "hello 世界 🌍\nsecond line";
         Encoding codec = encoding switch
         {
-            0 => new UTF8Encoding(false, true), 1 => new UTF8Encoding(true, true),
-            2 => new UnicodeEncoding(false, true, true), 3 => new UnicodeEncoding(true, true, true),
-            4 => new UTF32Encoding(false, true, true), _ => new UTF32Encoding(true, true, true)
+            0 => new UTF8Encoding(false, true),
+            1 => new UTF8Encoding(true, true),
+            2 => new UnicodeEncoding(false, true, true),
+            3 => new UnicodeEncoding(true, true, true),
+            4 => new UTF32Encoding(false, true, true),
+            _ => new UTF32Encoding(true, true, true)
         };
         var path = await WriteAsync(source, Relative, [.. codec.GetPreamble(), .. codec.GetBytes(content)]);
         Assert.Equal(content, await tool.ReadFileAsync(source, Relative, CancellationToken.None));

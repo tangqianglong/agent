@@ -127,7 +127,7 @@ public sealed class ProductionWorkflowContractTests
         Assert.Contains("dotnet restore CodingAgent.slnx --nologo --configfile NuGet.Config --locked-mode", workflow, StringComparison.Ordinal);
         Assert.Contains(ProductionSqlServerImageAdmissionTests.ApprovedImage, workflow, StringComparison.Ordinal);
         Assert.Contains("dotnet list CodingAgent.slnx package --vulnerable --include-transitive --format json", workflow, StringComparison.Ordinal);
-        Assert.Contains("dotnet format CodingAgent.slnx --verify-no-changes --no-restore", workflow, StringComparison.Ordinal);
+        ProductionFormattingCoverageTests.AssertSolutionWideFormatting(workflow);
         Assert.Contains("dotnet build CodingAgent.slnx --configuration Release --no-restore --nologo -warnaserror", workflow, StringComparison.Ordinal);
         Assert.Contains("Publish isolated Event archive restore tool", workflow, StringComparison.Ordinal);
         Assert.Contains("tools/CodingAgent.EventArchiveRestore/CodingAgent.EventArchiveRestore.csproj", workflow, StringComparison.Ordinal);
@@ -1559,7 +1559,7 @@ public sealed class ProductionWorkflowContractTests
         AssertAppearsBefore(qualityGate, "- name: Require protected immutable SemVer tag", "- name: Check out source");
         Assert.Contains(ProductionSqlServerImageAdmissionTests.ApprovedImage, qualityGate, StringComparison.Ordinal);
         Assert.Contains("dotnet list CodingAgent.slnx package --vulnerable --include-transitive --format json", qualityGate, StringComparison.Ordinal);
-        Assert.Contains("dotnet format CodingAgent.slnx --verify-no-changes --no-restore", qualityGate, StringComparison.Ordinal);
+        ProductionFormattingCoverageTests.AssertSolutionWideFormatting(qualityGate);
         Assert.Contains("dotnet build CodingAgent.slnx --configuration Release --no-restore --nologo -warnaserror", qualityGate, StringComparison.Ordinal);
         Assert.Contains("CODING_AGENT_REQUIRE_SQL_TESTS: \"true\"", qualityGate, StringComparison.Ordinal);
         Assert.Contains("dotnet test CodingAgent.slnx --configuration Release --no-build", qualityGate, StringComparison.Ordinal);

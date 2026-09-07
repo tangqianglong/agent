@@ -1272,12 +1272,12 @@ public static class AgentDiagnostics
         string[] phases = ["queue", "query"];
         string[] outcomes = ["succeeded", "deadline", "caller_canceled", "unavailable"];
         for (var phase = 0; phase < phases.Length; phase++)
-        for (var outcome = 0; outcome < outcomes.Length; outcome++)
-            yield return new Measurement<long>(
-                AgentOperatorRevocationDiagnostics.ReadCompleted(
-                    (AgentOperatorRevocationDiagnostics.Phase)phase, (AgentOperatorRevocationDiagnostics.Outcome)outcome),
-                new KeyValuePair<string, object?>("phase", phases[phase]),
-                new KeyValuePair<string, object?>("outcome", outcomes[outcome]));
+            for (var outcome = 0; outcome < outcomes.Length; outcome++)
+                yield return new Measurement<long>(
+                    AgentOperatorRevocationDiagnostics.ReadCompleted(
+                        (AgentOperatorRevocationDiagnostics.Phase)phase, (AgentOperatorRevocationDiagnostics.Outcome)outcome),
+                    new KeyValuePair<string, object?>("phase", phases[phase]),
+                    new KeyValuePair<string, object?>("outcome", outcomes[outcome]));
     }
 
     private static Measurement<long>[] ObserveOperatorRevocationInFlight() =>

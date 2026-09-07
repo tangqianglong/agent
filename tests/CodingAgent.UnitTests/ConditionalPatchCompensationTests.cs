@@ -73,7 +73,11 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
     }
 
     [Theory]
-    [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)] [InlineData(4)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
     public async Task MultipleChangesOnOnePath_AggregateAndRollbackIdempotently(int mode)
     {
         var existed = mode is 0 or 2 or 3;
@@ -95,7 +99,10 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
     }
 
     [Theory]
-    [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
     public async Task RejectedChange_MustNotRewriteUntouchedFile(int mode)
     {
         Write("A.cs", Bytes("before"));

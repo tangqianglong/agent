@@ -1238,14 +1238,22 @@ public sealed class AgentOrchestratorTests : IDisposable
             FailedAt = Stopwatch.GetTimestamp();
             return Task.FromResult(new CommandResult
             {
-                Status = CommandExecutionStatus.Failed, FileName = "dotnet", Arguments = "build", ExitCode = 1,
-                StandardOutput = standardError ? "" : feedback, StandardError = standardError ? feedback : ""
+                Status = CommandExecutionStatus.Failed,
+                FileName = "dotnet",
+                Arguments = "build",
+                ExitCode = 1,
+                StandardOutput = standardError ? "" : feedback,
+                StandardError = standardError ? feedback : ""
             });
         }
         private static CommandResult Success(string command) => new()
         {
-            Status = CommandExecutionStatus.Succeeded, FileName = "dotnet", Arguments = command, ExitCode = 0,
-            TotalTests = command == "test" ? 1 : null, PassedTests = command == "test" ? 1 : null
+            Status = CommandExecutionStatus.Succeeded,
+            FileName = "dotnet",
+            Arguments = command,
+            ExitCode = 0,
+            TotalTests = command == "test" ? 1 : null,
+            PassedTests = command == "test" ? 1 : null
         };
     }
 
@@ -1265,7 +1273,9 @@ public sealed class AgentOrchestratorTests : IDisposable
             var file = context.ProjectIndex.Files.Single(x => x.RelativePath == "Sample.cs");
             return Task.FromResult(new CodePatch
             {
-                WorkItemId = context.WorkItem.Id, AuthorRole = context.WorkItem.RequiredRole, Summary = "Finite repair fixture",
+                WorkItemId = context.WorkItem.Id,
+                AuthorRole = context.WorkItem.RequiredRole,
+                Summary = "Finite repair fixture",
                 Changes = [new FilePatch
                 {
                     FilePath = "Sample.cs", Operation = PatchOperation.Update,
@@ -1340,7 +1350,8 @@ public sealed class AgentOrchestratorTests : IDisposable
                 return Task.FromResult<IReadOnlyDictionary<string, CommandResult>>(new Dictionary<string, CommandResult>());
             FirstValidation.QualityGates = new Dictionary<string, CommandResult>
             {
-                ["format"] = Command("format", true, true), ["lint"] = Command("lint", false, true)
+                ["format"] = Command("format", true, true),
+                ["lint"] = Command("lint", false, true)
             };
             _failureReturned = true;
             return Task.FromResult<IReadOnlyDictionary<string, CommandResult>>(FirstValidation.QualityGates);
@@ -1351,10 +1362,13 @@ public sealed class AgentOrchestratorTests : IDisposable
             return new CommandResult
             {
                 Status = success ? CommandExecutionStatus.Succeeded : CommandExecutionStatus.Failed,
-                FileName = "dotnet", Arguments = command, ExitCode = success ? 0 : 1,
+                FileName = "dotnet",
+                Arguments = command,
+                ExitCode = success ? 0 : 1,
                 StandardOutput = verbose ? new string(command[0], 100_000) : "",
                 StandardError = verbose ? new string('e', 100_000 - diagnostic.Length) + diagnostic : "",
-                TotalTests = command == "test" ? 1 : null, PassedTests = command == "test" ? 1 : null
+                TotalTests = command == "test" ? 1 : null,
+                PassedTests = command == "test" ? 1 : null
             };
         }
     }
@@ -1375,7 +1389,8 @@ public sealed class AgentOrchestratorTests : IDisposable
             var file = context.ProjectIndex.Files.Single(x => x.RelativePath == "Sample.cs");
             return Task.FromResult(new CodePatch
             {
-                WorkItemId = context.WorkItem.Id, AuthorRole = context.WorkItem.RequiredRole,
+                WorkItemId = context.WorkItem.Id,
+                AuthorRole = context.WorkItem.RequiredRole,
                 Summary = "Bounded validation feedback workflow",
                 Changes = [new FilePatch
                 {

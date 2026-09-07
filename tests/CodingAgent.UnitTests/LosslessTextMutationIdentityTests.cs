@@ -121,7 +121,7 @@ public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
     [Theory, MemberData(nameof(ValidCases))]
     public async Task ValidBomText_PreservesGoldenIdentityReadAndConditionalMutation(int id, int codec)
     {
-        var text = Texts[id];var bytes = Encode(text, codec);
+        var text = Texts[id]; var bytes = Encode(text, codec);
         // A leading UTF8 U+FEFF without a separate preamble is itself the BOM; strip exactly one.
         var expectedText = id == 3 && codec == 0 ? "inner" : text;
         var expectedHash = id == 3 && codec == 0 ? "33BF6FBD7CD8379785A21E233D8E09F824E7BAB459168A96312C1C882C1D7E1F" : Golden[id];
@@ -129,9 +129,9 @@ public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
         Assert.Equal(expectedHash, TextContentHasher.Compute(bytes));
         var (root, target) = Fixture(bytes);
         var read = await SafeFileAccess.ReadAllTextAsync(root, target, 1024, CancellationToken.None);
-        Assert.NotNull(read);Assert.Equal(expectedText, read.Content);Assert.Equal(bytes.Length, read.Length);
+        Assert.NotNull(read); Assert.Equal(expectedText, read.Content); Assert.Equal(bytes.Length, read.Length);
         var result = await Executor().ExecuteAsync(Request(target, DurableFileMutationKind.Update, Encode(expectedText, 1), Encoding.UTF8.GetBytes("changed"), DurableFileContentComparison.BomAwareText, DurableFileContentComparison.ExactBytes), CancellationToken.None);
-        Assert.False(result.ReconciledExistingState);Assert.Equal("changed", await File.ReadAllTextAsync(target));
+        Assert.False(result.ReconciledExistingState); Assert.Equal("changed", await File.ReadAllTextAsync(target));
         output.WriteLine($"Valid text vector: id={id}; codec={codec}; hash={expectedHash}");
     }
 
@@ -143,8 +143,8 @@ public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
         Assert.Equal(InvalidBytes[0], await File.ReadAllBytesAsync(target));
     }
 
-    private static void AssertSafe(InvalidDataException error) { Assert.Equal(Message, error.Message);Assert.Null(error.InnerException); }
-    private static string LegacyDecode(byte[] bytes) { using var stream = new MemoryStream(bytes);using var reader = new StreamReader(stream, Encoding.UTF8, true);return reader.ReadToEnd(); }
+    private static void AssertSafe(InvalidDataException error) { Assert.Equal(Message, error.Message); Assert.Null(error.InnerException); }
+    private static string LegacyDecode(byte[] bytes) { using var stream = new MemoryStream(bytes); using var reader = new StreamReader(stream, Encoding.UTF8, true); return reader.ReadToEnd(); }
     private static byte[] Encode(string text, int codec)
     {
         Encoding encoding = codec switch { 0 => new UTF8Encoding(false, true), 1 => new UTF8Encoding(true, true), 2 => new UnicodeEncoding(false, true, true), 3 => new UnicodeEncoding(true, true, true), 4 => new UTF32Encoding(false, true, true), _ => new UTF32Encoding(true, true, true) };
@@ -153,7 +153,7 @@ public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
     private static (string Root, string Target) Fixture(byte[]? bytes)
     {
         var root = Path.Combine(Path.GetTempPath(), "coding-agent-lossless-text-445", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(root);var target = Path.Combine(root, "Value.md");if (bytes is not null) File.WriteAllBytes(target, bytes);
+        Directory.CreateDirectory(root); var target = Path.Combine(root, "Value.md"); if (bytes is not null) File.WriteAllBytes(target, bytes);
         return (root, target); // Owned small fixtures retained as evidence; no user file cleanup.
     }
     private static DurableFileMutationExecutor Executor() => new(DisabledDurableOperationStore.Instance, new AgentExecutionLeaseAccessor());
@@ -166,7 +166,7 @@ public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
     {
         public int Calls { get; private set; }
         public bool IsDurable => true;
-        private Exception Reached() { Calls++;return new InvalidOperationException("Journal mutation was reached."); }
+        private Exception Reached() { Calls++; return new InvalidOperationException("Journal mutation was reached."); }
         public Task<DurableOperationSnapshot> GetOrPrepareAsync(AgentJournalExecutionLease lease, DurableOperationDefinition definition, CancellationToken cancellationToken = default) => throw Reached();
         public Task<DurableDispatchAuthorization> AuthorizeDispatchAsync(AgentJournalExecutionLease lease, Guid operationId, string externalIdentity, CancellationToken cancellationToken = default, DurableCommandApprovalRequirement approvalRequirement = default) => throw Reached();
         public Task<DurableOperationSnapshot> ObserveAsync(AgentJournalExecutionLease lease, Guid operationId, string observationType, string receiptJson, string receiptHash, short receiptSchemaVersion, CancellationToken cancellationToken = default) => throw Reached();

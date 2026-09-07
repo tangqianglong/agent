@@ -44,7 +44,10 @@ public sealed class CanonicalJsonNumberCountingTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
     public void DeterministicNumericCorpusMatchesExactLegacyCountBytesAndHash(int seed)
     {
         foreach (var pair in CanonicalJsonNumberResourceTests.FixedVectors()) Check((string)pair[0]);
@@ -65,8 +68,10 @@ public sealed class CanonicalJsonNumberCountingTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData("positive-carry")] [InlineData("positive-borrow")]
-    [InlineData("negative-carry")] [InlineData("negative-borrow")]
+    [InlineData("positive-carry")]
+    [InlineData("positive-borrow")]
+    [InlineData("negative-carry")]
+    [InlineData("negative-borrow")]
     public void NestedNumericAdmissionRetainsExactBoundariesBytesAndHash(string kind)
     {
         var number = CanonicalJsonNumberResourceTests.LongToken(kind, 2048);
@@ -74,7 +79,8 @@ public sealed class CanonicalJsonNumberCountingTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(false)] [InlineData(true)]
+    [InlineData(false)]
+    [InlineData(true)]
     public void OversizedNumericPrefixDoesNotHideLaterDuplicatePropertyFailure(bool normalizedDuplicate)
     {
         var later = normalizedDuplicate ? "{\"é\":1,\"e\\u0301\":2}" : "{\"x\":1,\"x\":2}";
@@ -93,7 +99,9 @@ public sealed class CanonicalJsonNumberCountingTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData("")] [InlineData("fr-FR")] [InlineData("ar-SA")]
+    [InlineData("")]
+    [InlineData("fr-FR")]
+    [InlineData("ar-SA")]
     public void CountAndEmissionStayInvariantAcrossNumericCultures(string culture)
     {
         var previous = CultureInfo.CurrentCulture;
@@ -102,8 +110,8 @@ public sealed class CanonicalJsonNumberCountingTests(ITestOutputHelper output)
             CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo(culture);
             foreach (var pair in CanonicalJsonNumberResourceTests.FixedVectors()) Check((string)pair[0]);
             foreach (var length in new[] { 18, 19, 20, 129 })
-            foreach (var kind in new[] { "positive-carry", "positive-borrow", "negative-carry", "negative-borrow" })
-                Check(CanonicalJsonNumberResourceTests.LongToken(kind, length));
+                foreach (var kind in new[] { "positive-carry", "positive-borrow", "negative-carry", "negative-borrow" })
+                    Check(CanonicalJsonNumberResourceTests.LongToken(kind, length));
         }
         finally { CultureInfo.CurrentCulture = previous; }
     }

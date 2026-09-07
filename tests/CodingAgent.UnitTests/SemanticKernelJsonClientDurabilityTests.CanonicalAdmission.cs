@@ -8,10 +8,14 @@ namespace CodingAgent.UnitTests;
 public sealed partial class SemanticKernelJsonClientDurabilityTests
 {
     [Theory]
-    [InlineData("ascii", -1)] [InlineData("ascii", 0)]
-    [InlineData("cjk", -1)] [InlineData("cjk", 0)]
-    [InlineData("html", -1)] [InlineData("html", 0)]
-    [InlineData("html", 1)] [InlineData("supplementary", 1)]
+    [InlineData("ascii", -1)]
+    [InlineData("ascii", 0)]
+    [InlineData("cjk", -1)]
+    [InlineData("cjk", 0)]
+    [InlineData("html", -1)]
+    [InlineData("html", 0)]
+    [InlineData("html", 1)]
+    [InlineData("supplementary", 1)]
     public async Task Round454_CanonicalBoundaryPreservesCheckpointAndRecovery(string kind, int offset)
     {
         var (value, expected) = Round451_CanonicalPayload(kind, DurableLlmPayloadLimits.MaximumParsedResponseCharacters + offset);

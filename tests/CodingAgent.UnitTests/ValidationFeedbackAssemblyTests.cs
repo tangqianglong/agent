@@ -59,10 +59,13 @@ public sealed class ValidationFeedbackAssemblyTests(ITestOutputHelper output)
     {
         var summary = new ValidationSummary
         {
-            Restore = Result("r", "re"), Build = Result("b", "be"), Test = Result("t", "te"),
+            Restore = Result("r", "re"),
+            Build = Result("b", "be"),
+            Test = Result("t", "te"),
             QualityGates = new Dictionary<string, CommandResult>
             {
-                ["lint"] = Result("l", "le"), ["format"] = Result("f", "fe")
+                ["lint"] = Result("l", "le"),
+                ["format"] = Result("f", "fe")
             }
         };
         Assert.Equal("RESTORE:\nr\nre\nBUILD:\nb\nbe\nTEST:\nt\nte\nLINT:\nl\nle\nFORMAT:\nf\nfe",
@@ -123,7 +126,8 @@ public sealed class ValidationFeedbackAssemblyTests(ITestOutputHelper output)
             {
                 QualityGates = new Dictionary<string, CommandResult>
                 {
-                    ["lint"] = Result("first", "one"), ["format"] = Result("second", "two")
+                    ["lint"] = Result("first", "one"),
+                    ["format"] = Result("second", "two")
                 }
             };
             var actual = CreateBuilder(120_000)(summary);
@@ -144,11 +148,13 @@ public sealed class ValidationFeedbackAssemblyTests(ITestOutputHelper output)
         {
             var summary = new ValidationSummary
             {
-                Restore = Result(Fragment(), Fragment()), Build = Result(Fragment(), Fragment()),
+                Restore = Result(Fragment(), Fragment()),
+                Build = Result(Fragment(), Fragment()),
                 Test = Result(Fragment(), Fragment()),
                 QualityGates = new Dictionary<string, CommandResult>
                 {
-                    ["format"] = Result(Fragment(), Fragment()), ["lint"] = Result(Fragment(), Fragment())
+                    ["format"] = Result(Fragment(), Fragment()),
+                    ["lint"] = Result(Fragment(), Fragment())
                 }
             };
             var limit = sample + 1;
@@ -188,7 +194,9 @@ public sealed class ValidationFeedbackAssemblyTests(ITestOutputHelper output)
 
     private static CommandResult Result(string stdout, string stderr) => new()
     {
-        Status = CommandExecutionStatus.Succeeded, StandardOutput = stdout, StandardError = stderr
+        Status = CommandExecutionStatus.Succeeded,
+        StandardOutput = stdout,
+        StandardError = stderr
     };
 
     private static Func<ValidationSummary, string> CreateBuilder(int limit)

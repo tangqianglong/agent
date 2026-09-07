@@ -286,8 +286,13 @@ public sealed partial class RetainedGitReferenceReaperProductionTests
 
     private static AgentCommitRetentionOptions DiagnosticOptions() => new()
     {
-        Enabled = true, BatchSize = 1, QueryPageSize = 1, MaxAttempts = 20,
-        DispatchRecoveryDelaySeconds = 120, CommandTimeoutSeconds = 5, PollIntervalSeconds = 1
+        Enabled = true,
+        BatchSize = 1,
+        QueryPageSize = 1,
+        MaxAttempts = 20,
+        DispatchRecoveryDelaySeconds = 120,
+        CommandTimeoutSeconds = 5,
+        PollIntervalSeconds = 1
     };
 
     private static RetainedGitReferenceReaper CreateDiagnosticReaper(IRetainedGitReferenceStore store,
@@ -303,7 +308,8 @@ public sealed partial class RetainedGitReferenceReaperProductionTests
         // Synthetic fatal exceptions test filters; these do not exhaust memory or recurse the stack.
         public Exception? Failure { get; } = fault switch
         {
-            "none" => null, "ordinary" => new InvalidOperationException("diagnostic-provider-failed"),
+            "none" => null,
+            "ordinary" => new InvalidOperationException("diagnostic-provider-failed"),
             "cancellation" => new OperationCanceledException(new CancellationToken(canceled: true)),
             "out-of-memory" => new OutOfMemoryException("synthetic-provider-failure"),
             "stack-overflow" => new StackOverflowException("synthetic-provider-failure"),

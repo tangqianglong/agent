@@ -170,18 +170,18 @@ public sealed class GlobAuthorizationBoundaryTests(ITestOutputHelper output)
             "[a].cs", "(a)+$.cs", @"a\file.cs", "/a/file.cs", "é.cs", "É.cs", "e\u0301.cs", "K.cs", "K.cs", "S.cs", "ſ.cs", "i.cs", "I.cs", "İ.cs", "ı.cs", "a b.cs"];
         var comparisons = 0;
         foreach (var pattern in patterns)
-        foreach (var path in paths)
-        {
-            var input = mode == 1 ? path.Replace('\\', '/').TrimStart('/') : path;
-            var normalized = pattern.Replace('\\', '/');
-            if (mode == 2) normalized = normalized.Trim();
-            normalized = normalized.TrimStart('/');
-            var expression = "^" + Regex.Escape(normalized).Replace(@"\*\*", ".*").Replace(@"\*", "[^/]*").Replace(@"\?", "[^/]") + "$";
-            var expected = normalized is "*" or "**" || Regex.IsMatch(input, expression,
-                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
-            Assert.Equal(expected, Match(path, pattern, mode));
-            comparisons++;
-        }
+            foreach (var path in paths)
+            {
+                var input = mode == 1 ? path.Replace('\\', '/').TrimStart('/') : path;
+                var normalized = pattern.Replace('\\', '/');
+                if (mode == 2) normalized = normalized.Trim();
+                normalized = normalized.TrimStart('/');
+                var expression = "^" + Regex.Escape(normalized).Replace(@"\*\*", ".*").Replace(@"\*", "[^/]*").Replace(@"\?", "[^/]") + "$";
+                var expected = normalized is "*" or "**" || Regex.IsMatch(input, expression,
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+                Assert.Equal(expected, Match(path, pattern, mode));
+                comparisons++;
+            }
         output.WriteLine($"Legacy semantic comparisons: mode={mode}; count={comparisons}");
     }
 

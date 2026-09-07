@@ -38,8 +38,8 @@ public sealed class CanonicalJsonNumberResourceTests(ITestOutputHelper output)
     public static IEnumerable<object[]> AllocationCases()
     {
         foreach (var kind in new[] { "integer", "negative-integer", "zero-positive-exponent", "zero-negative-exponent", "positive-carry", "positive-borrow", "negative-carry", "negative-borrow" })
-        foreach (var length in new[] { 20_000, 100_000 })
-            yield return new object[] { kind, length };
+            foreach (var length in new[] { 20_000, 100_000 })
+                yield return new object[] { kind, length };
     }
 
     [Theory]
@@ -52,8 +52,14 @@ public sealed class CanonicalJsonNumberResourceTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)]
-    [InlineData(4)] [InlineData(5)] [InlineData(6)] [InlineData(7)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
     public void DifferentialCorpusMatchesRetainedBigIntegerOracle(int seed)
     {
         var random = new Random(seed);
@@ -74,7 +80,9 @@ public sealed class CanonicalJsonNumberResourceTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(64)] [InlineData(1024)] [InlineData(8192)]
+    [InlineData(64)]
+    [InlineData(1024)]
+    [InlineData(8192)]
     public void FullCarryBorrowAndLeadingZeroExponentRunsPreservePrecision(int length)
     {
         foreach (var kind in new[] { "positive-carry", "positive-borrow", "negative-carry", "negative-borrow" })

@@ -20,8 +20,8 @@ public sealed class SemanticIndexAdmissionTests(ITestOutputHelper output) : IDis
     public static IEnumerable<object[]> SensitiveInputs()
     {
         foreach (var marker in new[] { "api_key", "ApIkEy", "API-KEY", "password", "ClientSecret", "client_secret", "PrivateKey", "ACCESS_TOKEN", "refresh_token" })
-        foreach (var truncated in new[] { false, true })
-            yield return [marker, truncated];
+            foreach (var truncated in new[] { false, true })
+                yield return [marker, truncated];
     }
 
     [Theory]
@@ -93,7 +93,9 @@ public sealed class SemanticIndexAdmissionTests(ITestOutputHelper output) : IDis
         var index = new ProjectIndex { ProjectPath = _root };
         index.Files.Add(new ProjectFileEntry
         {
-            RelativePath = "Missing" + extension, Extension = extension, IsSensitive = true,
+            RelativePath = "Missing" + extension,
+            Extension = extension,
+            IsSensitive = true,
             Content = $"<Project><ItemGroup><PackageReference Include=\"{Canary}\" Version=\"1.0.0\" /></ItemGroup></Project>"
         });
         await new RoslynProjectAnalyzer(new AgentOptions()).EnrichAsync(index, CancellationToken.None);
@@ -117,8 +119,11 @@ public sealed class SemanticIndexAdmissionTests(ITestOutputHelper output) : IDis
         var index = new ProjectIndex { ProjectPath = _root };
         index.Files.Add(new ProjectFileEntry
         {
-            RelativePath = "Source.cs", Extension = ".cs", IsSensitive = false,
-            Content = Allowed, ContentHash = Hash(changedAfterAdmission ? Allowed : content)
+            RelativePath = "Source.cs",
+            Extension = ".cs",
+            IsSensitive = false,
+            Content = Allowed,
+            ContentHash = Hash(changedAfterAdmission ? Allowed : content)
         });
         var error = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
             new RoslynProjectAnalyzer(new AgentOptions()).EnrichAsync(index, CancellationToken.None));
@@ -155,9 +160,12 @@ public sealed class SemanticIndexAdmissionTests(ITestOutputHelper output) : IDis
         var stamp = File.GetLastWriteTimeUtc(path);
         var entry = new ProjectFileEntry
         {
-            RelativePath = "Source.cs", Extension = ".cs", ContentHash = Hash(original),
+            RelativePath = "Source.cs",
+            Extension = ".cs",
+            ContentHash = Hash(original),
             Content = mode == "truncated-tail" ? original[..8] : original,
-            IsContentTruncated = mode == "truncated-tail", Size = new FileInfo(path).Length,
+            IsContentTruncated = mode == "truncated-tail",
+            Size = new FileInfo(path).Length,
             LastWriteTime = stamp
         };
         if (mode == "missing-hash") entry.ContentHash = "";
@@ -187,8 +195,8 @@ public sealed class SemanticIndexAdmissionTests(ITestOutputHelper output) : IDis
     public static IEnumerable<object[]> EncodingInputs()
     {
         foreach (var encoding in new[] { "utf8", "utf8-bom", "utf16-le", "utf16-be", "utf32-le", "utf32-be" })
-        foreach (var truncated in new[] { false, true })
-            yield return [encoding, truncated];
+            foreach (var truncated in new[] { false, true })
+                yield return [encoding, truncated];
     }
 
     [Theory]
@@ -236,8 +244,12 @@ public sealed class SemanticIndexAdmissionTests(ITestOutputHelper output) : IDis
         var path = await WriteAsync("Source.cs", Allowed);
         var file = new ProjectFileEntry
         {
-            RelativePath = "Source.cs", Extension = ".cs", Content = Allowed,
-            ContentHash = Hash(Allowed), Size = new FileInfo(path).Length, LastWriteTime = File.GetLastWriteTimeUtc(path)
+            RelativePath = "Source.cs",
+            Extension = ".cs",
+            Content = Allowed,
+            ContentHash = Hash(Allowed),
+            Size = new FileInfo(path).Length,
+            LastWriteTime = File.GetLastWriteTimeUtc(path)
         };
         File.SetLastWriteTimeUtc(path, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc));
         // A BOM/encoding change is also allowed when the strictly decoded text is identical.

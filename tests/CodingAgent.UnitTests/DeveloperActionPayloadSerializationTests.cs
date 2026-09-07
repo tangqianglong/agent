@@ -81,8 +81,14 @@ public sealed class DeveloperActionPayloadSerializationTests(ITestOutputHelper o
     }
 
     [Theory]
-    [InlineData(0)] [InlineData(1)] [InlineData(254)] [InlineData(255)]
-    [InlineData(256)] [InlineData(257)] [InlineData(510)] [InlineData(511)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(254)]
+    [InlineData(255)]
+    [InlineData(256)]
+    [InlineData(257)]
+    [InlineData(510)]
+    [InlineData(511)]
     public void SegmentBoundary_PreservesPairsAndMalformedSurrogates(int offset)
     {
         foreach (var suffix in new[] { "😀", "\uD800", "\uD800z", "\uDC00", "\uD800\uD800\uDC00", "\uDC00\uD800", "\"\\\r\n\t\b\f\0<>&+", "" })
@@ -106,15 +112,23 @@ public sealed class DeveloperActionPayloadSerializationTests(ITestOutputHelper o
     }
 
     [Theory]
-    [InlineData("ascii", 0)] [InlineData("ascii", -1)] [InlineData("ascii", 1)]
-    [InlineData("unicode", 0)] [InlineData("unicode", -1)] [InlineData("unicode", 1)]
-    [InlineData("structural", 0)] [InlineData("structural", -1)] [InlineData("structural", 1)]
+    [InlineData("ascii", 0)]
+    [InlineData("ascii", -1)]
+    [InlineData("ascii", 1)]
+    [InlineData("unicode", 0)]
+    [InlineData("unicode", -1)]
+    [InlineData("unicode", 1)]
+    [InlineData("structural", 0)]
+    [InlineData("structural", -1)]
+    [InlineData("structural", 1)]
     public void ExactCanonicalBoundary_IsInclusive(string kind, int delta)
     {
-        DeveloperAction action = kind switch {
+        DeveloperAction action = kind switch
+        {
             "unicode" => new FinishAction { Summary = new string('界', 80_000) },
             "structural" => new ApplyTextEditsAction { Edits = Enumerable.Repeat<TextEdit>(null!, 90_000).ToList() },
-            _ => new FinishAction() };
+            _ => new FinishAction()
+        };
         action.Reason = new string('a', Maximum + delta - JsonSerializer.Serialize<DeveloperAction>(action).Length);
         var expected = JsonSerializer.Serialize<DeveloperAction>(action);
         Assert.Equal(Maximum + delta, expected.Length);
@@ -124,16 +138,26 @@ public sealed class DeveloperActionPayloadSerializationTests(ITestOutputHelper o
 
     public static TheoryData<string> OversizeKinds => new("ascii", "unicode", "edits", "many-fields", "nested-reason", "null-edits");
 
-    private static DeveloperAction Oversize(string kind) => kind switch {
+    private static DeveloperAction Oversize(string kind) => kind switch
+    {
         "ascii" => new FinishAction { Reason = new string('s', 4_000_000) },
         "unicode" => new FinishAction { Summary = new string('界', 500_001) },
         "edits" => new ApplyTextEditsAction { Edits = Enumerable.Range(0, 20_000).Select(_ => new TextEdit()).ToList() },
-        "many-fields" => new ApplyTextEditsAction { Edits = Enumerable.Range(0, 50).Select(_ => new TextEdit {
-            FilePath = new string('a', 8_000), ExpectedFileHash = new string('b', 8_000),
-            OldText = new string('c', 8_000), Replacement = new string('d', 8_000), Reason = new string('e', 8_000) }).ToList() },
+        "many-fields" => new ApplyTextEditsAction
+        {
+            Edits = Enumerable.Range(0, 50).Select(_ => new TextEdit
+            {
+                FilePath = new string('a', 8_000),
+                ExpectedFileHash = new string('b', 8_000),
+                OldText = new string('c', 8_000),
+                Replacement = new string('d', 8_000),
+                Reason = new string('e', 8_000)
+            }).ToList()
+        },
         "nested-reason" => new ApplyTextEditsAction { Edits = [new TextEdit { Reason = new string('界', 500_001) }] },
         "null-edits" => new ApplyTextEditsAction { Edits = Enumerable.Repeat<TextEdit>(null!, 800_000).ToList() },
-        _ => throw new ArgumentOutOfRangeException(nameof(kind)) };
+        _ => throw new ArgumentOutOfRangeException(nameof(kind))
+    };
 
     [Theory]
     [MemberData(nameof(OversizeKinds))]

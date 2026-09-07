@@ -85,10 +85,13 @@ public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output)
     {
         var f = await OpenAsync("a", "a");
         f.Options.MaxFilePatchCharacters = 256; f.Options.MaxPatchCharacters = 300; f.Options.MaxPatchFiles = 1;
-        f.Session.Changes[PathA] = new FilePatch { FilePath = PathA,
+        f.Session.Changes[PathA] = new FilePatch
+        {
+            FilePath = PathA,
             OriginalContent = field == 0 ? new string('x', 257) : "a",
             NewContent = field == 1 ? new string('x', 257) : "b",
-            UnifiedDiff = field == 2 ? new string('x', 257) : new string('x', 160) };
+            UnifiedDiff = field == 2 ? new string('x', 257) : new string('x', 160)
+        };
         if (field >= 3)
         {
             f.Options.MaxPatchFiles = field == 3 ? 1 : 2;

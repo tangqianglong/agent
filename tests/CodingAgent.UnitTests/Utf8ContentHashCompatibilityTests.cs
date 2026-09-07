@@ -18,9 +18,9 @@ public sealed class Utf8ContentHashCompatibilityTests(ITestOutputHelper output)
     public static IEnumerable<object[]> AllocationCases()
     {
         foreach (var entry in new[] { "llm", "step", "completion" })
-        foreach (var kind in new[] { "ascii", "cjk", "supplementary", "malformed" })
-        foreach (var length in new[] { 100_000, 2_000_000 })
-            yield return new object[] { entry, kind, length };
+            foreach (var kind in new[] { "ascii", "cjk", "supplementary", "malformed" })
+                foreach (var length in new[] { 100_000, 2_000_000 })
+                    yield return new object[] { entry, kind, length };
     }
 
     [Theory]
@@ -52,12 +52,12 @@ public sealed class Utf8ContentHashCompatibilityTests(ITestOutputHelper output)
     {
         var hash = Bind(entry);
         foreach (var prefixLength in new[] { 0, 1022, 1023, 1024, 1025, 2046, 2047, 2048, 3071, 4095 })
-        foreach (var sequence in new[] { "\uD800\uDC00", "\uDBFF\uDFFF", "\uD800", "\uDC00", "\uD800\uD800", "\uDC00\uD800", "\uD800x", "\uD800\uD800\uDC00", "\uDC00\uDC00", "\uD800\uDC00\uD800" })
-        foreach (var suffix in new[] { "", "x", new string('\u4E2D', 1025) })
-        {
-            var value = new string('a', prefixLength) + sequence + suffix;
-            Assert.Equal(Reference(value), hash(value));
-        }
+            foreach (var sequence in new[] { "\uD800\uDC00", "\uDBFF\uDFFF", "\uD800", "\uDC00", "\uD800\uD800", "\uDC00\uD800", "\uD800x", "\uD800\uD800\uDC00", "\uDC00\uDC00", "\uD800\uDC00\uD800" })
+                foreach (var suffix in new[] { "", "x", new string('\u4E2D', 1025) })
+                {
+                    var value = new string('a', prefixLength) + sequence + suffix;
+                    Assert.Equal(Reference(value), hash(value));
+                }
     }
 
     [Theory]
@@ -107,11 +107,11 @@ public sealed class Utf8ContentHashCompatibilityTests(ITestOutputHelper output)
     {
         var hash = Bind(entry);
         foreach (var length in new[] { 0, 1, 2, 1023, 1024, 1025, 2047, 2048, 2049, 4096 })
-        foreach (var kind in new[] { "ascii", "cjk", "supplementary", "malformed" })
-        {
-            var value = MakePayload(kind, length);
-            Assert.Equal(Reference(value), hash(value));
-        }
+            foreach (var kind in new[] { "ascii", "cjk", "supplementary", "malformed" })
+            {
+                var value = MakePayload(kind, length);
+                Assert.Equal(Reference(value), hash(value));
+            }
     }
 
     [Theory]

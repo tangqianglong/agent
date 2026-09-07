@@ -17,10 +17,10 @@ public sealed class DockerAdmissionInputValidationTests(ITestOutputHelper output
         {
             var cases = new TheoryData<bool, bool, int, bool>();
             foreach (var bypass in new[] { false, true })
-            foreach (var operation in new[] { false, true })
-            foreach (var invalid in new[] { int.MinValue, -1, operation ? 6 : 2, int.MaxValue })
-            foreach (var warm in new[] { false, true })
-                cases.Add(bypass, operation, invalid, warm);
+                foreach (var operation in new[] { false, true })
+                    foreach (var invalid in new[] { int.MinValue, -1, operation ? 6 : 2, int.MaxValue })
+                        foreach (var warm in new[] { false, true })
+                            cases.Add(bypass, operation, invalid, warm);
             return cases;
         }
     }
@@ -31,9 +31,9 @@ public sealed class DockerAdmissionInputValidationTests(ITestOutputHelper output
         {
             var cases = new TheoryData<bool, int, int>();
             foreach (var bypass in new[] { false, true })
-            foreach (var operation in Enumerable.Range(0, 6))
-            foreach (var freshness in Enumerable.Range(0, 2))
-                cases.Add(bypass, operation, freshness);
+                foreach (var operation in Enumerable.Range(0, 6))
+                    foreach (var freshness in Enumerable.Range(0, 2))
+                        cases.Add(bypass, operation, freshness);
             return cases;
         }
     }

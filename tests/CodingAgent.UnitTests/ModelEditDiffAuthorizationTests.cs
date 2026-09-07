@@ -134,11 +134,13 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
         var relative = field == 3 ? "src/private.pem" : Relative;
         var change = new FilePatch
         {
-            FilePath = relative, Operation = PatchOperation.Update,
+            FilePath = relative,
+            Operation = PatchOperation.Update,
             OriginalContent = field == 0 ? Sensitive(0) : "before",
             NewContent = field == 1 ? Sensitive(1) : "after",
             UnifiedDiff = field == 2 ? Sensitive(2) : "-before\n+after",
-            OriginalContentHash = Hash("before"), Reason = "synthetic fixture"
+            OriginalContentHash = Hash("before"),
+            Reason = "synthetic fixture"
         };
         // Exercise real public egress with a pre-existing cache; this is not a durable replay proof.
         f.Session.Changes.Add(relative, change);

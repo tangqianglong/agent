@@ -247,7 +247,9 @@ public sealed class OperatorStoreDeadlineTests
         using var caller = new CancellationTokenSource();
         var options = new AgentCommandApprovalOperatorOptions
         {
-            Enabled = true, QueryTimeoutSeconds = 1, DecisionTimeoutSeconds = 1,
+            Enabled = true,
+            QueryTimeoutSeconds = 1,
+            DecisionTimeoutSeconds = 1,
             Credentials = [new AgentCommandApprovalOperatorCredentialOptions
             {
                 ApiKey = Key, CredentialIdSha256 = CredentialId, ActorSha256 = Actor,
@@ -332,9 +334,14 @@ public sealed class OperatorStoreDeadlineTests
             ConnectionString = new SqlConnectionStringBuilder
             {
                 DataSource = $"tcp:127.0.0.1,{((IPEndPoint)_listener.LocalEndpoint).Port}",
-                InitialCatalog = "isolated_operator_store_deadline", UserID = "isolated_test_user",
-                Password = "not-a-real-sql-credential", Encrypt = true, TrustServerCertificate = false,
-                Pooling = false, ConnectRetryCount = 0, ConnectTimeout = 12
+                InitialCatalog = "isolated_operator_store_deadline",
+                UserID = "isolated_test_user",
+                Password = "not-a-real-sql-credential",
+                Encrypt = true,
+                TrustServerCertificate = false,
+                Pooling = false,
+                ConnectRetryCount = 0,
+                ConnectTimeout = 12
             }.ConnectionString;
         }
         public async Task AcceptPreloginAsync()

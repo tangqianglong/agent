@@ -342,8 +342,14 @@ public sealed class OperatorRevocationTelemetryTests
             ConnectionString = new SqlConnectionStringBuilder
             {
                 DataSource = $"tcp:127.0.0.1,{((IPEndPoint)_listener.LocalEndpoint).Port}",
-                InitialCatalog = "isolated_telemetry_test", UserID = "isolated_test_user", Password = "not-a-real-sql-credential",
-                Encrypt = true, TrustServerCertificate = false, Pooling = false, ConnectRetryCount = 0, ConnectTimeout = 3
+                InitialCatalog = "isolated_telemetry_test",
+                UserID = "isolated_test_user",
+                Password = "not-a-real-sql-credential",
+                Encrypt = true,
+                TrustServerCertificate = false,
+                Pooling = false,
+                ConnectRetryCount = 0,
+                ConnectTimeout = 3
             }.ConnectionString;
         }
         public async Task AcceptAsync()

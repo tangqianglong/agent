@@ -144,12 +144,19 @@ public sealed class KubernetesArtifactTestReaderTests
             var directory = Directory.CreateDirectory(Path.Combine(parent, "kubernetes")).FullName;
             var payload = Encoding.UTF8.GetBytes(data);
             File.WriteAllBytes(Path.Combine(directory, "rendered-base.yaml"), payload);
-            var record = new { path = mutation == "unbound" ? "validation-input.yaml" : "rendered-base.yaml",
+            var record = new
+            {
+                path = mutation == "unbound" ? "validation-input.yaml" : "rendered-base.yaml",
                 length = payload.LongLength + (mutation == "length" ? 1 : 0),
-                sha256 = mutation == "hash" ? new string('0', 64) : Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant() };
-            File.WriteAllText(Path.Combine(directory, "gate-status.json"), JsonSerializer.Serialize(new {
-                schema = "coding-agent-kubernetes-gate-artifacts/v1", attemptId = attempt, state,
-                files = mutation == "duplicate" ? new[] { record, record } : new[] { record } }));
+                sha256 = mutation == "hash" ? new string('0', 64) : Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant()
+            };
+            File.WriteAllText(Path.Combine(directory, "gate-status.json"), JsonSerializer.Serialize(new
+            {
+                schema = "coding-agent-kubernetes-gate-artifacts/v1",
+                attemptId = attempt,
+                state,
+                files = mutation == "duplicate" ? new[] { record, record } : new[] { record }
+            }));
         }
         public void Dispose()
         {

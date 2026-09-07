@@ -186,8 +186,12 @@ public sealed partial class RetainedGitReferenceReaperProductionTests
         var services = CreateServices(git, locks);
         var reaper = CreateReaper(store, jobs, services, new AgentCommitRetentionOptions
         {
-            Enabled = true, BatchSize = candidateCount, QueryPageSize = 1, MaxAttempts = 20,
-            DispatchRecoveryDelaySeconds = 120, CommandTimeoutSeconds = 5
+            Enabled = true,
+            BatchSize = candidateCount,
+            QueryPageSize = 1,
+            MaxAttempts = 20,
+            DispatchRecoveryDelaySeconds = 120,
+            CommandTimeoutSeconds = 5
         });
         return new ReceiptFixture(reaper, store, jobs, locks, git, services);
     }

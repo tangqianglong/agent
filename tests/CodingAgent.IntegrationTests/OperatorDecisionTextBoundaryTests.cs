@@ -37,9 +37,9 @@ public sealed class OperatorDecisionTextBoundaryTests
     private static IEnumerable<object[]> Matrix(int count)
     {
         for (var id = 0; id < count; id++)
-        for (var field = 0; field < 2; field++)
-        for (var action = 0; action < 2; action++)
-            yield return new object[] { id, field, action };
+            for (var field = 0; field < 2; field++)
+                for (var action = 0; action < 2; action++)
+                    yield return new object[] { id, field, action };
     }
 
     [Theory]
@@ -221,24 +221,44 @@ public sealed class OperatorDecisionTextBoundaryTests
 
     private static string Malformed(int id) => id switch
     {
-        0 => "\uD800value", 1 => "\uDC00value", 2 => "left\uD800right", 3 => "left\uDC00right",
-        4 => "value\uD800", 5 => "value\uDC00", 6 => "left\uDC00\uD800right",
-        7 => "left\uD800\uD800right", 8 => "left\uDC00\uDC00right", 9 => "left\uD800a\uDC00right",
-        10 => "left\uD800\uD83D\uDE00right", 11 => "left\uD83D\uDE00\uDC00right",
+        0 => "\uD800value",
+        1 => "\uDC00value",
+        2 => "left\uD800right",
+        3 => "left\uDC00right",
+        4 => "value\uD800",
+        5 => "value\uDC00",
+        6 => "left\uDC00\uD800right",
+        7 => "left\uD800\uD800right",
+        8 => "left\uDC00\uDC00right",
+        9 => "left\uD800a\uDC00right",
+        10 => "left\uD800\uD83D\uDE00right",
+        11 => "left\uD83D\uDE00\uDC00right",
         _ => throw new ArgumentOutOfRangeException(nameof(id))
     };
 
     private static string Valid(int id) => id switch
     {
-        0 => "a", 1 => "\uFFFD", 2 => "\u00E9", 3 => "e\u0301", 4 => "\U0001F600",
-        5 => "\u4E2D\u6587\U0010FFFF", 6 => new string('a', 1020) + "\U0001F600", 7 => "interior whitespace value",
+        0 => "a",
+        1 => "\uFFFD",
+        2 => "\u00E9",
+        3 => "e\u0301",
+        4 => "\U0001F600",
+        5 => "\u4E2D\u6587\U0010FFFF",
+        6 => new string('a', 1020) + "\U0001F600",
+        7 => "interior whitespace value",
         _ => throw new ArgumentOutOfRangeException(nameof(id))
     };
 
     private static string Invalid(int id) => id switch
     {
-        0 => "", 1 => " leading", 2 => "trailing ", 3 => "embedded,comma", 4 => "embedded\nnewline",
-        5 => "embedded\0null", 6 => new string('a', 1025), 7 => new string('a', 1021) + "\U0001F600",
+        0 => "",
+        1 => " leading",
+        2 => "trailing ",
+        3 => "embedded,comma",
+        4 => "embedded\nnewline",
+        5 => "embedded\0null",
+        6 => new string('a', 1025),
+        7 => new string('a', 1021) + "\U0001F600",
         _ => throw new ArgumentOutOfRangeException(nameof(id))
     };
 
@@ -268,8 +288,13 @@ public sealed class OperatorDecisionTextBoundaryTests
 
     private static AgentCommandApprovalOperatorCredentialOptions Credential(string key, char id, CommandApprovalOperatorRole role) => new()
     {
-        ApiKey = key, CredentialIdSha256 = new string(id, 64), ActorSha256 = Actor, Role = role,
-        ProjectScopeSha256 = Scope, NotBeforeUtc = Now.AddHours(-1), ExpiresAtUtc = Now.AddHours(1)
+        ApiKey = key,
+        CredentialIdSha256 = new string(id, 64),
+        ActorSha256 = Actor,
+        Role = role,
+        ProjectScopeSha256 = Scope,
+        NotBeforeUtc = Now.AddHours(-1),
+        ExpiresAtUtc = Now.AddHours(1)
     };
 
     private sealed class FixedTimeProvider : TimeProvider

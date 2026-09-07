@@ -15,13 +15,13 @@ public sealed class SemanticContextAssemblyBudgetTests(ITestOutputHelper output)
     public static IEnumerable<object[]> OversizedSemanticInputs()
     {
         foreach (var role in new[] { "Planner", "Developer", "Reviewer", "PatchJudge" })
-        foreach (var field in new[] { "qualified-name", "interfaces", "base-types" })
-            yield return [role, field];
+            foreach (var field in new[] { "qualified-name", "interfaces", "base-types" })
+                yield return [role, field];
         foreach (var field in new[] { "summary", "frameworks", "project-references", "packages" })
             yield return ["Planner", field];
         foreach (var role in new[] { "Developer", "Reviewer", "PatchJudge" })
-        foreach (var field in new[] { "call-name", "inbound-name" })
-            yield return [role, field];
+            foreach (var field in new[] { "call-name", "inbound-name" })
+                yield return [role, field];
     }
 
     [Theory]
@@ -174,7 +174,8 @@ public sealed class SemanticContextAssemblyBudgetTests(ITestOutputHelper output)
 
     private static ProjectIndex Fixture() => new()
     {
-        Summary = "fixture", SemanticSummary = "Semantic fixture\n多语言 e\u0301 😀",
+        Summary = "fixture",
+        SemanticSummary = "Semantic fixture\n多语言 e\u0301 😀",
         Files = [new() { RelativePath = "src/Target.cs", Extension = ".cs", Content = "class Target {}", ContentHash = "hash", Size = 15 }],
         Projects = [new() { RelativePath = "src/Core.csproj", TargetFrameworks = ["net10.0", "net9.0"], ProjectReferences = ["../Shared.csproj", ""], PackageReferences = [new() { Name = "PackageA", Version = "1.0" }, new() { Name = "PackageB", Version = "2.0" }] }],
         Symbols = [new() { Id = "T:Target", Name = "Target", QualifiedName = "Example.Target", Kind = "Class", RelativePath = "src/Target.cs", Line = 12, Interfaces = ["ISecond", "IFirst"], BaseTypes = ["Base", "Other"] }],

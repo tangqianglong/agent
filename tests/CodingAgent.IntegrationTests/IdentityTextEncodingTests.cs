@@ -135,8 +135,12 @@ public sealed class IdentityTextEncodingTests
     {
         var ns = id switch
         {
-            0 => "agent-\u00e9/v1", 1 => "agent-\u4e2d/v1", 2 => "agent-\ufffd/v1",
-            3 => "agent-\U0001f642/v1", 4 => "agent-\ud800/v1", _ => "agent-\udc00/v1"
+            0 => "agent-\u00e9/v1",
+            1 => "agent-\u4e2d/v1",
+            2 => "agent-\ufffd/v1",
+            3 => "agent-\U0001f642/v1",
+            4 => "agent-\ud800/v1",
+            _ => "agent-\udc00/v1"
         };
         var ascii = Encoding.ASCII.GetString(Encoding.ASCII.GetBytes(ns));
         Assert.NotEqual(ns, ascii);
@@ -157,8 +161,12 @@ public sealed class IdentityTextEncodingTests
     {
         var key = new string('k', 32) + (id switch
         {
-            0 => "plain", 1 => "\ufffd", 2 => "\u00e9", 3 => "e\u0301",
-            4 => "\U0001f642", _ => "\u4e2d\U0010ffff"
+            0 => "plain",
+            1 => "\ufffd",
+            2 => "\u00e9",
+            3 => "e\u0301",
+            4 => "\U0001f642",
+            _ => "\u4e2d\U0010ffff"
         });
         Assert.True(AgentApiOptions.IsValidApiKeyValue(key));
         Assert.True(AgentCommandApprovalOperatorOptions.IsValidApiKeyValue(key));
@@ -222,8 +230,11 @@ public sealed class IdentityTextEncodingTests
     {
         var key = id switch
         {
-            0 => "", 1 => "short", 2 => new string('k', 32) + ",",
-            3 => new string('k', 32) + "\n", _ => new string('k', 32) + "\0"
+            0 => "",
+            1 => "short",
+            2 => new string('k', 32) + ",",
+            3 => new string('k', 32) + "\n",
+            _ => new string('k', 32) + "\0"
         };
         Assert.False(AgentApiOptions.IsValidApiKeyValue(key));
         Assert.False(AgentCommandApprovalOperatorOptions.IsValidApiKeyValue(key));
@@ -238,8 +249,10 @@ public sealed class IdentityTextEncodingTests
         var options = ApiOptions(composed);
         options.Credentials.Add(new AgentApiCredentialOptions
         {
-            ApiKey = decomposed, CredentialIdSha256 = new string('e', 64),
-            TenantIdSha256 = new string('a', 64), PrincipalIdSha256 = new string('f', 64),
+            ApiKey = decomposed,
+            CredentialIdSha256 = new string('e', 64),
+            TenantIdSha256 = new string('a', 64),
+            PrincipalIdSha256 = new string('f', 64),
             Scopes = [AgentApiScope.JobsRead]
         });
         Assert.True(options.HasValidScopedCredentials());
@@ -266,17 +279,26 @@ public sealed class IdentityTextEncodingTests
         var prefix = new string('k', 32);
         return id switch
         {
-            0 => "\ud800" + prefix, 1 => prefix + "\ud800", 2 => prefix + "\ud800end",
-            3 => "\udc00" + prefix, 4 => prefix + "\udc00", 5 => prefix + "\udc00end",
-            6 => prefix + "\udc00\ud800", 7 => prefix + "\ud800\udbff", 8 => prefix + "\udc00\udfff",
-            9 => prefix + "\ud800a\udc00", 10 => prefix + "\ud800\ud800\udc00", 11 => prefix + "\ud800\udc00\udfff",
+            0 => "\ud800" + prefix,
+            1 => prefix + "\ud800",
+            2 => prefix + "\ud800end",
+            3 => "\udc00" + prefix,
+            4 => prefix + "\udc00",
+            5 => prefix + "\udc00end",
+            6 => prefix + "\udc00\ud800",
+            7 => prefix + "\ud800\udbff",
+            8 => prefix + "\udc00\udfff",
+            9 => prefix + "\ud800a\udc00",
+            10 => prefix + "\ud800\ud800\udc00",
+            11 => prefix + "\ud800\udc00\udfff",
             _ => throw new ArgumentOutOfRangeException(nameof(id))
         };
     }
 
     private static AgentApiOptions ApiOptions(string key, bool legacy = false) => new()
     {
-        RequireApiKey = true, ApiKey = legacy ? key : string.Empty,
+        RequireApiKey = true,
+        ApiKey = legacy ? key : string.Empty,
         Credentials = legacy ? [] : [new AgentApiCredentialOptions
         {
             ApiKey = key, CredentialIdSha256 = new string('c', 64),
@@ -287,7 +309,8 @@ public sealed class IdentityTextEncodingTests
 
     private static AgentCommandApprovalOperatorOptions OperatorOptions(string key) => new()
     {
-        Enabled = true, Credentials = [new AgentCommandApprovalOperatorCredentialOptions
+        Enabled = true,
+        Credentials = [new AgentCommandApprovalOperatorCredentialOptions
         {
             ApiKey = key, CredentialIdSha256 = new string('c', 64), ActorSha256 = new string('d', 64),
             Role = CommandApprovalOperatorRole.Approver, ProjectScopeSha256 = new string('e', 64),

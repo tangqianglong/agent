@@ -21,9 +21,9 @@ public sealed class DotnetTestDiscoveryAdmissionTests(ITestOutputHelper output) 
     public static IEnumerable<object[]> RejectedInputs()
     {
         foreach (var mode in new[] { "malformed", "dtd-empty", "dtd-entity", "invalid-utf8", "oversize", "tree-budget", "locked-file" })
-        foreach (var durable in new[] { false, true })
-        foreach (var withGoodProject in new[] { false, true })
-            yield return [mode, durable, withGoodProject];
+            foreach (var durable in new[] { false, true })
+                foreach (var withGoodProject in new[] { false, true })
+                    yield return [mode, durable, withGoodProject];
     }
 
     [Theory]
@@ -133,8 +133,8 @@ public sealed class DotnetTestDiscoveryAdmissionTests(ITestOutputHelper output) 
     public static IEnumerable<object[]> AdmittedInputs()
     {
         foreach (var mode in new[] { "flag", "sdk-include", "sdk-update", "namespace", "xml-literals", "sorted", "ignored-output", "no-tests", "utf8-bom", "utf16-le", "utf16-be", "utf32-le", "utf16-le-no-bom", "utf16-be-no-bom", "utf32-be", "latin1-declaration" })
-        foreach (var durable in new[] { false, true })
-            yield return [mode, durable];
+            foreach (var durable in new[] { false, true })
+                yield return [mode, durable];
     }
 
     [Theory]
@@ -311,7 +311,9 @@ public sealed class DotnetTestDiscoveryAdmissionTests(ITestOutputHelper output) 
     }
     private static CommandResult Success() => new()
     {
-        Status = CommandExecutionStatus.Succeeded, FileName = "dotnet", ExitCode = 0,
+        Status = CommandExecutionStatus.Succeeded,
+        FileName = "dotnet",
+        ExitCode = 0,
         StandardOutput = "Passed! - Failed: 0, Passed: 1, Skipped: 0, Total: 1"
     };
 }

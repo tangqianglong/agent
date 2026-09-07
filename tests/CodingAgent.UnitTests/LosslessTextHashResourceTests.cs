@@ -13,24 +13,24 @@ public sealed class LosslessTextHashResourceTests(ITestOutputHelper output)
     public static IEnumerable<object[]> Boundaries()
     {
         foreach (var id in Encodings)
-        foreach (var length in new[] { 0, 1, 1023, 1024, 1025, 2047, 2048, 2049, 4095 })
-            yield return new object[] { id, length };
+            foreach (var length in new[] { 0, 1, 1023, 1024, 1025, 2047, 2048, 2049, 4095 })
+                yield return new object[] { id, length };
     }
     public static IEnumerable<object[]> MalformedBytes()
     {
         foreach (var id in Encodings)
-        foreach (var length in new[] { 0, 1023, 2047 }) yield return new object[] { id, length };
+            foreach (var length in new[] { 0, 1023, 2047 }) yield return new object[] { id, length };
     }
     public static IEnumerable<object[]> Resources()
     {
         foreach (var length in new[] { 100_000, 300_000 })
-        foreach (var kind in new[] { "ascii", "cjk", "supplementary" })
-        {
-            yield return new object[] { "string", "none", kind, length };
-            foreach (var id in Encodings) yield return new object[] { "bytes", id, kind, length };
-            if (kind == "supplementary")
-                foreach (var id in Encodings) yield return new object[] { "try-bytes", id, kind, length };
-        }
+            foreach (var kind in new[] { "ascii", "cjk", "supplementary" })
+            {
+                yield return new object[] { "string", "none", kind, length };
+                foreach (var id in Encodings) yield return new object[] { "bytes", id, kind, length };
+                if (kind == "supplementary")
+                    foreach (var id in Encodings) yield return new object[] { "try-bytes", id, kind, length };
+            }
     }
 
     [Fact]
@@ -72,8 +72,14 @@ public sealed class LosslessTextHashResourceTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(0)] [InlineData(1)] [InlineData(1022)] [InlineData(1023)]
-    [InlineData(1024)] [InlineData(2047)] [InlineData(2048)] [InlineData(4095)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(1022)]
+    [InlineData(1023)]
+    [InlineData(1024)]
+    [InlineData(2047)]
+    [InlineData(2048)]
+    [InlineData(4095)]
     public void MalformedStringsFailClosedWithoutPayloadOrInnerException(int length)
     {
         foreach (var invalid in new[] { "\uD800", "\uDC00", "\uD800x", "\uDC00\uD800" })
@@ -146,7 +152,10 @@ public sealed class LosslessTextHashResourceTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(0)] [InlineData(1)] [InlineData(2)] [InlineData(3)]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
     public void DeterministicEncodingCorpusMatchesFullRetainedOracle(int seed)
     {
         var random = new Random(seed);

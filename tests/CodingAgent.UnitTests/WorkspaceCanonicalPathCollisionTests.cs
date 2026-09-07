@@ -91,8 +91,17 @@ public sealed class WorkspaceCanonicalPathCollisionTests(ITestOutputHelper outpu
         var receipt = Path.Combine(container, "receipt.json");
         await File.WriteAllTextAsync(receipt, JsonSerializer.Serialize(new
         {
-            id, directoryAlias, reverse, equalContent, developer, root, rawPaths, canonicalPaths,
-            fingerprint, exceptionType = error?.GetType().Name, errorMessage = error?.Message,
+            id,
+            directoryAlias,
+            reverse,
+            equalContent,
+            developer,
+            root,
+            rawPaths,
+            canonicalPaths,
+            fingerprint,
+            exceptionType = error?.GetType().Name,
+            errorMessage = error?.Message,
             files = rawPaths.Select(path => new
             {
                 relativePath = path,

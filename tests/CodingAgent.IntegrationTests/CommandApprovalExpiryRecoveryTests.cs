@@ -314,9 +314,15 @@ public sealed class CommandApprovalExpiryRecoveryTests
             _listener.Start();
             ConnectionString = new SqlConnectionStringBuilder
             {
-                DataSource = $"tcp:127.0.0.1,{((IPEndPoint)_listener.LocalEndpoint).Port}", InitialCatalog = "isolated_expiry_recovery",
-                UserID = "isolated_test_user", Password = "not-a-real-sql-credential", Encrypt = true, TrustServerCertificate = false,
-                Pooling = false, ConnectRetryCount = 0, ConnectTimeout = 12
+                DataSource = $"tcp:127.0.0.1,{((IPEndPoint)_listener.LocalEndpoint).Port}",
+                InitialCatalog = "isolated_expiry_recovery",
+                UserID = "isolated_test_user",
+                Password = "not-a-real-sql-credential",
+                Encrypt = true,
+                TrustServerCertificate = false,
+                Pooling = false,
+                ConnectRetryCount = 0,
+                ConnectTimeout = 12
             }.ConnectionString;
         }
         public async Task AcceptPreloginAsync()

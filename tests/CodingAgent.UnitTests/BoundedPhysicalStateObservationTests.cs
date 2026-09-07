@@ -40,9 +40,9 @@ public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper outpu
     public static IEnumerable<object[]> EquivalentStates()
     {
         foreach (var api in new[] { "durable-before", "durable-after", "patch-apply", "patch-rollback" })
-        foreach (var encoding in Encodings)
-        foreach (var value in new[] { "", "abc", "界\uFEFF😀\r\ne\u0301" })
-            yield return new object[] { api, encoding, value };
+            foreach (var encoding in Encodings)
+                foreach (var value in new[] { "", "abc", "界\uFEFF😀\r\ne\u0301" })
+                    yield return new object[] { api, encoding, value };
     }
 
     [Theory, MemberData(nameof(EquivalentStates))]
@@ -75,8 +75,12 @@ public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper outpu
     }
 
     [Theory]
-    [InlineData("local")] [InlineData("prepared")] [InlineData("dispatched")] [InlineData("verified")]
-    [InlineData("patch-apply")] [InlineData("patch-rollback")]
+    [InlineData("local")]
+    [InlineData("prepared")]
+    [InlineData("dispatched")]
+    [InlineData("verified")]
+    [InlineData("patch-apply")]
+    [InlineData("patch-rollback")]
     public async Task OversizedDriftIsRejectedWithoutWholeFileAllocationOrMutation(string mode)
     {
         Directory.CreateDirectory(root);
@@ -142,7 +146,9 @@ public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper outpu
     }
 
     [Theory]
-    [InlineData(2)] [InlineData(5)] [InlineData(8)]
+    [InlineData(2)]
+    [InlineData(5)]
+    [InlineData(8)]
     public async Task DriftAtEachPhysicalRecheckPreservesConflictOrPostwriteIntegrity(int atCall)
     {
         Directory.CreateDirectory(root);
@@ -162,8 +168,12 @@ public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper outpu
     }
 
     [Theory]
-    [InlineData(0, false, 0)] [InlineData(0, true, 4)] [InlineData(1, false, 1)] [InlineData(1, true, 8)]
-    [InlineData(2147483647L, false, 2147483647L)] [InlineData(2147483647L, true, 8589934592L)]
+    [InlineData(0, false, 0)]
+    [InlineData(0, true, 4)]
+    [InlineData(1, false, 1)]
+    [InlineData(1, true, 8)]
+    [InlineData(2147483647L, false, 2147483647L)]
+    [InlineData(2147483647L, true, 8589934592L)]
     public void ReadLimitUsesOverflowSafeConservativeEncodingExpansion(long length, bool text, long expected)
     {
         var method = ReaderType().GetMethod("MaximumBytes", BindingFlags.NonPublic | BindingFlags.Static);
@@ -172,8 +182,14 @@ public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper outpu
     }
 
     [Theory]
-    [InlineData(0, false)] [InlineData(0, true)] [InlineData(1, false)] [InlineData(1, true)]
-    [InlineData(17, false)] [InlineData(17, true)] [InlineData(65536, false)] [InlineData(65536, true)]
+    [InlineData(0, false)]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    [InlineData(1, true)]
+    [InlineData(17, false)]
+    [InlineData(17, true)]
+    [InlineData(65536, false)]
+    [InlineData(65536, true)]
     public async Task GrowingOrNonseekableStreamNeverReadsBeyondLimitPlusProbe(int limit, bool seekable)
     {
         foreach (var actual in new[] { 0, limit, limit + 1, limit + 70000 }.Distinct())
@@ -220,18 +236,27 @@ public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper outpu
     private PatchSetMutationRequest PatchRequest(string before, string after, SourceIntegrationMutationPhase phase)
     {
         var context = SourceIntegrationDurableOperationContextFactory.Create(WorkspaceId, WorkspaceGeneration, new string('e', 64), phase);
-        var patch = new CodePatch { WorkItemId = "observation456", Changes = [new FilePatch {
+        var patch = new CodePatch
+        {
+            WorkItemId = "observation456",
+            Changes = [new FilePatch {
             FilePath = "Value.txt", Operation = PatchOperation.Update, OriginalContent = before,
-            OriginalContentHash = TextContentHasher.Compute(before), NewContent = after }] };
+            OriginalContentHash = TextContentHasher.Compute(before), NewContent = after }]
+        };
         return new PatchSetMutationRequest(context, root, [patch], ["**"], phase);
     }
     private static byte[] Encode(string id, string value)
     {
-        Encoding encoding = id switch {
-            "utf8" => new UTF8Encoding(false, true), "utf8bom" => new UTF8Encoding(true, true),
-            "utf16le" => new UnicodeEncoding(false, true, true), "utf16be" => new UnicodeEncoding(true, true, true),
-            "utf32le" => new UTF32Encoding(false, true, true), "utf32be" => new UTF32Encoding(true, true, true),
-            _ => throw new ArgumentOutOfRangeException(nameof(id)) };
+        Encoding encoding = id switch
+        {
+            "utf8" => new UTF8Encoding(false, true),
+            "utf8bom" => new UTF8Encoding(true, true),
+            "utf16le" => new UnicodeEncoding(false, true, true),
+            "utf16be" => new UnicodeEncoding(true, true, true),
+            "utf32le" => new UTF32Encoding(false, true, true),
+            "utf32be" => new UTF32Encoding(true, true, true),
+            _ => throw new ArgumentOutOfRangeException(nameof(id))
+        };
         return encoding.GetPreamble().Concat(encoding.GetBytes(value)).ToArray();
     }
     private static string HashFile(string path) { using var file = File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(file)); }

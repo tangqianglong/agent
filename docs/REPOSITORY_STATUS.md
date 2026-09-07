@@ -38,7 +38,56 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round468
+## Latest local verification: round469
+
+The previous hosted round468 production-ci run 34106134572 reached container
+initialization, SQL Server readiness, local-registry readiness and strict restore
+success. Its validation job then failed at whole-solution `Verify formatting`:
+391 WHITESPACE diagnostics in 38 files. The same unrestricted local command
+returned exit 2 with exactly the same path/line/column/code diagnostic multiset.
+The original failed results are retained, not replaced by a green retry.
+
+This revision applies bounded whitespace edits to those 38 files (37 test files
+and nested-loop indentation in AgentDiagnostics), without changing expressions,
+workflow commands, dependency locks or the protected catalog source. Each file's
+non-whitespace byte sequence is unchanged; that check alone is not a semantic
+proof. See `SOLUTION_FORMATTING_COVERAGE.md` for scope and limitations.
+
+- Whole-solution `dotnet format CodingAgent.slnx --verify-no-changes --no-restore`
+  now passes locally with no scope or diagnostic narrowing and no source drift.
+- 50 new actual-workflow/mutation cases enforce the reviewed executable format
+  step in production-ci and release-image. The two existing prefix assertions
+  now use the strict helper. Targeted result: all 52 cases passed. This bounded
+  step-shape check is not a general YAML/shell parser or workflow acceptance.
+- Strict `--locked-mode --force` restore and Release build passed: 0 warnings,
+  0 errors. Direct/transitive NuGet audit covered 23 projects and returned no
+  vulnerable package rows. All 23 lockfile hashes are unchanged.
+- Full Unit: 5,415 total; 5,397 passed, 14 failed, 4 individually NotExecuted.
+  All 5,365 inherited test-name/outcome/error-message tuples match round468 as
+  multisets. All 50 new cases pass. Protected SoftDeadlineContext tests retain
+  26 cases / 14 failures; the protected catalog source SHA256 is unchanged.
+- The same 68 scoped Integration cases passed with identical inherited tuples.
+  The 24 unresolved Windows TLS Integration failures were not retried. This is
+  not full Integration acceptance or complete coverage of formatted test files.
+- Python workflow/admission/runtime-state contracts: 188 total, 184 passed and
+  4 existing symbolic-link skips, not passed. Actual runtime/release/production
+  shell, NuGet boundary, Replay and text hygiene Gates passed.
+- Windows Kubernetes render/schema/security Gate: 56 valid resources, 0 invalid,
+  errors or skipped, and no kube-linter findings. Seven evidence files retain
+  their recorded lengths/hashes. These are local checks, not live cluster tests.
+
+The round468 hosted run is now terminal failure. CodeQL restore and instrumented
+build passed, but SARIF analyze/upload failed because Code scanning is not enabled
+for this repository. No paid setting, visibility, permission, workflow condition,
+signing or scanning requirement was changed to bypass it. That repository-feature
+blocker remains separate from formatting. This revision's actual hosted formatting
+result must be observed after push; local/static success is not hosted acceptance.
+No release workflow was dispatched. Node/main-API connection and live production
+acceptance remain pending. Only CRM integration is paused.
+
+**repository/local contract NOT passed; live production acceptance pending**
+
+## Previous local verification: round468
 
 This development revision replaces the two unavailable CI SQL Server image
 references with the exact existing deployment-tooling CU26 release and digest.

@@ -66,8 +66,15 @@ internal static class OperatorRevocationTelemetryProbe
             if (queued != 0 || canceled != 2) throw new InvalidOperationException("accounting mismatch");
             release.Set();
             await initializer.WaitAsync(TimeSpan.FromSeconds(10));
-            Console.WriteLine(JsonSerializer.Serialize(new { pid = Environment.ProcessId, phase = "settled", coldPublications,
-                initializerJoined = initializer.IsCompleted, retained = queued, canceled }));
+            Console.WriteLine(JsonSerializer.Serialize(new
+            {
+                pid = Environment.ProcessId,
+                phase = "settled",
+                coldPublications,
+                initializerJoined = initializer.IsCompleted,
+                retained = queued,
+                canceled
+            }));
             return 0;
         }
         finally

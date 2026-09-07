@@ -34,15 +34,15 @@ public sealed class SourceBindingSigningKeyEncodingTests
     public static IEnumerable<object[]> MalformedPayloads()
     {
         for (var id = 0; id < 12; id++)
-        for (var field = 0; field < 2; field++)
-            yield return new object[] { id, field };
+            for (var field = 0; field < 2; field++)
+                yield return new object[] { id, field };
     }
 
     private static IEnumerable<object[]> Rings(int count)
     {
         for (var id = 0; id < count; id++)
-        for (var ring = 0; ring < 3; ring++)
-            yield return new object[] { id, ring };
+            for (var ring = 0; ring < 3; ring++)
+                yield return new object[] { id, ring };
     }
 
     [Theory]
@@ -162,9 +162,14 @@ public sealed class SourceBindingSigningKeyEncodingTests
     {
         var key = id switch
         {
-            0 => "", 1 => " \t ", 2 => new string('a', 31), 3 => new string('a', 28) + "\u00E9",
-            4 => new string('a', 28) + "e\u0301", 5 => new string('a', 27) + "\U0001F600",
-            6 => new string('a', 21) + "\u4E2D\u6587\U0010FFFF", 7 => new string('\uFFFD', 10),
+            0 => "",
+            1 => " \t ",
+            2 => new string('a', 31),
+            3 => new string('a', 28) + "\u00E9",
+            4 => new string('a', 28) + "e\u0301",
+            5 => new string('a', 27) + "\U0001F600",
+            6 => new string('a', 21) + "\u4E2D\u6587\U0010FFFF",
+            7 => new string('\uFFFD', 10),
             _ => throw new ArgumentOutOfRangeException(nameof(id))
         };
         var options = OptionsFor([key]);
@@ -281,14 +286,18 @@ public sealed class SourceBindingSigningKeyEncodingTests
 
     private static string[] Ring(string key, int ring) => ring switch
     {
-        0 => [key], 1 => [key, OtherKey], 2 => [OtherKey, key],
+        0 => [key],
+        1 => [key, OtherKey],
+        2 => [OtherKey, key],
         _ => throw new ArgumentOutOfRangeException(nameof(ring))
     };
 
     private static SourceMutationLockOptions OptionsFor(string[] keys) => new()
     {
-        IdentityMode = SourceMutationLockIdentityMode.Explicit, RequireSignedBindings = true,
-        BindingSignatureHeaderName = Header, BindingSigningKeys = [.. keys]
+        IdentityMode = SourceMutationLockIdentityMode.Explicit,
+        RequireSignedBindings = true,
+        BindingSignatureHeaderName = Header,
+        BindingSigningKeys = [.. keys]
     };
 
     private static IConfigurationRoot ConfigurationFor(SourceMutationLockOptions options)
@@ -329,21 +338,31 @@ public sealed class SourceBindingSigningKeyEncodingTests
         var half = new string('s', 16);
         return id switch
         {
-            0 => "\uD800" + half + half, 1 => "\uDC00" + half + half,
-            2 => half + "\uD800" + half, 3 => half + "\uDC00" + half,
-            4 => half + half + "\uD800", 5 => half + half + "\uDC00",
-            6 => half + "\uDC00\uD800" + half, 7 => half + "\uD800\uD800" + half,
-            8 => half + "\uDC00\uDC00" + half, 9 => half + "\uD800a\uDC00" + half,
-            10 => half + "\uD800\uD83D\uDE00" + half, 11 => half + "\uD83D\uDE00\uDC00" + half,
+            0 => "\uD800" + half + half,
+            1 => "\uDC00" + half + half,
+            2 => half + "\uD800" + half,
+            3 => half + "\uDC00" + half,
+            4 => half + half + "\uD800",
+            5 => half + half + "\uDC00",
+            6 => half + "\uDC00\uD800" + half,
+            7 => half + "\uD800\uD800" + half,
+            8 => half + "\uDC00\uDC00" + half,
+            9 => half + "\uD800a\uDC00" + half,
+            10 => half + "\uD800\uD83D\uDE00" + half,
+            11 => half + "\uD83D\uDE00\uDC00" + half,
             _ => throw new ArgumentOutOfRangeException(nameof(id))
         };
     }
 
     private static string ValidKey(int id) => id switch
     {
-        0 => new string('a', 32), 1 => new string('a', 29) + "\uFFFD", 2 => new string('a', 30) + "\u00E9",
-        3 => new string('a', 29) + "e\u0301", 4 => new string('a', 28) + "\U0001F600",
-        5 => new string('a', 22) + "\u4E2D\u6587\U0010FFFF", 6 => new string('a', 4092) + "\U0001F600",
+        0 => new string('a', 32),
+        1 => new string('a', 29) + "\uFFFD",
+        2 => new string('a', 30) + "\u00E9",
+        3 => new string('a', 29) + "e\u0301",
+        4 => new string('a', 28) + "\U0001F600",
+        5 => new string('a', 22) + "\u4E2D\u6587\U0010FFFF",
+        6 => new string('a', 4092) + "\U0001F600",
         7 => "interior whitespace key " + new string('v', 32),
         _ => throw new ArgumentOutOfRangeException(nameof(id))
     };
@@ -354,7 +373,8 @@ public sealed class SourceBindingSigningKeyEncodingTests
     {
         var api = new AgentApiOptions
         {
-            RequireApiKey = true, RequireHumanApproval = true,
+            RequireApiKey = true,
+            RequireHumanApproval = true,
             Credentials = [new AgentApiCredentialOptions
             {
                 ApiKey = new string('a', 32), CredentialIdSha256 = new string('b', 64),
@@ -364,10 +384,14 @@ public sealed class SourceBindingSigningKeyEncodingTests
         };
         var configuration = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["AllowedHosts"] = "agent.example.com", ["AgentJobs:Provider"] = "SqlServer",
-            ["AgentConversations:Provider"] = "SqlServer", ["AgentJournal:Provider"] = "SqlServer",
-            ["Agent:MaxInputTokensPerRun"] = "32000000", ["Agent:MaxOutputTokensPerRun"] = "1048576",
-            ["Agent:MaxTotalTokensPerRun"] = "33048576", ["OpenAI:MaxInputTokensPerCall"] = "1000000",
+            ["AllowedHosts"] = "agent.example.com",
+            ["AgentJobs:Provider"] = "SqlServer",
+            ["AgentConversations:Provider"] = "SqlServer",
+            ["AgentJournal:Provider"] = "SqlServer",
+            ["Agent:MaxInputTokensPerRun"] = "32000000",
+            ["Agent:MaxOutputTokensPerRun"] = "1048576",
+            ["Agent:MaxTotalTokensPerRun"] = "33048576",
+            ["OpenAI:MaxInputTokensPerCall"] = "1000000",
             ["OpenAI:MaxOutputTokensPerCall"] = "32768"
         }).Build();
         var check = new AgentConfigurationHealthCheck(new AgentHostOptions { Role = AgentHostRole.Api }, api,

@@ -31,20 +31,28 @@ public sealed class InitialPatchWriteScopeTests : IDisposable
     }
 
     public static IEnumerable<object[]> LateGrants() =>
-        from mode in Enumerable.Range(0, 5) from operation in Enumerable.Range(0, 3)
-        from container in Enumerable.Range(0, 3) select new object[] { mode, operation, container };
+        from mode in Enumerable.Range(0, 5)
+        from operation in Enumerable.Range(0, 3)
+        from container in Enumerable.Range(0, 3)
+        select new object[] { mode, operation, container };
     public static IEnumerable<object[]> PrefixCases() =>
-        from mode in Enumerable.Range(0, 6) from separatePatches in new[] { false, true }
+        from mode in Enumerable.Range(0, 6)
+        from separatePatches in new[] { false, true }
         select new object[] { mode, separatePatches };
     public static IEnumerable<object[]> Revocations() =>
-        from mode in Enumerable.Range(0, 5) from operation in Enumerable.Range(0, 3)
-        from clear in new[] { false, true } select new object[] { mode, operation, clear };
+        from mode in Enumerable.Range(0, 5)
+        from operation in Enumerable.Range(0, 3)
+        from clear in new[] { false, true }
+        select new object[] { mode, operation, clear };
     public static IEnumerable<object[]> AcceptedCases() =>
-        from mode in Enumerable.Range(0, 6) from operation in Enumerable.Range(0, 3)
-        from glob in new[] { false, true } select new object[] { mode, operation, glob };
+        from mode in Enumerable.Range(0, 6)
+        from operation in Enumerable.Range(0, 3)
+        from glob in new[] { false, true }
+        select new object[] { mode, operation, glob };
     public static IEnumerable<object[]> Modes() => Enumerable.Range(0, 6).Select(mode => new object[] { mode });
     public static IEnumerable<object[]> InvalidPaths() =>
-        from mode in Enumerable.Range(0, 6) from path in new[] { "../outside.txt", "src//bad.txt", "src/./bad.txt" }
+        from mode in Enumerable.Range(0, 6)
+        from path in new[] { "../outside.txt", "src//bad.txt", "src/./bad.txt" }
         select new object[] { mode, path };
 
     [Theory, MemberData(nameof(LateGrants))]
