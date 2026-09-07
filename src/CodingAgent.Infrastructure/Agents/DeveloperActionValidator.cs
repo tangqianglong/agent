@@ -80,9 +80,13 @@ public sealed class DeveloperActionValidator
 
     private static string ValidateRelativePath(string path)
     {
-        if (string.IsNullOrWhiteSpace(path) || Path.IsPathRooted(path))
+        // Tool paths are portable protocol values: C:foo is drive-relative, not workspace-relative.
+        // Reject foreign roots before normalization; never turn a rooted path into a relative one.
+        if (string.IsNullOrWhiteSpace(path) || Path.IsPathRooted(path) ||
+            path[0] is '/' or '\\' ||
+            (path.Length >= 2 && char.IsAsciiLetter(path[0]) && path[1] == ':'))
             Reject("RELATIVE_PATH_REQUIRED: 工具路径必须是相对项目根目录的路径，禁止盘符、根路径或工作区绝对路径。");
-        var normalized = path.Replace('\\', '/').TrimStart('/');
+        var normalized = path.Replace('\\', '/');
         if (normalized.Split('/').Any(x => x is "" or "." or ".."))
             Reject($"INVALID_RELATIVE_PATH: 工具路径包含非法片段：{path}");
         return normalized;

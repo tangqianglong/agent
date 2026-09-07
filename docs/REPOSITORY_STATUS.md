@@ -38,7 +38,66 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round475
+## Latest local verification: round476
+
+This revision repairs portable Developer tool-path admission, following the actual
+round472/473 Linux session failure where absolute-path rejection feedback was missing.
+Native rooted-path semantics alone allowed foreign roots to receive different admission
+on Unix; this was not proof of an observed outside-workspace read/write. The validator
+now rejects leading slash/backslash and ASCII drive prefixes (including drive-relative
+`C:file`) before normalization, retains the native check and removes root stripping.
+Only `ValidateRelativePath` changes in production. All other validator methods, the
+session runner, filesystem authorizers and round474/475 repairs remain byte-unchanged.
+See `docs/DEVELOPER_TOOL_PATH_ADMISSION.md` for scope and unchanged boundaries.
+
+- Added 242 cases: 182 validator cases cover all path-bearing action kinds, all three
+  edit operations, foreign roots, mixed relative separators, unchanged action payloads,
+  traversal/empty fragments, optional project selection and AllowedPaths; 60 real
+  session cases prove no invalid-action dispatch and corrected relative recovery,
+  with and without durable journaling. The inherited session assertion now checks
+  the actual accepted relative edit rather than native IsPathRooted.
+- Corrected Windows baseline: 243 = 242 passed / one new source-contract failure.
+  The first fixture run retained 49 failures: 48 newly written non-write session
+  fixtures lacked the change required by the existing Finish gate, plus the intended
+  source-contract failure. Those fixtures now add an explicit permitted change;
+  no Finish/runtime contract was weakened. All Windows runtime baseline cases pass;
+  the actual retained Linux log, not Windows, supplies runtime-red evidence.
+- Focused path/session/glob/filesystem suite: 481 passed. Full Unit: 5,688 = 5,670
+  passed / 14 failed / four NotExecuted. All 5,446 inherited (name, outcome, error
+  message) tuples, including duplicate display-name multiplicities, match round475.
+  Only the 242 new passes were added. Protected catalog stays 26 cases / 14 failures
+  with the same source SHA. Raw Unit exit 1 is retained. The same 68 scoped
+  Integration cases passed with exactly unchanged tuples; no local real SQL claim.
+- Strict `--locked-mode --force` restore, Release build (zero warnings/errors),
+  whole-solution format, NuGet direct/transitive audit (23 projects, no vulnerable
+  rows), unchanged 23 lockfiles/Replay and applicable NuGet/text/runtime/submission/
+  shell Gates passed. Windows manifests: 56 valid, zero invalid/errors/skips;
+  all seven artifact hashes/lengths verified. This is not live cluster acceptance.
+- Selected Python workflow tests: 188 = 184 passed / four skipped; recovery and
+  publication contracts: 92 = 91 passed / one skipped. All recorded execution
+  inputs were stable. Only this status document was edited after final test inputs.
+
+The actual prior round473 GitHub run 34123240860 is now terminal failure: Unit
+5,422 = 5,397 passed / 21 failed / four skipped; mandatory SQL Integration
+4,986 = 4,564 passed / 415 failed / seven skipped. No QUOTENAME syntax occurrences
+remain in its log, but the individual new SQL 11 + migration five named results
+cannot be established: the minimal console log does not name them and the actual
+verified evidence artifact has 162 members, zero TRX. Its GitHub SHA256 matched;
+no artifact ZIP, source or binaries were retained locally. Do not infer named-case
+acceptance from absence of failures in a minimal log or from aggregate improvements.
+There are still real schema, permission and recovery failures to investigate.
+
+Prior round474 run 34125616022 and round475 run 34127353467 are still running their
+validation job in observations 07 and 04 respectively. Both CodeQL jobs have failed;
+actual annotations include code scanning not enabled. No settings/permissions/paid
+features changed and no job was rerun, canceled or dispatched. This revision still
+needs its own hosted Linux validation. Existing 24 Windows TLS Integration failures
+and the retained full-Python failure set remain unresolved; no TLS-specific retry,
+workaround, denied checker reroute, signing, sealing or central-index edits occurred.
+
+**repository/local contract NOT passed; live production acceptance pending**
+
+## Previous local verification: round475
 
 This revision repairs a separately observed Linux dependency-graph defect. The
 round472 hosted `ProjectIndexerTests` result expected `Sample.csproj` but received

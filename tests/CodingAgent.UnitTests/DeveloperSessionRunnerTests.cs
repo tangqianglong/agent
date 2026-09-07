@@ -365,8 +365,47 @@ public sealed class DeveloperSessionRunnerTests
 
         Assert.Equal("created", patch.Summary);
         Assert.Equal(2, tools.Actions.Count);
-        Assert.DoesNotContain(tools.Actions.OfType<ApplyTextEditsAction>(), action => Path.IsPathRooted(action.Edits.Single().FilePath));
+        Assert.Equal("src/New.cs", Assert.Single(tools.Actions.OfType<ApplyTextEditsAction>()).Edits.Single().FilePath);
         Assert.Contains("RELATIVE_PATH_REQUIRED", client.Prompts[1], StringComparison.Ordinal);
+    }
+
+    public static IEnumerable<object[]> PortableRootRejectionSessions()
+    {
+        string[] paths = [@"C:\outside.cs", @"C:outside.cs", @"\outside.cs", @"\\server\share\outside.cs", @"\\?\C:\outside.cs", "/outside.cs"];
+        foreach (var durable in new[] { false, true })
+            for (var kind = 0; kind < 5; kind++)
+                foreach (var path in paths) yield return [durable, kind, path];
+    }
+
+    [Theory, MemberData(nameof(PortableRootRejectionSessions))]
+    public async Task RunSession_PortableRootRejectedBeforeDispatchAndRelativeCorrectionRecovers(bool durable, int kind, string path)
+    {
+        var rejected = DeveloperActionPathAdmissionTests.CreateAction(kind, path);
+        var corrected = DeveloperActionPathAdmissionTests.CreateAction(kind, "src/Owned476.cs");
+        List<DeveloperAction> actions = [rejected, corrected];
+        // Finish requires an actual change even for a corrected read/inspect/test action.
+        if (kind != 4) actions.Add(DeveloperActionPathAdmissionTests.CreateAction(4, "src/Finish476.cs"));
+        actions.Add(new GetDiffAction());
+        actions.Add(new FinishAction { Summary = "corrected" });
+        var client = new QueueJsonClient(actions);
+        var tools = new RecordingTools { DurableStepsEnabled = durable };
+        var context = durable ? CreateDurableContext() : CreateContext();
+        // A broad glob must not disguise root rejection as an AllowedPaths mismatch.
+        context.WorkItem.AllowedPaths = ["**"];
+        var sut = new DeveloperAgent(client, LegacyFinishOptions(), tools);
+
+        var patch = await sut.RunSessionAsync(context, Guid.NewGuid(), NullAgentRunProgressReporter.Instance, CancellationToken.None);
+
+        Assert.Equal("corrected", patch.Summary);
+        Assert.Equal(kind == 4 ? 4 : 5, client.Calls);
+        Assert.Equal(kind == 4 ? 2 : 3, tools.Actions.Count);
+        Assert.Same(corrected, tools.Actions[0]);
+        if (kind != 4) Assert.Equal("src/Finish476.cs", Assert.IsType<ApplyTextEditsAction>(tools.Actions[1]).Edits.Single().FilePath);
+        Assert.IsType<GetDiffAction>(tools.Actions[^1]);
+        Assert.DoesNotContain(rejected, tools.Actions);
+        Assert.Contains("RELATIVE_PATH_REQUIRED", client.Prompts[1], StringComparison.Ordinal);
+        Assert.DoesNotContain("PATH_OUTSIDE_ALLOWED_PATHS", client.Prompts[1], StringComparison.Ordinal);
+        Assert.True(tools.Closed);
     }
 
     [Fact]
