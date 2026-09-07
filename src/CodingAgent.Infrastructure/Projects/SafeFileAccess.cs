@@ -154,6 +154,8 @@ internal static partial class SafeFileAccess
     private const int FileAttributeDirectory = 0x10;
     private const int FileAttributeReparsePoint = 0x400;
     private const int FGetPath = 50;
+    private const int UnixLockShared = 1;
+    private const int UnixLockNonBlocking = 4;
 
     public static SafeFileSha256 ComputeSha256(string fullPath, long maximumBytes)
     {
@@ -512,7 +514,21 @@ internal static partial class SafeFileAccess
         var flags = noFollow | closeOnExec | (isDirectory ? directory : nonBlock);
         var descriptor = open(path, flags);
         if (descriptor < 0) throw new Win32Exception(Marshal.GetLastPInvokeError());
-        return new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
+        var handle = new SafeFileHandle((IntPtr)descriptor, ownsHandle: true);
+        try
+        {
+            // A FileStream over an existing handle does not acquire FileShare admission.
+            // Cooperate with exclusive flock owners on this same no-follow descriptor;
+            // fail closed even when the filesystem cannot support advisory locking.
+            if (!isDirectory && flock(handle, UnixLockShared | UnixLockNonBlocking) != 0)
+                throw new Win32Exception(Marshal.GetLastPInvokeError());
+            return handle;
+        }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
     }
 
     private static string GetCanonicalPath(SafeFileHandle handle)
@@ -612,6 +628,9 @@ internal static partial class SafeFileAccess
 
     [DllImport("libc", SetLastError = true)]
     private static extern int open(string path, int flags);
+
+    [DllImport("libc", SetLastError = true)]
+    private static extern int flock(SafeFileHandle descriptor, int operation);
 
     [DllImport("libc", SetLastError = true)]
     private static extern int fcntl(int descriptor, int command, byte[] buffer);

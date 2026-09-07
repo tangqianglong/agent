@@ -38,7 +38,61 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round473
+## Latest local verification: round474
+
+This revision repairs an actual Linux safe-read admission gap: the retained
+round472 hosted log shows all four locked-file test-discovery variants dispatching
+shell/durable work instead of rejecting the incomplete discovery. `SafeFileAccess`
+used raw no-follow `open` handles without the advisory sharing lock that .NET
+acquires for ordinary path-based streams.
+
+Unix file handles now require same-handle shared/nonblocking `flock` admission
+before use. Lock errors fail closed, including unsupported filesystem locking;
+every failed admission disposes the owned handle and rethrows. The lock remains
+owned across bounded reads, hashes and asynchronous copies. No pathname re-open,
+retry, lock-disable option, fallback, native-loading helper or private runtime API
+was added. Windows behavior, existing no-follow flags, canonical containment,
+byte limits and dispatch admission remain intact. This is cooperative exclusion,
+not protection against noncooperating writers or a replacement for content-hash
+checks. See `docs/SAFE_FILE_SHARE_ADMISSION.md`.
+
+- Twelve new regression cases: exclusive owner denial/recovery and shared-reader
+  compatibility for four read modes, three asynchronous-copy lifetime/exit cases,
+  and one Unix source contract. Windows baseline: 90 total, 89 passed and the new
+  source contract failed. Its refined exception-cleanup contract also failed once
+  before implementation. Fixed file/discovery/index/patch suite: 233 passed.
+- Full Unit: 5,434 = 5,416 passed / 14 failed / four NotExecuted. All 5,422 inherited
+  (name, outcome, error message) tuples match round473 exactly; only the 12 new
+  passing cases were added. Protected catalog remains 26 cases / 14 failures with
+  unchanged source hash; raw Unit exit 1 is preserved. The same 68 scoped
+  Integration cases passed with identical inherited tuples.
+- Strict `--locked-mode --force` restore, zero-warning/error Release build,
+  whole-solution format, NuGet direct/transitive audit (23 projects, no vulnerable
+  rows), all 23 unchanged locks, NuGet/Replay/text/runtime/shell Gates and Windows
+  manifest validation passed. Manifest schema validation: 56 valid, zero invalid,
+  errors or skips; all seven recorded artifact lengths/hashes match.
+- Selected Python workflow contracts: 188 = 184 passed / four skipped;
+  recovery/publication contracts: 92 = 91 passed / one skipped. Recorded execution
+  inputs remained stable. No full Python rerun or TLS-specific test retry.
+
+These local results do not establish Unix runtime acceptance. The prior SQL
+revision's run 34123240860 (head 547d52d) still has mandatory SQL validation running
+in the latest retained observation; its CodeQL job failed because code scanning
+is not enabled. No prior SQL or new Unix repair is called hosted-accepted from an
+in-progress job. No repository feature, permission or workflow requirement was
+changed. Historical observers remain pinned to the prior remote revision while
+this independent source-only repair proceeds on its own development branch.
+
+The 24 inherited Windows TLS failures and full Python discovery result (4,324
+cases, 84 failures, 243 errors, 46 skips) remain unresolved. Replay tuple,
+denied-operation boundaries and fail-closed contracts are preserved. No merge,
+force push, CI skip, release/tag/dispatch, signing, publication or deployment.
+One checkout and reused classified output; no local source-version copies or
+user-file cleanup. Node/main API remains unconnected; only CRM is paused.
+
+**repository/local contract NOT passed; live production acceptance pending**
+
+## Previous local verification: round473
 
 The previous actual hosted run 34119949001 (head 846963b14cc3326a687feaef95690d2c14521534)
 is terminal failure: Unit 5,417 = 5,392 passed / 21 failed / four skipped;
