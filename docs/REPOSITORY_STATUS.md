@@ -38,7 +38,97 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round499
+## Latest local verification: round500
+
+Round500 removes proportional intermediate significand strings from count-only
+canonical numeric normalization. The validated raw token is sliced into integer
+and fractional spans. Leading and trailing zeros are trimmed across the decimal
+point without constructing or trimming owned substring strings. Original fraction
+length, significant-digit length and trailing-zero adjustment remain exact. Only
+emission materializes the combined significant digits; counting uses their length.
+The framework span-trimming implementation was checked against official
+`dotnet/runtime` runtime10.0.11 sources, without adding packages or replacing the
+serializer. All changes are confined to `CanonicalizeNumberCore`; exact reversal
+reproduces the parent source bytes. Numeric thresholds, arbitrary-precision
+exponent/carry/borrow behavior, output notation, public APIs, serializer options,
+canonical validation, and Replay remain unchanged. There is no precision cutoff
+or early size rejection that could hide a later invalid value.
+
+Observed local verification at **2026-09-07T22:24:19.483709+00:00**:
+
+- Strict `--locked-mode --force` restore and both Release builds passed. No
+  `--force-evaluate` or lockfile regeneration was used.
+- Meaningful red: **223 =207passed/16failed**. All failures were the new long-
+  significand allocation cases; the inherited189tests and18new standalone controls
+  passed. Every failing allocation case also checked exact public behavior before
+  measuring allocation. The new test file was frozen before production edits.
+- Focused final and identical repeat: **223passed**, including all34new cases:
+  16allocation cases,12explicit notation/trimming vectors,4deterministic400case
+  differential corpora and2late-duplicate fail-closed controls. Coverage includes
+  exact public byte/string/hash/count boundaries, idempotence and caller input
+  preservation. Existing tests, parallel settings and ceilings were not changed.
+- The new allocation fixture is isolated from unrelated classes. Measurements
+  exercise the actual count-only core and unchanged production traversal after
+  four warm-ups. All16cases have identical final/repeat measurements. Examples
+  below use100000repeated units per run (the split-wide shape contains two runs):
+
+| Shape | Raw characters | Core before / after bytes | Traversal before / after bytes |
+| --- | ---: | ---: | ---: |
+| cross-point | 100012 | 600128 / 0 | 800176 / 200048 |
+| fraction-leading | 100011 | 200128 / 40 | 400176 / 200088 |
+| fraction-trailing | 100004 | 200096 / 0 | 400128 / 200032 |
+| integer-fraction | 100003 | 600120 / 40 | 800152 / 200072 |
+| integer-trailing | 100006 | 200120 / 40 | 400160 / 200080 |
+| negative-wide | 100045 | 200024 / 0 | 400136 / 200112 |
+| split-wide | 200012 | 1200104 / 0 | 1600152 / 400048 |
+| zero | 100044 | 200024 / 0 | 400136 / 200112 |
+
+  The core's fixed4096byte ceiling and traversal's raw-UTF16-plus8192byte ceiling
+  were unchanged between red/final/repeat. Traversal still allocates `GetRawText`;
+  public admission still fully serializes a DOM. These are warm synchronous
+  managed-allocation results, **not total DTO/input/DOM/process, cold-pool, payload
+  erasure or RSS bounds**. This does not establish the complete cause of previous
+  allocation spikes or assert all concurrent-pressure cases are resolved.
+- Complete Unit: **5757 =5738passed/14failed/5skipped**. Selected Integration:
+  **1429 =909passed/520skipped**, with the exact inherited selection filter.
+  All test-name/outcome/error-message multiplicities exactly equal499plus34new
+  passing cases. No new observed regression, rerun merely to obtain green,
+  relaxed threshold or reclassified skip is hidden in this comparison.
+- Full format, **19applicable Gates**, and **23project direct/transitive NuGet
+  vulnerability audit** passed with zero vulnerable rows. All23lockfiles and
+  protected sources/tests are unchanged. Comparison verified29command records
+  and1274build inputs. Three post-document Gates and source review are separate.
+- Unchanged v1diagnostic export matches rawTRX hashes, byte lengths and result
+  multiplicities. ParentSHA/500/1 is synthetic local provenance, not GitHub,
+  checkpoint or production-acceptance authority.
+
+The14inherited Unit failures and protected catalog/formatter problems remain.
+The495negative-borrow allocation207912>204104 and498CJK allocation1024600>845343
+historical failures remain unresolved causally despite their current pass; this
+round does not claim those historical incidents fully resolved. SQL permission/
+disk issues, earlier Python4324/84failures/243errors/46skips and24WindowsTLS
+failures remain pending. No denied410/431/458/480/487/488 scope was reopened.
+
+Authenticated hosted497run34163852116/attempt1 remained in_progress at
+2026-09-07T22:21:55.284274+00:00 with1271blobs/modes matching19c8079. Hosted499run
+34165909243/attempt1 remained in_progress at2026-09-07T22:22:03.361780+00:00 with
+1273blobs/modes matching5aa83cf. Private main remained unchanged. Actual terminal
+497CHECK diagnostics are still unavailable;493log's141AgentJobs and11conversation
+CHECK mismatches remain unresolved. The494log remains unavailable after prior
+safe failed fetches. No guessed CHECK normalization, TLS bypass, run cancellation,
+rerun or CodeQL feature-setting change was made to bypass these gaps.
+
+Source versions remain in the private GitHub repository on reviewed nondefault
+branches; main is not merged or force-updated. Locally there is one active checkout
+and Git metadata, not per-round snapshots, duplicate checkouts or ZIP/binary
+version backups. Generated evidence remains in the existing classified
+`F:\kakou-agent-generated-archive-20260902` archive. No user files were moved/deleted;
+CRM/main-API/Node integration remains untouched. Source storage does not authorize
+release, signing, deployment, workflow dispatch/rerun/cancel or settings changes.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round499
 
 Round499 removes avoidable owned intermediate-DOM clones from canonical byte
 serialization and bounded character admission. Both synchronous entry points now

@@ -279,19 +279,24 @@ public static class CanonicalJsonV1
         var significand = exponentIndex < 0 ? unsigned : unsigned[..exponentIndex];
         var decimalPoint = significand.IndexOf('.');
         var fractionLength = decimalPoint < 0 ? 0 : significand.Length - decimalPoint - 1;
-        var digits = decimalPoint < 0
-            ? significand.ToString()
-            : string.Concat(significand[..decimalPoint], significand[(decimalPoint + 1)..]);
-        digits = digits.TrimStart('0');
+        var integerDigits = decimalPoint < 0 ? significand : significand[..decimalPoint];
+        var fractionalDigits = decimalPoint < 0 ? ReadOnlySpan<char>.Empty : significand[(decimalPoint + 1)..];
+        // Trim across the decimal point without allocating significand-sized strings for counting.
+        integerDigits = integerDigits.TrimStart('0');
+        if (integerDigits.IsEmpty) fractionalDigits = fractionalDigits.TrimStart('0');
+        var untrimmedDigitCount = integerDigits.Length + fractionalDigits.Length;
         // A zero significand is zero even with an arbitrarily long, valid exponent.
-        if (digits.Length == 0)
+        if (untrimmedDigitCount == 0)
         {
             characterCount = 1;
             return materialize ? "0" : null;
         }
 
-        var trailingZeroCount = digits.Length - digits.TrimEnd('0').Length;
-        if (trailingZeroCount > 0) digits = digits[..^trailingZeroCount];
+        fractionalDigits = fractionalDigits.TrimEnd('0');
+        if (fractionalDigits.IsEmpty) integerDigits = integerDigits.TrimEnd('0');
+        var digitCount = integerDigits.Length + fractionalDigits.Length;
+        var trailingZeroCount = untrimmedDigitCount - digitCount;
+        var digits = materialize ? string.Concat(integerDigits, fractionalDigits) : null;
 
         var exponentStart = exponentIndex < 0 ? raw.Length : exponentIndex + (negative ? 2 : 1);
         var negativeExponent = exponentStart < raw.Length && raw[exponentStart] == '-';
@@ -304,13 +309,13 @@ public static class CanonicalJsonV1
             // Magnitude >= 10^18; corrections are bounded by the int-sized token length.
             // The sign cannot change and v1 must use scientific notation. Adjust decimal
             // text directly rather than converting an untrusted exponent to/from binary.
-            var adjustment = -(long)fractionLength + trailingZeroCount + digits.Length - 1;
+            var adjustment = -(long)fractionLength + trailingZeroCount + digitCount - 1;
             if (negativeExponent) adjustment = -adjustment;
             var exponentLength = AdjustedExponentLength(raw.AsSpan(exponentStart), adjustment);
-            characterCount = checked((negative ? 1 : 0) + digits.Length + (digits.Length > 1 ? 1 : 0)
+            characterCount = checked((negative ? 1 : 0) + digitCount + (digitCount > 1 ? 1 : 0)
                 + 1 + (negativeExponent ? 1 : 0) + exponentLength);
             return materialize
-                ? FormatLargeExponent(raw, exponentStart, digits, negative, negativeExponent, adjustment, characterCount)
+                ? FormatLargeExponent(raw, exponentStart, digits!, negative, negativeExponent, adjustment, characterCount)
                 : null;
         }
 
@@ -320,18 +325,18 @@ public static class CanonicalJsonV1
             : long.Parse(exponentMagnitude, NumberStyles.None, CultureInfo.InvariantCulture);
         if (negativeExponent) explicitExponent = -explicitExponent;
         var exponent = explicitExponent - fractionLength + trailingZeroCount;
-        var decimalPosition = exponent + digits.Length;
+        var decimalPosition = exponent + digitCount;
         var sign = negative ? "-" : string.Empty;
 
         if (exponent >= 0 && decimalPosition <= 21)
         {
-            characterCount = checked(sign.Length + digits.Length + (int)exponent);
+            characterCount = checked(sign.Length + digitCount + (int)exponent);
             return materialize ? string.Concat(sign, digits, new string('0', checked((int)exponent))) : null;
         }
 
         if (exponent < 0 && decimalPosition > 0)
         {
-            characterCount = checked(sign.Length + digits.Length + 1);
+            characterCount = checked(sign.Length + digitCount + 1);
             if (!materialize) return null;
             var split = checked((int)decimalPosition);
             return string.Concat(sign, digits.AsSpan(0, split), ".", digits.AsSpan(split));
@@ -339,15 +344,15 @@ public static class CanonicalJsonV1
 
         if (decimalPosition <= 0 && decimalPosition >= -5)
         {
-            characterCount = checked(sign.Length + 2 + (int)-decimalPosition + digits.Length);
+            characterCount = checked(sign.Length + 2 + (int)-decimalPosition + digitCount);
             return materialize ? string.Concat(sign, "0.", new string('0', checked((int)-decimalPosition)), digits) : null;
         }
 
         var scientificExponent = decimalPosition - 1;
         var exponentText = scientificExponent.ToString(CultureInfo.InvariantCulture);
-        characterCount = checked(sign.Length + digits.Length + (digits.Length > 1 ? 1 : 0) + 1 + exponentText.Length);
+        characterCount = checked(sign.Length + digitCount + (digitCount > 1 ? 1 : 0) + 1 + exponentText.Length);
         if (!materialize) return null;
-        var mantissa = digits.Length == 1
+        var mantissa = digitCount == 1
             ? digits
             : string.Concat(digits.AsSpan(0, 1), ".", digits.AsSpan(1));
         return string.Concat(
