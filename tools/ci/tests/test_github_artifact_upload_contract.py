@@ -60,7 +60,8 @@ class GitHubArtifactUploadContractTests(unittest.TestCase):
             self.validate_fixture(content)
 
     def test_repository_workflows_pass_and_cover_all_uploads(self) -> None:
-        self.assertEqual((7, 28), contract.validate(REPOSITORY_ROOT))
+        # The added mandatory-test upload contains only the payload-minimized projection.
+        self.assertEqual((7, 29), contract.validate(REPOSITORY_ROOT))
 
     def test_valid_attempt_bound_immutable_upload_passes(self) -> None:
         self.assertEqual((1, 1), self.validate_fixture(workflow_text()))

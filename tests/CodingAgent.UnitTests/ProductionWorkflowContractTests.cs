@@ -2575,7 +2575,7 @@ public sealed class ProductionWorkflowContractTests
         Assert.Single(Regex.Matches(productionCi, Regex.Escape(toolCacheAction), RegexOptions.CultureInvariant));
         Assert.Empty(Regex.Matches(releaseQualityGate, Regex.Escape(toolCacheAction), RegexOptions.CultureInvariant));
         Assert.DoesNotContain(toolCacheAction, releaseQualityGate, StringComparison.Ordinal);
-        Assert.Equal(8, Regex.Matches(productionCi, Regex.Escape(uploadArtifactAction), RegexOptions.CultureInvariant).Count);
+        Assert.Equal(9, Regex.Matches(productionCi, Regex.Escape(uploadArtifactAction), RegexOptions.CultureInvariant).Count);
         Assert.Equal(3, Regex.Matches(releaseQualityGate, Regex.Escape(uploadArtifactAction), RegexOptions.CultureInvariant).Count);
         Assert.Single(Regex.Matches(productionCi, toolCacheEnvironment, RegexOptions.CultureInvariant));
         Assert.Single(Regex.Matches(releaseQualityGate, toolCacheEnvironment, RegexOptions.CultureInvariant));
@@ -2595,11 +2595,11 @@ public sealed class ProductionWorkflowContractTests
         Assert.Single(Regex.Matches(releaseQualityGate, Regex.Escape(artifactUploadCondition), RegexOptions.CultureInvariant));
         Assert.Single(Regex.Matches(productionCi, Regex.Escape(clusterArtifactUploadCondition), RegexOptions.CultureInvariant));
         Assert.Single(Regex.Matches(releaseQualityGate, Regex.Escape(clusterArtifactUploadCondition), RegexOptions.CultureInvariant));
-        Assert.Equal(8, Regex.Matches(productionCi, "if-no-files-found: error", RegexOptions.CultureInvariant).Count);
+        Assert.Equal(9, Regex.Matches(productionCi, "if-no-files-found: error", RegexOptions.CultureInvariant).Count);
         Assert.Equal(3, Regex.Matches(releaseQualityGate, "if-no-files-found: error", RegexOptions.CultureInvariant).Count);
-        Assert.Equal(8, Regex.Matches(productionCi, "include-hidden-files: false", RegexOptions.CultureInvariant).Count);
+        Assert.Equal(9, Regex.Matches(productionCi, "include-hidden-files: false", RegexOptions.CultureInvariant).Count);
         Assert.Equal(3, Regex.Matches(releaseQualityGate, "include-hidden-files: false", RegexOptions.CultureInvariant).Count);
-        Assert.Equal(8, Regex.Matches(productionCi, "overwrite: false", RegexOptions.CultureInvariant).Count);
+        Assert.Equal(9, Regex.Matches(productionCi, "overwrite: false", RegexOptions.CultureInvariant).Count);
         Assert.Equal(3, Regex.Matches(releaseQualityGate, "overwrite: false", RegexOptions.CultureInvariant).Count);
         Assert.Contains("continue-on-error: true", productionCi, StringComparison.Ordinal);
         Assert.DoesNotContain("continue-on-error: true", releaseQualityGate, StringComparison.Ordinal);
@@ -3995,7 +3995,8 @@ public sealed class ProductionWorkflowContractTests
                     RegexOptions.CultureInvariant).Count);
         }
 
-        Assert.Equal(28, totalUploads);
+        // One additional upload contains only the mandatory-test diagnostic projection.
+        Assert.Equal(29, totalUploads);
 
         var validator = ReadRepositoryFile("tools/ci/validate_github_artifact_upload_contract.py");
         Assert.Contains("IMMUTABLE_REFERENCE = re.compile(r\"^[0-9a-f]{40}$\"", validator, StringComparison.Ordinal);

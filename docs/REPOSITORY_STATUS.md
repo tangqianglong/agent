@@ -38,7 +38,76 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round476
+## Latest local verification: round477
+
+This revision adds payload-minimized diagnostics to the existing mandatory SQL
+solution test step. The actual round473 hosted artifact contained 162 members and
+zero TRX files; console totals could not prove named new-case outcomes. The solution
+step now records default-named TRX files and exports one bounded JSON projection
+from exactly the two expected test assemblies. Only that JSON is uploaded, including
+after a failed test step; raw TRX, display names/theory arguments, errors/output,
+paths, machine names, timestamps and attachments are not uploaded by this new flow.
+See `docs/MANDATORY_TEST_DIAGNOSTICS.md` for the exact scope and limitations.
+
+- The exporter preserves every test execution, repeated test-ID multiplicity,
+  failures and skips. Missing/malformed/inconsistent or oversized inputs fail
+  diagnostics export. Output is created exclusively. Source/run/attempt coordinates
+  identify supplied metadata, not authenticity; export success is explicitly not
+  test success, acceptance, a checkpoint checker or a release authority.
+- Mandatory SQL environment, unfiltered solution invocation, console logger,
+  no-build/no-restore, test failure and existing artifact contracts are retained.
+  No retry, continue-on-error, CI skip, release/signing or permission changes.
+  Exactly one pinned single-file upload was added. Existing exact upload counts
+  changed from 28 to 29 overall and 8 to 9 in this workflow; invariant checks remain.
+- New diagnostics tests: 36 = 35 passed / one Windows symlink skip. Combined new
+  diagnostics and existing upload tests: 76 = 74 passed / two skips. Existing
+  selected workflow suite: 188 = 184 passed / four skips. Recovery/publication:
+  92 = 91 passed / one skip. These suites overlap; do not sum them as unique tests.
+- Final actual local solution recording: Unit 5,688 = 5,670 passed / 14 failed /
+  four NotExecuted; the unchanged SQL-free Integration selection has 68 passes.
+  Every (testName, outcome, error message) multiset matches round476 exactly,
+  including duplicate display-name multiplicity. Protected catalog remains
+  26 cases / 14 failures with unchanged source SHA. Raw solution exit 1 is retained.
+  Both actual TRXs were projected with matching raw hashes and result multiplicity.
+  Parent SHA / run 477 / attempt 1 in that local report are synthetic canary
+  coordinates, NOT a GitHub run or actual mandatory SQL acceptance.
+- Strict `--locked-mode --force` restore, zero-warning/error Release build,
+  final whole-solution format and NuGet direct/transitive audit passed (23 projects,
+  no vulnerable rows). All 23 lockfiles, production/SQL sources and Replay tuple
+  are unchanged. The 901 current .NET compilation/lock inputs match the final build.
+- Applicable NuGet/Replay/text/runtime/submission/production and release shell,
+  GitHub artifact/attestation/dependency-review/CodeQL/Dependabot/merge-queue and
+  admission-construction Gates passed. Windows manifests: 56 valid, zero invalid,
+  errors or skips; all seven artifact lengths/hashes match. Actionlint and strict
+  unchanged-pin zizmor both passed all seven workflows. Execution inputs stayed stable.
+
+Verification-driven corrections are retained, not hidden: the missing-logger baseline
+failed as expected; the first solution recording had two extra exact-upload-count
+failures (16 total versus the inherited 14), and the standalone count baseline also
+failed before the exact counts were updated. Initial zizmor reported three findings
+for direct GitHub expression expansion in the new shell arguments; these now use
+quoted built-in GITHUB_* environment variables, with regression coverage and no
+scanner suppression. One initial release Gate invocation used a directory instead
+of its required workflow filename; the corrected invocation passed without a bypass.
+
+Actual round474 hosted validation is terminal failure: Unit 5,434 = 5,413 passed /
+17 failed / four skipped; Integration 4,986 = 4,562 passed / 417 failed / seven skipped.
+Its retained log contains zero QUOTENAME syntax failures, but no named new-case
+acceptance evidence. At the retained 2026-09-07 observations, round475 run 34127353467
+and round476 run 34129498275 still had mandatory SQL validation running. Their CodeQL
+jobs failed because code scanning is not enabled; no repository feature, permission
+or required check was changed. Hosted diagnostics for this new revision are pending.
+
+The 24 inherited Windows TLS failures and full Python discovery result (4,324 cases,
+84 failures, 243 errors, 46 skips) remain unresolved and were not retried. No forbidden
+native/TLS/catalog/checkpoint workaround, sealing or central-index edit. Node/main API
+remains unconnected; only CRM is paused. One checkout and reused classified output;
+no local source-version copies, user-file cleanup, merge, force push, CI skip,
+release/tag/dispatch, signing, binary publication or deployment.
+
+**repository/local contract NOT passed; live production acceptance pending**
+
+## Previous local verification: round476
 
 This revision repairs portable Developer tool-path admission, following the actual
 round472/473 Linux session failure where absolute-path rejection feedback was missing.

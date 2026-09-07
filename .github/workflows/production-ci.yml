@@ -383,13 +383,42 @@ jobs:
           CODING_AGENT_KUBERNETES_ARTIFACT_ATTEMPT_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
         run: bash tools/ci/validate_kubernetes_manifests.sh .
 
+      - name: Test mandatory diagnostic export boundaries
+        run: python3 -m unittest tools.ci.tests.test_mandatory_test_diagnostics
+
       - name: Run all tests with mandatory SQL integration
+        id: mandatory_sql_tests
         env:
           CODING_AGENT_REQUIRE_SQL_TESTS: "true"
           CODING_AGENT_SQL_TEST_MASTER_CONNECTION: "Server=127.0.0.1,1433;Database=master;User Id=sa;Password=${{ env.SQL_SA_PASSWORD }};Encrypt=false;TrustServerCertificate=true;Connect Timeout=30"
         run: >-
           dotnet test CodingAgent.slnx --configuration Release --no-build --no-restore --nologo
           --logger "console;verbosity=minimal"
+          --logger trx
+          --results-directory artifacts/mandatory-sql-tests/raw
+
+      # Failed tests remain failed. Raw TRX can contain arguments/errors; upload only the projection.
+      - name: Project mandatory test diagnostics without private payloads
+        id: mandatory_test_diagnostics
+        if: always() && (steps.mandatory_sql_tests.outcome == 'success' || steps.mandatory_sql_tests.outcome == 'failure')
+        run: >-
+          python3 tools/ci/export_mandatory_test_diagnostics.py
+          --results-directory artifacts/mandatory-sql-tests/raw
+          --output artifacts/mandatory-sql-tests/report.json
+          --head-sha "${GITHUB_SHA}"
+          --run-id "${GITHUB_RUN_ID}"
+          --run-attempt "${GITHUB_RUN_ATTEMPT}"
+
+      - name: Upload mandatory test diagnostics
+        if: always() && steps.mandatory_test_diagnostics.outcome == 'success'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: production-ci-mandatory-test-diagnostics-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: artifacts/mandatory-sql-tests/report.json
+          if-no-files-found: error
+          include-hidden-files: false
+          overwrite: false
+          retention-days: 14
 
       - name: Run protected Linux evaluation artifact custody tests
         run: >-
