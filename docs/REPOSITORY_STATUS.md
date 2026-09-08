@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T02:07:05.144574+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T02:26:31.607610+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,60 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round509
+## Latest local verification: round510
+
+Verification observed 2026-09-08T02:26:31.607610+00:00. This revision adds the documented
+ROLE token type alongside DATABASE ROLE in the runtime, command-approval
+operator, commit-retention recovery and LLM-token recovery database-role SQL
+projections. Microsoft's sys.user_token reference was retained over verified
+HTTPS with its digest. Historical hosted505 reported zero database role rows,
+but did not capture native token rows/types: that symptom is consistent with
+this projection gap, not proof of its cause or of successful startup after this
+change. No new SQL or hosted startup acceptance is claimed.
+
+- Each production file adds only `OR tokens.[type] = N'ROLE'`. Reversing that
+  addition reproduces its round509 bytes exactly. Role identities, usage values,
+  duplicates, ordering, strict C# role allowlists and rejection behavior, native
+  SERVER function arguments and all other SQL/C# remain unchanged. Application
+  roles, users, Windows groups and prefix matches are not added to the selector.
+- Tests were frozen before implementation. Twelve new local command/policy
+  cases verify the exact raw projection, whole-query boundary and actual four
+  validators' rejection of extra/duplicate/null/invalid-usage rows. Eight
+  intended dedicated SQL cases cover native projection parity and controlled
+  SQL rows passed to the actual policies; the two theories are locally skipped
+  as two rows because no dedicated instance is configured. These are not live
+  acceptance results, and no user/CRM SQL was used.
+- Four prior SERVER-contract expected hash literals were updated only for the
+  planned role predicate; no assertions were removed. Before implementation,
+  the combined target was 8 failed / 20 passed / 3 skipped. Afterward it was
+  28 passed / 3 skipped twice, including 12 passed / 2 skipped new additions.
+  The raw full-result delta is retained. Exactly four existing parameterized
+  names change with their hash arguments; an explicit one-to-one mapping proves
+  unchanged outcomes/errors and multiplicity, with no excluded rows. This is
+  not an unconditional claim of raw test-name multiset identity.
+- Full Unit: 5993 = 5974 passed / 14 failed / 5 skipped. Selected Integration:
+  1471 = 945 passed / 526 skipped. All other existing outcome/error multiplicities
+  match round509; the solution command still returns failure. Windows-local
+  artifact custody: 54 passed. Python contracts: 375 = 371 passed / 4 skipped.
+- Strict locked `--force` restore, Release build, verify-only format, all19
+  applicable Gates, actionlint and offline strict zizmor passed. All23lockfiles
+  are unchanged; the23-project direct/transitive audit reports zero vulnerable
+  rows. Replay tuple and denied/parked scopes remain unchanged.
+- All1287source inputs match across the31final validation commands, with no
+  mutation during execution. The unchanged v1 diagnostic export matches raw
+  TRX hashes, lengths and result multiplicities. ParentSHA/510/1 are synthetic
+  local coordinates, not hosted provenance or authority. The subsequent
+  status-only edit and its follow-up checks are recorded separately.
+
+No new hosted run was inspected, manually started or accepted; the known
+hosted506 startup blocker was not retried or bypassed. Other SQL CHECK/runtime,
+protected, historical Python/TLS/allocation and live GitHub/Azure/Kubernetes/
+SQL/OIDC/Sigstore/GHCR gaps remain unresolved. Only CRM integration is paused.
+A reviewed nondefault source push stores a version, not a merge, release or
+deployment. No duplicate checkout, source snapshot, backup or user-file cleanup.
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round509
 
 Verification observed 2026-09-08T02:07:05.144574+00:00. This revision corrects only the
 server-level HAS_PERMS_BY_NAME class argument in the runtime, command-approval

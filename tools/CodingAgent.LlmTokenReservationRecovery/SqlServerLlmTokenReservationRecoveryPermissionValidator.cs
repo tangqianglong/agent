@@ -639,6 +639,7 @@ internal static class SqlServerLlmTokenReservationRecoveryPermissionValidator
                    CONVERT(nvarchar(60), tokens.[usage]) AS TokenUsage
             FROM sys.user_token AS tokens
             WHERE tokens.[type] = N'DATABASE ROLE'
+               OR tokens.[type] = N'ROLE'
             ORDER BY tokens.principal_id, tokens.name, tokens.[usage];
 
             IF @SupportsLoginSecurablePermissionScan = 1

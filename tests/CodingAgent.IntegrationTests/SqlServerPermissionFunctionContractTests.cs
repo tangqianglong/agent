@@ -42,10 +42,10 @@ public sealed class SqlServerPermissionFunctionContractTests
     }
 
     [Theory]
-    [InlineData("Runtime", "7b6e5b3d22ce6d881036304d519e20be23d8a075c63d8c505285024c6dfcf5cd")]
-    [InlineData("CommandApproval", "de7f5826d9ae6cd3cfbc71d6dea3d35dad43487ae7adea5b435a024be2b7bfac")]
-    [InlineData("CommitRecovery", "de7f5826d9ae6cd3cfbc71d6dea3d35dad43487ae7adea5b435a024be2b7bfac")]
-    [InlineData("TokenRecovery", "d8a383b1f2f4a909aa2435eb435e420e588a62f084e3581becb2a333288c70dc")]
+    [InlineData("Runtime", "419b51d6ada40b48d3d8923ad47aff01f50269f861d5ff54722f5d0eed059af7")]
+    [InlineData("CommandApproval", "d153a9cbb22242fd355d14b3b1d1439480b2ac0e886a7d806b05427b87a19896")]
+    [InlineData("CommitRecovery", "d153a9cbb22242fd355d14b3b1d1439480b2ac0e886a7d806b05427b87a19896")]
+    [InlineData("TokenRecovery", "d4aec2e91fea8aa272c2a899649c10fd531171d369c94d1215ac6271a300f4d2")]
     public void Command_OnlyServerFunctionClassDiffersFromReviewedSql(string validator, string expectedHash)
     {
         using var connection = new SqlConnection();
