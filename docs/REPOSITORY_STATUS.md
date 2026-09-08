@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T11:42:58.778491+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T12:08:58.655232+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,65 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round532 — SQL payload-read concurrency admission
+## Latest local verification: round534 — SQL connection-open primary failure preservation
+
+- Observed 2026-09-08T12:08:58.655232+00:00; baselinef56b3758 on the existing nondefault
+  branch. The job store now delegates connection opening/failed-open cleanup to
+  an internal lifecycle helper. If opening fails and DisposeAsync also fails,
+  await cleanup exactly once and preserve the primary exception using bare throw.
+  Preserve its instance, stack and cancellation identity; no wrapping, logging,
+  retry, timer, observer callbacks or new dependency. Successful connections remain
+  caller-owned; failures from their later disposal are not swallowed.
+-31new controlled-provider tests;736related (705inherited+31new) pass initial,
+  restored and twice in final validation. Faithful behavior-preserving extraction
+  before the fix produced17new failures/14controls, with705inherited passes.
+  This is executable pre-fix red after extraction, not the original unrefactored
+  baseline. Frozen-after-green guard removal reproduced17new failures/14controls
+  and705inherited passes. Exact production bytes were restored;736green again.
+- Synchronous/asynchronous open/disposal, primary failure/timeout/cancellation,
+  exact exception identity/stack, independent concurrent resources, success-path
+  ownership and pending-cleanup permit retention are covered. Controlled
+  DbConnection and source delegation are NOT actual SqlClient/network/SQL evidence.
+  Slow/hung cleanup retains the operation and read permit; no timeout/deadline is
+  introduced. Secondary failed-open cleanup errors are deliberately suppressed
+  without telemetry. No general mutation-retry safety or live resource guarantee.
+- Locked force restore,Release build0warnings/errors and verify-only format pass.
+  23-project direct/transitive NuGet audit:zero vulnerable rows;23locks unchanged.
+  19Gates,Python375=371pass/4skip,54Windows custody,actionlint and offline strict
+  zizmor pass.31final-phase commands use1327identical source inputs. Diagnostic
+  raw hashes/lengths/multiplicity match; parentSHA/534/1 are SYNTHETIC LOCAL
+  coordinates, not hosted provenance or acceptance.40prepublication runner
+  receipts retain all pre-fix/mutation/full-selection nonzero outcomes.
+- Full Unit6840=6821pass/14fail/5NotExecuted; selected Integration2311=
+  1784pass/527NotExecuted. Excluding only31proven additive rows, all inherited
+  raw names/outcomes/error multiplicities exactly match532. All736target rows
+  are included in the unchanged canonical full selection.46SQLLIMIT529_HEALTHY
+  labels/hashes remain exact. No inherited test file changed or row was renamed.
+- Store diff is exactly one connection-open delegation replacement. All raw SQL,
+  writer bytes, transaction/cardinality policies, eight read-admission scopes,
+  payload budgets, locks, protected files and other inherited source are unchanged.
+  Replay:openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+- Round533's independent submission-read-reservation candidate was abandoned
+  after a tool-policy denial of a combined third-inherited-structural-test adjustment.
+  No alternative route was attempted. Four owned tracked changes were restored
+  exactly and the owned new fixture removed. No533source/commit survives; its
+  formatting/test failure evidence is retained. The postcommit capacity gap
+  is NOT fixed by534. A source-neutral534 comparison-helper preparation assertion
+  was corrected before the comparison ran; no failed receipts were overwritten.
+- Five post-status checks precede source-only publication. Keep one active checkout
+  plus Git metadata; generated files remain in the classified archive. Zero-local-
+  source/cloud-only migration is not achieved. No source copies/ZIPs/duplicate
+  checkouts/binary backups or user-file cleanup. Agent continues; only CRM pauses.
+  No main/force/tags/signing/release/deployment/hosted manual jobs/permission/
+  billing/credential/TLS/protocol change or SQL/container/infrastructure install.
+  Preserve denied410/431/458/480/487/488,parked501,denied507 and denied533.
+  14protected inherited Unit failures and hosted/live blockers remain; billing
+  cause unproven. No real production acceptance is claimed.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round532 — SQL payload-read concurrency admission
 
 - Observed 2026-09-08T11:42:58.778491+00:00; baselinef1f17c83 on the existing
   nondefault branch. Added constructor-captured MaxConcurrentSqlPayloadReads:

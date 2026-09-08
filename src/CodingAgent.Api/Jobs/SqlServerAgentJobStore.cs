@@ -4795,16 +4795,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     private async Task<SqlConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
         var connection = new SqlConnection(_connectionString);
-        try
-        {
-            await connection.OpenAsync(cancellationToken);
-            return connection;
-        }
-        catch
-        {
-            await connection.DisposeAsync();
-            throw;
-        }
+        await SqlAgentJobConnectionLifecycle.OpenAsync(connection, cancellationToken);
+        return connection;
     }
 
     private static async Task TryRollbackAsync(SqlTransaction transaction)

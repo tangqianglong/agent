@@ -241,6 +241,30 @@ passed. Restoring exact production bytes restored all705 related passes. This is
 post-implementation mutation evidence, not pre-implementation red. No inherited
 test was edited; all failed attempts remain in classified evidence.
 
+Round534 preserves the primary connection-open failure if failed-open cleanup
+also throws. The store delegates opening to an internal connection-lifecycle helper.
+Cleanup is awaited exactly once; a bare rethrow preserves the original exception
+instance, stack and cancellation identity. Successful connections remain entirely
+caller-owned and later disposal failures are not suppressed. No retry, logging,
+error wrapping, SQL, transaction, payload budget or admission scope changes.
+
+31 new controlled-provider tests cover synchronous/asynchronous open and cleanup,
+cancellation versus fault classification, primary stack/identity, ownership,
+concurrent independent failures and pending cleanup. Existing read permits remain
+held while cleanup is incomplete, including cancellation. This does not add a
+deadline: hung provider cleanup still retains the operation and capacity. Secondary
+failed-open cleanup exceptions are deliberately suppressed, not exported as telemetry.
+The controlled DbConnection and source-delegation checks are not live SqlClient,
+SQL/network/disposal or production evidence. No inherited tests are changed.
+
+The faithful pre-fix extraction produced17 new failures/14 controls; all705
+inherited related cases passed. Guarded cleanup restored all736 related passes.
+With frozen tests, removing that guard again produces17 new failures/14 controls
+while all705 inherited tests pass; exact production bytes are then restored.
+Round533's separate submission-reservation candidate was abandoned after a policy
+denial; its owned source edits were fully restored and its new fixture removed.
+No alternate route to that denied adjustment was attempted or published.
+
 Replay tuple remains:
 `openai-transport/v8 | semantic-kernel-json/v10 | bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec`.
 
