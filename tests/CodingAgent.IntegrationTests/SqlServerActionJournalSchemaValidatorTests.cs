@@ -4747,7 +4747,10 @@ public sealed partial class SqlServerActionJournalSchemaValidatorTests(SqlServer
             {digestColumn} NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2)
         """;
 
-    private static string CreateInvalidApprovalLifecycleInsert(byte status)
+    private static string CreateInvalidApprovalLifecycleInsert(byte status) =>
+        CreateApprovalLifecycleInsert(status, omitRequiredTerminalEvidence: true);
+
+    private static string CreateApprovalLifecycleInsert(byte status, bool omitRequiredTerminalEvidence)
     {
         var decisionAt = status switch
         {
@@ -4755,13 +4758,18 @@ public sealed partial class SqlServerActionJournalSchemaValidatorTests(SqlServer
             4 => "DATEADD(second, 1, @RequestedAt)",
             _ => throw new ArgumentOutOfRangeException(nameof(status))
         };
-        var decisionActor = status == 3 ? "NULL" : "N'approver'";
+        var decisionActor = status == 3
+            ? omitRequiredTerminalEvidence ? "NULL" : "N'system'"
+            : "N'approver'";
         var decisionReason = status == 3 ? "N'approval.expired'" : "N'approval.granted'";
         var idempotencyHash = status == 3 ? "NULL" : "REPLICATE('a', 64)";
+        // Canonical direct-CHECK fixture evidence, not a real operator authorization.
+        var decisionAuthorizationHash = status == 3 ? "NULL" : "REPLICATE('9', 64)";
         var consumedAt = status == 3 ? "NULL" : "DATEADD(second, 2, @RequestedAt)";
         var consumedLeaseOwner = status == 3 ? "NULL" : "N'worker'";
-        var consumedFencingToken = "NULL";
+        var consumedFencingToken = status == 4 && !omitRequiredTerminalEvidence ? "1" : "NULL";
         var consumedDispatchCount = status == 3 ? "NULL" : "1";
+        var updatedAt = status == 3 ? "@DecisionAt" : consumedAt;
 
         return $"""
             ALTER TABLE agent.AgentCommandApprovalRequests NOCHECK CONSTRAINT ALL;
@@ -4775,7 +4783,7 @@ public sealed partial class SqlServerActionJournalSchemaValidatorTests(SqlServer
             INSERT INTO agent.AgentCommandApprovalRequests
             (
                 ApprovalId, JobId, RunId, RunAttemptId, OperationId, NodeExecutionId, Status,
-                RequestSchemaVersion,
+                ProjectScopeSchemaVersion, ProjectScopeSha256, RequestSchemaVersion,
                 CommandFingerprintSchemaVersion, CommandFingerprintSha256,
                 WorkspaceFingerprintSchemaVersion, WorkspaceFingerprintSha256,
                 HardPolicySchemaVersion, HardPolicySha256,
@@ -4785,13 +4793,13 @@ public sealed partial class SqlServerActionJournalSchemaValidatorTests(SqlServer
                 ToolArtifactSchemaVersion, ToolArtifactSha256,
                 OperationInputHash, RequestReasonCode, RequestedAt, ExpiresAt,
                 DecisionAt, DecisionActor, DecisionReasonCode, DecisionTicketHash,
-                DecisionIdempotencyKeyHash, ConsumedAt, ConsumedLeaseOwner,
+                DecisionIdempotencyKeyHash, DecisionAuthorizationSha256, ConsumedAt, ConsumedLeaseOwner,
                 ConsumedFencingToken, ConsumedDispatchCount, UpdatedAt
             )
             VALUES
             (
                 NEWID(), NEWID(), NEWID(), NEWID(), NEWID(), NEWID(), {status},
-                1,
+                {AgentCommandApprovalOperatorOptions.ProjectScopeSchemaVersion}, '{TestProjectScopeSha256}', 1,
                 1, REPLICATE('1', 64),
                 1, REPLICATE('2', 64),
                 1, REPLICATE('3', 64),
@@ -4801,8 +4809,8 @@ public sealed partial class SqlServerActionJournalSchemaValidatorTests(SqlServer
                 1, REPLICATE('7', 64),
                 REPLICATE('8', 64), N'approval.required', @RequestedAt, @ExpiresAt,
                 @DecisionAt, {decisionActor}, {decisionReason}, NULL,
-                {idempotencyHash}, {consumedAt}, {consumedLeaseOwner},
-                {consumedFencingToken}, {consumedDispatchCount}, @DecisionAt
+                {idempotencyHash}, {decisionAuthorizationHash}, {consumedAt}, {consumedLeaseOwner},
+                {consumedFencingToken}, {consumedDispatchCount}, {updatedAt}
             );
             """;
     }

@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T02:49:14.498929+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T03:02:55.966084+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,65 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round511
+## Latest local verification: round512
+
+Verification observed 2026-09-08T03:02:55.966084+00:00. This revision repairs the direct lifecycle CHECK
+negative-test fixture, not production SQL. Its INSERT omitted two NOT NULL,
+no-default project-scope columns. Status4 also omitted required decision
+authorization and set UpdatedAt one second before ConsumedAt, independently
+violating Lifecycle before the intended NULL fencing-token assertion could be
+isolated. Status3 intentionally omits DecisionActor. The retained hosted505
+rows for both tests failed earlier during CREATE DATABASE with OS error31;
+those historical failures do not demonstrate these INSERT defects or their repair.
+
+- The original negative entry point delegates to a shared private generator.
+  Complete controls differ only in DecisionActor for status3 or the consumed
+  fencing token for status4. The existing negative test bodies, 547 assertion,
+  constraint-name assertion and configured SQL availability policy are unchanged.
+  Production constraints, procedures, permission denials and defaults are untouched.
+- INSERT supplies every current table column explicitly. Project scope reuses
+  the fixture's explicit source identity. The status4 authorization is a canonical
+  dummy digest solely for the direct CHECK fixture, not real operator credential
+  authorization. Expired authorization remains NULL. UpdatedAt equals consumption
+  time for status4. The pre-existing constraint-isolation preamble is unchanged;
+  this is not validation with all foreign keys and other CHECKs enabled.
+- Regressions inspect the actual generated INSERT against production column DDL,
+  independently derived project digest, exact terminal evidence and single-field
+  control differences. They do not simulate SQL Server semantics. A new dedicated
+  SQL theory inserts the complete control, requires 547/lifecycle-name for the
+  negative row, and checks that the rejected insert did not add a row. Its two
+  intended cases are unavailable locally and appear as one skipped theory row;
+  no SQL execution or live positive/negative acceptance is claimed.
+- Initial red was12failed/13passed/1skipped. Before implementation, control review
+  found the additional UpdatedAt inconsistency: the newly added expectation was
+  corrected and two focused chronology regressions added, with the original
+  frozen hash, amendment delta and second frozen hash retained. The amended
+  genuine red was14failed/13passed/1skipped. After implementation all27new local
+  contracts pass; the SQL theory remains1skip. The full two-class target is
+  155=94passed/61skipped twice. No pre-existing assertions were altered.
+- Full Unit5993=5974passed/14failed/5skipped; selected Integration1515=
+  988passed/527skipped. Every pre-existing raw name/outcome/error multiplicity
+  matches round511 exactly, without excluded rows or name remapping. The full
+  solution still returns failure. Python375=371passed/4skipped; Windows-local
+  artifact custody54passed. These are not full-platform or production acceptance.
+- Strict locked --force restore, Release build, verify-only format,19Gates,
+  actionlint and offline strict zizmor pass. The23-project direct/transitive
+  NuGet audit reports zero vulnerable rows; all23lockfiles are unchanged.
+  All1289source inputs match across31final commands. Replay, all denied/parked
+  scopes and diagnostic exporter v1 remain unchanged. The diagnostic projection
+  matches raw TRX hashes, lengths and result multiplicity; parentSHA/512/1 are
+  synthetic local coordinates, not hosted provenance. The status-only edit and
+  five follow-up checks are recorded separately.
+
+No user/CRM SQL access, infrastructure installation, hosted run inspection/manual
+start/rerun, account-blocker workaround, CRM integration, main merge or deployment.
+No source snapshot, duplicate checkout, backup or user-file cleanup. A reviewed
+fresh nondefault source push stores progress, not acceptance. Other runtime,
+protected, hosted and external GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR gaps
+remain unresolved. Only CRM integration is paused.
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round511
 
 Verification observed 2026-09-08T02:49:14.498929+00:00. This revision repairs test-fixture parameter drift
 in the durable-command-approval and action-journal-schema test classes. Retained
