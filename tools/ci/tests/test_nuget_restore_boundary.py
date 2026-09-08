@@ -118,11 +118,35 @@ class NuGetRestoreBoundaryTests(unittest.TestCase):
         self.assertEqual(3, summary.dockerfiles)
         self.assertEqual(3, summary.workflows)
         self.assertEqual(12, summary.restore_commands)
-        self.assertEqual(27, summary.implicit_restore_disabled_commands)
+        self.assertEqual(28, summary.implicit_restore_disabled_commands)
         self.assertEqual(10, summary.no_cache_container_builds)
         self.assertEqual(8, summary.isolated_cache_contexts)
         self.assertEqual(1, summary.docker_context_transient_exclusions)
         self.assertEqual(1, summary.docker_context_cache_exclusions)
+
+    def mutate_failure_path_custody_command(self, root: Path, replacement: str) -> None:
+        relative = ".github/workflows/production-ci.yml"
+        source = (root / relative).read_text(encoding="utf-8")
+        marker = "      - name: Run failure-path Linux evaluation artifact custody tests\n"
+        self.assertEqual(1, source.count(marker))
+        step = source.split(marker, 1)[1].split("\n      - name:", 1)[0]
+        token = "          --no-restore\n"
+        self.assertEqual(1, step.count(token))
+        self.replace_once(root, relative, marker + step, marker + step.replace(token, replacement, 1))
+
+    def test_rejects_failure_path_custody_without_no_restore(self) -> None:
+        self.validate_mutation(
+            lambda root: self.mutate_failure_path_custody_command(root, ""),
+            "must disable implicit restore with exactly one --no-restore argv token",
+        )
+
+    def test_rejects_failure_path_custody_restore_enabling_override(self) -> None:
+        self.validate_mutation(
+            lambda root: self.mutate_failure_path_custody_command(
+                root, "          --no-restore\n          -p:Restore=true\n"
+            ),
+            "restore-enabling override",
+        )
 
     def test_rejects_missing_canonical_docker_context_transient_exclusion(self) -> None:
         self.validate_mutation(
@@ -1401,7 +1425,7 @@ class NuGetRestoreBoundaryTests(unittest.TestCase):
                 'dotnet build CodingAgent.slnx --configuration Release "--no-restore" --nologo -warnaserror',
             )
             summary = boundary.validate(root)
-            self.assertEqual(27, summary.implicit_restore_disabled_commands)
+            self.assertEqual(28, summary.implicit_restore_disabled_commands)
 
     def test_accepts_quoted_hash_argument_before_no_restore(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -1414,7 +1438,7 @@ class NuGetRestoreBoundaryTests(unittest.TestCase):
                 'dotnet build CodingAgent.slnx --configuration Release --property:Tag="#release" --no-restore --nologo -warnaserror',
             )
             summary = boundary.validate(root)
-            self.assertEqual(27, summary.implicit_restore_disabled_commands)
+            self.assertEqual(28, summary.implicit_restore_disabled_commands)
 
     def test_rejects_malformed_shell_quoting(self) -> None:
         self.validate_mutation(

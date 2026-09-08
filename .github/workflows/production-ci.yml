@@ -206,6 +206,9 @@ jobs:
       - name: Test CI storage reserve admission
         run: python3 -m unittest tools.ci.tests.test_ci_storage_reserve
 
+      - name: Test protected custody failure-isolation contract
+        run: python3 -m unittest tools.ci.tests.test_custody_failure_isolation
+
       - name: Check CI storage reserve before restore
         run: >-
           python3 tools/ci/check_ci_storage_reserve.py --phase before-restore
@@ -413,6 +416,7 @@ jobs:
           --results-directory artifacts/mandatory-sql-tests/raw
 
       - name: Check CI storage reserve after mandatory SQL tests
+        id: ci_storage_after_mandatory_sql
         if: always() && (steps.mandatory_sql_tests.outcome == 'success' || steps.mandatory_sql_tests.outcome == 'failure')
         run: >-
           python3 tools/ci/check_ci_storage_reserve.py --phase after-mandatory-sql
@@ -443,6 +447,21 @@ jobs:
           retention-days: 14
 
       - name: Run protected Linux evaluation artifact custody tests
+        id: protected_custody_tests
+        run: >-
+          dotnet test tests/CodingAgent.IntegrationTests/CodingAgent.IntegrationTests.csproj
+          --configuration Release
+          --no-build
+          --no-restore
+          --nologo
+          --filter "FullyQualifiedName~EvaluationCommandTests"
+          --logger "console;verbosity=minimal"
+          --logger "trx;LogFileName=evaluation-artifact-custody.trx"
+          --results-directory artifacts/evaluation-artifact-custody
+
+      # Failure-only evidence: never retry a custody step that already ran, and never replace its result.
+      - name: Run failure-path Linux evaluation artifact custody tests
+        if: ${{ failure() && !cancelled() && (steps.mandatory_sql_tests.outcome == 'success' || steps.mandatory_sql_tests.outcome == 'failure') && steps.ci_storage_after_mandatory_sql.outcome == 'success' && steps.protected_custody_tests.outcome == 'skipped' }}
         run: >-
           dotnet test tests/CodingAgent.IntegrationTests/CodingAgent.IntegrationTests.csproj
           --configuration Release

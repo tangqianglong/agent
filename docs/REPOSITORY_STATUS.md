@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest verification observed 2026-09-08T00:11:15.515238+00:00).
+Updated: 2026-09-08 UTC (latest verification observed 2026-09-08T00:54:44.160164+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,86 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round505
+## Latest local verification: round506
+
+Verification observed 2026-09-08T00:54:44.160164+00:00. This revision preserves independent
+Linux evaluation-artifact custody evidence after an earlier mandatory test or
+diagnostic failure, without changing the overall failed job into success.
+
+The first successful bounded hosted504 artifact/log downloads pinned
+run34171572520/attempt1, mandatory job101892732276 and
+HEAD152693653a1018ea7c275452978e17b0013fed4f. The571897-byte diagnostic artifact
+matched GitHub's exact size and SHA256; ZIP paths, sizes and entry types were
+checked before reading the single report in memory. The198049-byte job log is
+retained byte-for-byte. Hosted Unit was **5995 =5976passed/15failed/4skipped**
+(protected formatter1/catalog14). Integration recorded **3672 =3665passed/
+0failed/7skipped**, but its run outcome was Failed: the log explicitly reports
+an aborted testhost with an unhandled disposed CancellationTokenSource. The
+zero failed-row count and console success line are **not Integration/SQL
+acceptance**. The anonymous stack does not identify a caller; no SQL CHECK
+definition was obtained, and no SQL normalization or protected lifecycle fix
+is claimed. The separate custody step was skipped and its upload failed because
+its expected TRX did not exist.54earlier EvaluationCommandTests rows are not
+acceptance of that separate custody step.
+
+The original custody step retains its unconditional execution contract, exact
+command/filter and failure propagation. A supplemental step uses the same
+command only when the job already failed, the workflow is not cancelled,
+mandatorySQL reached success/failure, post-test storage admission succeeded,
+and the original custody step was skipped. Original success, failure or
+cancellation never triggers a retry. The original upload remains always-on,
+with missing evidence treated as an error. No continue-on-error, changed test
+selection, restore-policy bypass, changed action pin, permission expansion or
+release bypass was added. The mandatory diagnostic exporter remains v1.
+GitHub's official status-expression documentation was retrieved over verified
+HTTPS; the local condition model is not proof of actual hosted scheduling.
+
+Validation on the existing Windows host:
+
+-14new workflow test methods passed twice, covering256modeled combinations.
+ 52unchanged ProductionWorkflowContractTests and54Windows-local custody tests
+ passed. The54Windows passes do not establish Linux acceptance.
+-The related Python selection was **375 =371passed/4skipped**. Adding one real
+ explicit dotnet test command increased the strict no-restore inventory from27
+ to28: exactly three equality expectations were maintained, not relaxed. Two
+ added negative mutations prove removal of --no-restore and addition of a
+ restore-enabling override on the supplemental step are both rejected. The
+ validator and all other original test assertions remain unchanged.
+-The first proposed design was rejected by the existing C# no-if assertion,
+ adding one Unit failure. It was not uploaded and that assertion was not edited.
+ Initial parser correction, expected-red results, the rejected design's full
+ regression, and v2's three stale-inventory failures remain recorded separately;
+ they are not passing current-input evidence.
+-Strict `--locked-mode --force` restore, Release build, formatting,19applicable
+ Gates, actionlint, offline strict zizmor and23-project direct/transitive NuGet
+ audit passed; zero vulnerable rows were returned. The final phase contains33
+ command records, with71records across retained phases. All1281final source
+ inputs were compared with the build, with no mutation during any command.
+ The23lockfiles, protected sources and Replay tuple remain unchanged.
+-Full Unit remains **5993 =5974passed/14failed/5skipped**. The unchanged selected
+ Integration suite remains **1429 =909passed/520skipped**. Raw test-name/outcome/
+ error-message multisets match505 exactly; the full-suite failure exit remains.
+ The unchanged v1 projection matches raw TRX hashes, byte lengths and result
+ multiplicities. ParentSHA/506/3 are synthetic local coordinates, not hosted
+ provenance or authority.
+
+A fresh read at2026-09-08T00:49:47.409653Z found hosted505
+run34172634960/attempt1 still in progress, not accepted. This workflow correction
+does not fix the protected failures or testhost abort, establish disk recovery,
+size workload reserves, or complete actual Linux custody acceptance. Prior495/
+498allocation incidents, earlier broader Python/WindowsTLS failures, disabled
+private-repository code scanning, and real GitHub/Azure/Kubernetes/SQL/OIDC/
+Sigstore/GHCR acceptance remain unresolved. Denied and parked scopes remain
+untouched; only CRM integration is paused.
+
+Source history remains in GitHub through reviewed nondefault branch pushes;
+one active checkout and Git metadata remain locally. All generated evidence
+stays in the existing classified archive. No user/unknown files were moved or
+deleted, and no source snapshots or duplicate checkout were created.
+
+**Overall: repository/local contract NOT passed; live production acceptance pending.**
+
+## Previous local verification: round505
 
 Round505 adds **non-destructive CI storage reserve admission**, prompted by an
 actual hosted runner failure, not an inferred SQL schema correction. Hosted501
