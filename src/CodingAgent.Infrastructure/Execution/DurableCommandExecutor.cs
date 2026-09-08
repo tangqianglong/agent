@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using CodingAgent.Application.Abstractions;
 using CodingAgent.Application.ActionJournal;
 using CodingAgent.Application.Configuration;
@@ -21,6 +22,17 @@ public sealed class DurableCommandExecutor : IDurableCommandExecutor
     private const short NodeSchemaVersion = 5;
     private const short CommandEnvironmentSchemaVersion = 2;
     private static readonly TimeSpan DefaultExternalCleanupTimeout = TimeSpan.FromSeconds(20);
+    // Receipt v2 is a closed shape: a matching hash does not make missing or ambiguous fields evidence.
+    private static readonly JsonSerializerOptions ReceiptJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = false,
+        NumberHandling = JsonNumberHandling.Strict,
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
+        AllowDuplicateProperties = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
     private static readonly ICommandAuthorizationPolicy DefaultAuthorizationPolicy =
         new ConfiguredCommandAuthorizationPolicy(new AgentCommandAuthorizationOptions());
 
@@ -947,7 +959,7 @@ public sealed class DurableCommandExecutor : IDurableCommandExecutor
         {
             receipt = JsonSerializer.Deserialize<CommandResultReceiptV2>(
                 snapshot.ReceiptJson,
-                new JsonSerializerOptions(JsonSerializerDefaults.Web))
+                ReceiptJsonOptions)
                 ?? throw new JsonException("Receipt JSON was null.");
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException)

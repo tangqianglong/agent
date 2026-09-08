@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T05:12:06.286391+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T05:29:21.423683+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,73 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round517
+## Latest local verification: round518
+
+Verification observed 2026-09-08T05:29:21.423683+00:00. This revision hardens durable command receipt
+restoration in both Observed and Verified paths. A matching self-hash previously
+allowed permissive JSON restoration to synthesize missing values, including
+Succeeded=0, or accept ambiguous/coerced fields before verification and cleanup.
+
+- Require all16v2constructor members, including explicit nullable members;
+  reject null nonnullable members, unknown/duplicate/miscased fields and quoted
+  numeric values. Use native camelCase, case-sensitive, strict-number options
+  with required-constructor and nullability enforcement. A private shared
+  restore-only options instance replaces per-call Web defaults. Malformed
+  receipts fail with the existing typed integrity parse error before Verify,
+  dispatch, reconciliation, external cleanup or manual-recovery mutation.
+- CanonicalJsonV1 emission, its existing newline normalization, receipt v2,
+  Node/v5, environment/v2 and Replay are unchanged. Positive controls cover all
+  six result statuses, zero and long duration values, explicit nullable nulls,
+  counters, output text, whitespace and reversed member order. Six normal
+  first-dispatch cases verify exact current canonical receipt bytes/hash/schema.
+- 214additive cases: corrected executable red214=84passed/130failed against
+  unchanged production;114malformed cases returned without any exception,
+  while16failed the expected parse-boundary assertion because older downstream
+  checks rejected them instead. Final214passed; combined target358passed
+  twice, with all existing durable-command contracts included and unchanged.
+  The184malformed cases span all16fields and both restoration states; assertions
+  check exact typed failure, unchanged stored snapshot, self-consistent hash,
+  and absence of subsequent authority/cleanup actions.
+- Initial executable red214=54passed/160failed included30positive fixture
+  mismatches: the test incorrectly expected CRLF after the unchanged canonical
+  emitter normalized it to LF. Only the stderr test datum was changed to LF;
+  no assertions were removed or changed. Tests were refrozen, rebuilt and the
+  corrected red run completed BEFORE production changes. Both raw runs remain.
+  Existing test fixture only becomes partial; inherited bodies/assertions are
+  byte-unchanged. No inherited exclusions, renaming or outcome remapping.
+- Full Unit6282=6263passed/14failed/5skipped; selected Integration1532=
+  1005passed/527skipped. Every inherited raw name/outcome/error multiplicity
+  matches517exactly; only the214additive rows are separated and verified.
+  The full suite STILL FAILS. Python375=371passed/4skipped; Windows-local
+  artifact custody54passed. Strict --locked-mode --force restore, Release
+  build, verify-only format,19Gates, actionlint and offline strict zizmor pass.
+  Direct/transitive NuGet audit covers23projects with zero vulnerable rows;
+  all23lockfiles and protected/denied/parked scopes remain unchanged.
+- All1296source inputs match across31final-phase commands, with the full-suite
+  failure retained. Diagnostic exporter v1 is unchanged; raw TRX hashes,
+  lengths and result multiplicity match its projection. parentSHA/518/1 are
+  synthetic local coordinates, NOT hosted provenance. Status is the sole
+  post-validation source change; five post-status checks are recorded separately.
+
+Original default-TLS HTTPS retrieval of dotnet/runtime JsonSerializerOptions and
+Microsoft required-property/nullability documentation succeeded; hashes/lengths
+are retained. Installed10.0.11reference-pack APIs were also checked; executable
+local tests establish behavior. Upstream main is not installed-source provenance.
+This change validates structure, NOT authentication of an unkeyed receipt hash,
+resistance to arbitrary store compromise, complete result-semantic validation,
+or SQL/live-production acceptance. The current complete v2emitter is unchanged.
+
+No SQL/CRM access, live acceptance, infrastructure installation, hosted inspection
+or manual workflow operations, account-blocker workaround, main merge, release
+or deployment. One checkout, classified validation outputs, no versioned source
+copies/ZIPs, duplicate checkout, backups or user-file cleanup. Reviewed nondefault
+source publication stores progress, not production acceptance. Inherited14local
+failures, hosted SQL CREATE OS31, CHECK/permission failures, account startup
+blocker and all real external acceptance remain unresolved.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round517
 
 Verification observed 2026-09-08T05:12:06.286391+00:00. This revision rejects incomplete and malformed
 Docker inspect observations in the live durable-command capture reconciliation

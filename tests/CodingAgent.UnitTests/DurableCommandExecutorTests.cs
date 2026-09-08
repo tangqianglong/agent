@@ -17,7 +17,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 namespace CodingAgent.UnitTests;
 
 [Collection(DurableCommandTelemetryCollection.Name)]
-public sealed class DurableCommandExecutorTests : IAsyncLifetime
+public sealed partial class DurableCommandExecutorTests : IAsyncLifetime
 {
     public Task InitializeAsync() => AwaitReconciliationPublicationAsync();
     public Task DisposeAsync() => AwaitReconciliationPublicationAsync();
