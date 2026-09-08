@@ -682,7 +682,8 @@ public sealed class SqlServerAgentJobLeaseResponseProtocolTests
         {
             Assert.Contains("BeginTransactionAsync", method, StringComparison.Ordinal);
             Assert.Contains("command.Transaction = transaction", method, StringComparison.Ordinal);
-            Assert.Contains("CommandBehavior.Default", method, StringComparison.Ordinal);
+            Assert.Contains("ExecutePayloadReaderAsync(command, cancellationToken)", method, StringComparison.Ordinal);
+            Assert.DoesNotContain("command.ExecuteReaderAsync", method, StringComparison.Ordinal);
             Assert.Contains("ReadAgentJobLeaseClaimResponseAsync", method, StringComparison.Ordinal);
             Assert.Contains("ValidateAgentJobLeaseClaimContext", method, StringComparison.Ordinal);
             Assert.Contains("MaterializeClaimedLeaseAsync", method, StringComparison.Ordinal);
@@ -699,6 +700,11 @@ public sealed class SqlServerAgentJobLeaseResponseProtocolTests
                 method.IndexOf("CommitAsync", StringComparison.Ordinal));
             foreach (var alias in aliases) Assert.Contains(alias, method, StringComparison.Ordinal);
         }
+
+        var payloadExecution = ExtractMethod(source, "    internal static Task<DbDataReader> ExecutePayloadReaderAsync(");
+        Assert.Contains("command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, cancellationToken)", payloadExecution, StringComparison.Ordinal);
+        Assert.DoesNotContain("CommandBehavior.Default", payloadExecution, StringComparison.Ordinal);
+        Assert.DoesNotContain("CommandBehavior.SingleResult", payloadExecution, StringComparison.Ordinal);
 
         var renewal = ExtractMethod(
             source,

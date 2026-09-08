@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T10:26:12.318343+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T10:51:27.873637+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,59 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round529 — SQL job/event payload byte admission
+## Latest local verification: round530 — sequential SQL payload reader contract
+
+- Observed 2026-09-08T10:51:27.873637+00:00; source baseline2fa043c6 on the existing
+  nondefault branch. All eight payload-returning SQL command sites now use one
+  helper with exactly SequentialAccess and the original cancellation token.
+  Snapshot/job/event loads and three lease claims are covered; no Default
+  fallback, SingleRow/SingleResult/CloseConnection flags or nonpayload reader
+  behavior changes. This supplies a documented provider streaming prerequisite,
+  not measured live SqlClient/network/RSS acceptance.
+- Fixed backward column access: the lease response no longer pre-scans nulls
+  through ordinal10 then returns to0. Each required/null/value read consumes
+  its column before moving on. Owner and both idempotency helpers cache each
+  nullable scalar in order. Payload TextReaders dispose before later columns,
+  rows or result sets; caller reader/command/transaction ownership is unchanged.
+  Existing strict byte caps, serializer bytes, row authority, owner/hash/status/
+  fencing/lineage/cardinality admission and Replay remain unchanged. All raw SQL
+  strings, schema, procedures and transaction policy are byte unchanged.
+- Frozen pre-implementation reader-contract tests:38, with27 expected red
+  access/disposal failures and11 healthy controls; all528 inherited related
+  cases passed during red. After the fix,599 related cases passed twice:
+  71 new (38 frozen plus33 supplemental),528 inherited. Every target row is
+  inside the unchanged canonical full selection. The frozen file did not
+  change after red;46 inherited healthy projection labels/hashes remain exact.
+- Initial supplemental fixture build failed on Component.Disposed name hiding
+  and the xUnit Func<Task> assertion overload. Only that new fixture was fixed
+  before its first green freeze; the failed build is retained. One inherited
+  source assertion was explicitly strengthened from Default to the tested
+  helper and exact SequentialAccess, retaining all transaction/cardinality
+  assertions. All other inherited test/source bytes are unchanged.
+- Strict locked force restore, Release build and verify-only formatting passed;
+  build0 warnings/errors.23-project NuGet direct/transitive vulnerability audit
+  returned no vulnerable rows;23 lockfiles unchanged. Unit6840=6821 passed,
+  14 failed,5 NotExecuted. Selected Integration2174=1647 passed,527 NotExecuted.
+  Removing only71 separately verified additive rows leaves every inherited
+  raw test name/outcome/error multiplicity identical to529. No exclusions,
+  renames, suppressed failures or full-suite acceptance.
+-19 Gates, actionlint/offline strict zizmor passed. Python375=371 passed and
+  4 skipped; Windows local custody54 passed. 1321 source inputs matched
+  across31 final commands. Diagnostic raw hashes/lengths/result multiplicities
+  matched; parentSHA/530/1 coordinates are SYNTHETIC LOCAL, not hosted provenance.
+- Dedicated live SQL streaming, connection reuse, rollback and cancellation
+  acceptance remain pending. Provider disposal/draining is not an end-to-end
+  I/O/time budget; single-token allocations, aggregate export/event batches,
+  concurrency and RSS remain open. Multiply-invalid rows may report an earlier
+  ordinal defect rather than a later pre-scanned null; invalid data is never
+  skipped or normalized. See [SQL payload limits](SQL_JOB_PAYLOAD_LIMITS.md).
+  No main merge, force, tag, signing, release, deployment, hosted manual run,
+  account/billing/permission or TLS/credential workaround. Only CRM integration
+  is paused. No source snapshot, duplicate checkout or user-file cleanup.
+
+**repository/local contract NOT passed; live production acceptance pending**
+
+## Earlier local verification: round529 — SQL job/event payload byte admission
 
 - Observed 2026-09-08T10:26:12.318343+00:00; source baseline97a37220 on the existing nondefault branch.
   Added constructor-captured job/event UTF-8 byte limits (defaults8,000,000 and

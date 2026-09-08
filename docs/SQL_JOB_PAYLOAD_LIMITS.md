@@ -66,10 +66,31 @@ No such live inventory, repair, migration or rollout was performed by this round
 
 ## Explicit remaining resource limits
 
-`CommandBehavior.SequentialAccess` is deliberately **not** enabled in this
-change. GetTextReader alone does not bound SqlClient/network buffering. Microsoft
-SqlClient streaming guidance requires SequentialAccess for network streaming;
-a safe follow-up must review ordinal access and prove behavior on live SQL.
+Round529 deliberately left `CommandBehavior.SequentialAccess` disabled.
+Round530 supplies that missing streaming prerequisite through a single tested
+execution helper: exactly SequentialAccess, the original cancellation token,
+no Default retry and no SingleRow/SingleResult/CloseConnection flags. All eight
+payload-returning command sites use it: two snapshot queries, single-job load,
+three lease claims, event paging and recent-event load. Nonpayload response
+readers, SQL text, schema, procedures and transaction policy remain unchanged.
+
+The lease protocol now checks null and consumes each required value before
+advancing its ordinal. Owner and both idempotency helpers likewise cache each
+nullable scalar before accessing the next column. Payload text readers are
+consumed through the existing strict byte envelope and disposed before later
+columns or result sets. Structured authority, fencing, canonical hashes, lineage
+and complete result-set/cardinality validation still fail closed. A row with
+multiple independent defects may report an earlier-column defect instead of a
+later null detected by the old pre-scan; no invalid row becomes accepted.
+
+GetTextReader without SequentialAccess could still permit whole-LOB buffering.
+Enabling the documented flag is not proof of a measured provider/network/RSS
+bound: dedicated live SqlClient/SQL tests remain pending, including cancellation,
+mid-stream faults, connection reuse and rollback after oversized lease payloads.
+The local strict-reader and recording-command doubles verify application access
+order, disposal, exact flags and propagation, not actual network behavior.
+Reader disposal/draining and transaction rollback still depend on the provider;
+this change supplies no end-to-end I/O or completion-time budget.
 
 JsonSerializer's stream overload may flush between values, but a single large
 token can require scratch allocation beyond the wire cap. The final UTF-16
@@ -91,6 +112,15 @@ invalid strings at runtime. The lease exception expectation was corrected to
 the pre-existing InvalidDataException contract, not by changing production.
 All failed attempts remain in classified local evidence; no supplemental
 pre-implementation red or network-streaming/RSS acceptance is claimed.
+
+Round530 adds 38 pre-implementation frozen reader-contract cases:27 failed on
+the original access/disposal sequence and11 healthy controls passed.33 additional
+command/owner/idempotency/wiring cases supplement them; an initial fixture build
+failed on Component.Disposed name hiding and the xUnit synchronous-guard overload.
+Only the new supplemental fixture was corrected before its first green freeze.
+The existing lease source assertion was strengthened from Default to the tested
+helper and exact SequentialAccess; no cardinality or transaction assertion was
+removed. These are local contracts, not live database or full-suite acceptance.
 
 Replay tuple remains:
 `openai-transport/v8 | semantic-kernel-json/v10 | bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec`.

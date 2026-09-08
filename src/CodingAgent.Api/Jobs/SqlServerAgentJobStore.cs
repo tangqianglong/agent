@@ -271,7 +271,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             if (startupOnly)
                 AddTerminalStatusParameters(command);
 
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            await using var reader = await ExecutePayloadReaderAsync(command, cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
                 var jobId = reader.GetGuid(0);
@@ -282,7 +282,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                     reader.GetByte(3),
                     await ReadPayloadAsync(reader, 4, jobId, sequence: null, cancellationToken),
                     reader.GetBoolean(5),
-                    reader.IsDBNull(6) ? null : reader.GetDateTimeOffset(6),
+                    reader.IsDBNull(6) ? null : reader.GetFieldValue<DateTimeOffset>(6),
                     reader.IsDBNull(7) ? null : reader.GetGuid(7));
                 jobs.Add(jobId, new AgentJobSnapshot(job, [])
                 {
@@ -327,7 +327,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 AddTerminalStatusParameters(command);
             }
 
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            await using var reader = await ExecutePayloadReaderAsync(command, cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
             {
                 var jobId = reader.GetGuid(0);
@@ -361,7 +361,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 WHERE JobId = @JobId;
                 """;
             AddJobId(command, jobId);
-            await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+            await using var reader = await ExecutePayloadReaderAsync(command, cancellationToken);
             if (await reader.ReadAsync(cancellationToken))
             {
                 owner = ReadOwner(reader, 0, 1, jobId);
@@ -371,7 +371,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                     reader.GetByte(2),
                     await ReadPayloadAsync(reader, 3, jobId, sequence: null, cancellationToken),
                     reader.GetBoolean(4),
-                    reader.IsDBNull(5) ? null : reader.GetDateTimeOffset(5),
+                    reader.IsDBNull(5) ? null : reader.GetFieldValue<DateTimeOffset>(5),
                     reader.IsDBNull(6) ? null : reader.GetGuid(6));
                 idempotency = ReadIdempotency(reader, 7, 8);
                 decisionIdempotency = ReadDecisionIdempotency(reader, 9, 10);
@@ -1029,9 +1029,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                     Value = leaseDurationMilliseconds
                 });
 
-                await using var reader = await command.ExecuteReaderAsync(
-                    CommandBehavior.Default,
-                    cancellationToken);
+                await using var reader = await ExecutePayloadReaderAsync(command, cancellationToken);
                 response = await ReadAgentJobLeaseClaimResponseAsync(reader, cancellationToken, _maxJobPayloadUtf8Bytes);
             }
 
@@ -1408,9 +1406,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 command.Parameters.Add(CreateLeaseOwnerParameter(leaseOwner));
                 command.Parameters.Add(new SqlParameter("@LeaseDurationMilliseconds", SqlDbType.Int) { Value = leaseDurationMilliseconds });
 
-                await using var reader = await command.ExecuteReaderAsync(
-                    CommandBehavior.Default,
-                    cancellationToken);
+                await using var reader = await ExecutePayloadReaderAsync(command, cancellationToken);
                 response = await ReadAgentJobLeaseClaimResponseAsync(reader, cancellationToken, _maxJobPayloadUtf8Bytes);
             }
 
@@ -1524,9 +1520,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 command.Parameters.Add(CreateLeaseOwnerParameter(leaseOwner));
                 command.Parameters.Add(new SqlParameter("@LeaseDurationMilliseconds", SqlDbType.Int) { Value = leaseDurationMilliseconds });
 
-                await using var reader = await command.ExecuteReaderAsync(
-                    CommandBehavior.Default,
-                    cancellationToken);
+                await using var reader = await ExecutePayloadReaderAsync(command, cancellationToken);
                 response = await ReadAgentJobLeaseClaimResponseAsync(reader, cancellationToken, _maxJobPayloadUtf8Bytes);
             }
 
@@ -2127,6 +2121,14 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         }
     }
 
+    internal static Task<DbDataReader> ExecutePayloadReaderAsync(
+        DbCommand command,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        return command.ExecuteReaderAsync(CommandBehavior.SequentialAccess, cancellationToken);
+    }
+
     internal static async Task<AgentJobLeaseClaimResponse?> ReadAgentJobLeaseClaimResponseAsync(
         DbDataReader reader,
         CancellationToken cancellationToken,
@@ -2159,14 +2161,17 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             return null;
         }
 
-        for (var ordinal = 0; ordinal <= 10; ordinal++)
-            EnsureSqlResponseValue(reader, responseName, ordinal);
-
+        // SequentialAccess requires consuming each value before advancing its ordinal.
+        EnsureSqlResponseValue(reader, responseName, 0);
         var jobId = reader.GetGuid(0);
         AgentResourceOwner owner;
         try
         {
-            owner = new AgentResourceOwner(reader.GetString(1), reader.GetString(2));
+            EnsureSqlResponseValue(reader, responseName, 1);
+            var tenantHash = reader.GetString(1);
+            EnsureSqlResponseValue(reader, responseName, 2);
+            var principalHash = reader.GetString(2);
+            owner = new AgentResourceOwner(tenantHash, principalHash);
         }
         catch (ArgumentException exception)
         {
@@ -2175,7 +2180,9 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 $"resource owner hashes must be canonical lowercase SHA-256 values: {exception.Message}");
         }
 
+        EnsureSqlResponseValue(reader, responseName, 3);
         var statusValue = reader.GetByte(3);
+        EnsureSqlResponseValue(reader, responseName, 4);
         string payload;
         try
         {
@@ -2186,11 +2193,17 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         {
             throw InvalidSqlResponse(responseName, "Payload exceeds its UTF-8 byte limit or contains invalid text.");
         }
+        EnsureSqlResponseValue(reader, responseName, 5);
         var leaseOwner = reader.GetString(5);
+        EnsureSqlResponseValue(reader, responseName, 6);
         var previousFencingToken = reader.GetInt64(6);
+        EnsureSqlResponseValue(reader, responseName, 7);
         var fencingToken = reader.GetInt64(7);
+        EnsureSqlResponseValue(reader, responseName, 8);
         var leaseIssuedAt = reader.GetFieldValue<DateTimeOffset>(8);
+        EnsureSqlResponseValue(reader, responseName, 9);
         var leaseExpiresAt = reader.GetFieldValue<DateTimeOffset>(9);
+        EnsureSqlResponseValue(reader, responseName, 10);
         var cancellationRequested = reader.GetBoolean(10);
         var parentJobId = reader.IsDBNull(11) ? null : (Guid?)reader.GetGuid(11);
         var decisionKeyHash = reader.IsDBNull(12) ? null : reader.GetString(12);
@@ -3867,7 +3880,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         command.Parameters.Add(new SqlParameter("@AfterSequence", SqlDbType.BigInt) { Value = afterSequence });
         if (maxCount.HasValue)
             command.Parameters.Add(new SqlParameter("@MaxCount", SqlDbType.Int) { Value = maxCount.Value });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await ExecutePayloadReaderAsync(command, cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
             var sequence = reader.GetInt64(0);
@@ -3902,7 +3915,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             """;
         AddJobId(command, jobId);
         command.Parameters.Add(new SqlParameter("@MaxCount", SqlDbType.Int) { Value = maxCount });
-        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        await using var reader = await ExecutePayloadReaderAsync(command, cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
             var sequence = reader.GetInt64(0);
@@ -4292,19 +4305,19 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     }
 
     private static AgentResourceOwner ReadOwner(
-        SqlDataReader reader,
+        DbDataReader reader,
         int tenantOrdinal,
         int principalOrdinal,
         Guid jobId)
     {
-        if (reader.IsDBNull(tenantOrdinal) || reader.IsDBNull(principalOrdinal))
+        var tenantHash = reader.IsDBNull(tenantOrdinal) ? null : reader.GetString(tenantOrdinal);
+        var principalHash = reader.IsDBNull(principalOrdinal) ? null : reader.GetString(principalOrdinal);
+        if (tenantHash is null || principalHash is null)
             throw new InvalidOperationException($"SQL agent job {jobId} has no resource owner.");
 
         try
         {
-            return new AgentResourceOwner(
-                reader.GetString(tenantOrdinal),
-                reader.GetString(principalOrdinal));
+            return new AgentResourceOwner(tenantHash, principalHash);
         }
         catch (ArgumentException exception)
         {
@@ -4315,18 +4328,16 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     }
 
     private static AgentJobIdempotency? ReadIdempotency(
-        SqlDataReader reader,
+        DbDataReader reader,
         int keyHashOrdinal,
         int requestHashOrdinal)
     {
-        var keyHashIsNull = reader.IsDBNull(keyHashOrdinal);
-        var requestHashIsNull = reader.IsDBNull(requestHashOrdinal);
-        if (keyHashIsNull && requestHashIsNull) return null;
-        if (keyHashIsNull || requestHashIsNull)
+        var keyHash = reader.IsDBNull(keyHashOrdinal) ? null : reader.GetString(keyHashOrdinal);
+        var requestHash = reader.IsDBNull(requestHashOrdinal) ? null : reader.GetString(requestHashOrdinal);
+        if (keyHash is null && requestHash is null) return null;
+        if (keyHash is null || requestHash is null)
             throw new InvalidOperationException("SQL agent job contains incomplete idempotency metadata.");
 
-        var keyHash = reader.GetString(keyHashOrdinal);
-        var requestHash = reader.GetString(requestHashOrdinal);
         if (!IsSha256Hex(keyHash) || !IsSha256Hex(requestHash))
             throw new InvalidOperationException(
                 "SQL agent job idempotency metadata must contain lowercase SHA-256 hex digests.");
@@ -4335,18 +4346,16 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     }
 
     private static AgentJobDecisionIdempotency? ReadDecisionIdempotency(
-        SqlDataReader reader,
+        DbDataReader reader,
         int keyHashOrdinal,
         int requestHashOrdinal)
     {
-        var keyHashIsNull = reader.IsDBNull(keyHashOrdinal);
-        var requestHashIsNull = reader.IsDBNull(requestHashOrdinal);
-        if (keyHashIsNull && requestHashIsNull) return null;
-        if (keyHashIsNull || requestHashIsNull)
+        var keyHash = reader.IsDBNull(keyHashOrdinal) ? null : reader.GetString(keyHashOrdinal);
+        var requestHash = reader.IsDBNull(requestHashOrdinal) ? null : reader.GetString(requestHashOrdinal);
+        if (keyHash is null && requestHash is null) return null;
+        if (keyHash is null || requestHash is null)
             throw new InvalidOperationException("SQL agent job contains incomplete decision idempotency metadata.");
 
-        var keyHash = reader.GetString(keyHashOrdinal);
-        var requestHash = reader.GetString(requestHashOrdinal);
         if (!IsSha256Hex(keyHash) || !IsSha256Hex(requestHash))
         {
             throw new InvalidOperationException(
