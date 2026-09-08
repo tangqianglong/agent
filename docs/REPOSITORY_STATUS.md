@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-07 UTC (latest verification observed 2026-09-07T23:53:41.532277+00:00).
+Updated: 2026-09-08 UTC (latest verification observed 2026-09-08T00:11:15.515238+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,78 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round504
+## Latest local verification: round505
+
+Round505 adds **non-destructive CI storage reserve admission**, prompted by an
+actual hosted runner failure, not an inferred SQL schema correction. Hosted501
+run34168659255/attempt1, job101884633260 reports `No space left on device` while
+writing its runner diagnostic log. Its completed/failure parent still exposes
+nonterminal child steps and no artifacts. One verified, credential-free signed
+log read returned404; it was not retried or routed through another transport.
+Actual failing SQL CHECK definitions remain unavailable.
+
+The production-validation workflow now checks workspace, runner temporary and
+Docker data-root filesystems before restore, before mandatorySQL tests, after
+those tests even on failure, and before image builds. The Docker root comes from
+`docker info`, not a guessed path. Each role must expose at least **1GiB available
+bytes and10000available inodes**. The check uses caller-available counts rather
+than root-reserved free capacity; missing paths, unavailable/invalid counters or
+insufficient reserves fail closed. It emits only role labels, numeric counters,
+phase/status and UTC time, not paths or OS exception details. The stdlib-only
+helper does not delete files, remove databases, allocate a reserve, suppress a
+failure, resize a runner, change permissions, or alter SQL fixtures. Existing
+mandatorySQL selection, always-on diagnostic projection/upload and direct/transitive
+NuGet audit remain intact. The diagnostic exporter remains unchanged at v1.
+
+**These floors are an early rejection policy, not measured workload sizing.**
+They neither bound within-phase growth nor supervise running test processes;
+this change cannot guarantee that the runner avoids ENOSPC, finishes uploading
+evidence, or has recovered from the observed incident. Linux filesystem counters
+were simulated in local tests, not measured on a hosted Linux runner. A real CLI
+invocation on this Windows host separately rejected unavailable statvfs data.
+
+Validation on the existing Windows host:
+
+-22new unittest methods passed twice; the related Python workflow selection was
+  **359 =355passed/4skipped**. Coverage includes exact and just-below byte/inode
+  floors, reserved-block distinction, each required role, missing/invalid/unknown
+  data, sanitized CLI failures, read-only canaries and required workflow wiring.
+  Initial test collection hit one quote-escaping SyntaxError; that record is
+  retained. Only the quote syntax was corrected before refreezing tests and
+  implementation. The corrected absent-implementation red had18missing-module
+  errors and5missing-checkpoint subtest failures across22methods; it is not a
+  reproduction of actual disk exhaustion. No existing test expectation changed.
+-Strict `--locked-mode --force` restore, Release build, formatting,19applicable
+  Gates and23-project direct/transitive vulnerability audit passed, with zero
+  vulnerable rows.31command records and1280source inputs were compared; every
+  command preserved its input bytes. Corrected tests remained frozen. The23locks,
+  protected sources and Replay tuple are unchanged.
+-Full Unit remains **5993 =5974passed/14failed/5skipped**. The unchanged selected
+  Integration suite remains **1429 =909passed/520skipped**. Raw test-name/outcome/
+  error-message multisets exactly match504, including all14inherited protected
+  catalog failures. Full-suite failure exits were not suppressed. The unchanged
+  v1 projection matches raw TRX hashes, lengths and result multiplicities;
+  parentSHA/505/1 are synthetic local coordinates, not hosted provenance.
+
+A separate fresh observation of hosted504 run34171572520/attempt1 shows failure:
+mandatorySQL tests failed, diagnostic projection/upload succeeded, protected
+Linux custody tests were skipped and their evidence upload failed. Three
+artifacts are listed. Its mandatory-job annotations do not report ENOSPC; that
+absence does not establish a disk fix. Those artifacts/logs have not been
+retrieved in this round, so no serialized SQL definition or new failure cause is
+claimed. Code scanning remains unenabled; no repository settings were changed.
+
+Prior495/498 allocation incidents, earlier fullPython4324/84failures/243errors/
+46skips,24WindowsTLS failures and real GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/
+GHCR acceptance remain unresolved. Denied and parked scopes are unchanged.
+Source versions stay in GitHub through reviewed nondefault branch pushes; one
+active checkout remains. All generated output stays in the existing classified
+archive. No user files, unknown directories or existing archives were moved or
+deleted, and no source snapshots or duplicate checkout were created.
+
+**Overall: repository/local contract NOT passed; live production acceptance pending.**
+
+## Previous local verification: round504
 
 Verification observed 2026-09-07T23:53:41.532277+00:00. This revision closes a full semantic-source
 admission gap: prompt indexing counts truncated display text, whereas Roslyn

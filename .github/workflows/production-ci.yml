@@ -203,6 +203,15 @@ jobs:
           echo "Local Docker registry did not become reachable within 60 seconds." >&2
           exit 1
 
+      - name: Test CI storage reserve admission
+        run: python3 -m unittest tools.ci.tests.test_ci_storage_reserve
+
+      - name: Check CI storage reserve before restore
+        run: >-
+          python3 tools/ci/check_ci_storage_reserve.py --phase before-restore
+          --workspace "${GITHUB_WORKSPACE}" --runner-temp "${RUNNER_TEMP}"
+          --docker-root "$(docker info --format '{{.DockerRootDir}}')"
+
       - name: Prepare fresh NuGet restore caches
         run: |
           set -euo pipefail
@@ -386,6 +395,12 @@ jobs:
       - name: Test mandatory diagnostic export boundaries
         run: python3 -m unittest tools.ci.tests.test_mandatory_test_diagnostics
 
+      - name: Check CI storage reserve before mandatory SQL tests
+        run: >-
+          python3 tools/ci/check_ci_storage_reserve.py --phase before-mandatory-sql
+          --workspace "${GITHUB_WORKSPACE}" --runner-temp "${RUNNER_TEMP}"
+          --docker-root "$(docker info --format '{{.DockerRootDir}}')"
+
       - name: Run all tests with mandatory SQL integration
         id: mandatory_sql_tests
         env:
@@ -396,6 +411,13 @@ jobs:
           --logger "console;verbosity=minimal"
           --logger trx
           --results-directory artifacts/mandatory-sql-tests/raw
+
+      - name: Check CI storage reserve after mandatory SQL tests
+        if: always() && (steps.mandatory_sql_tests.outcome == 'success' || steps.mandatory_sql_tests.outcome == 'failure')
+        run: >-
+          python3 tools/ci/check_ci_storage_reserve.py --phase after-mandatory-sql
+          --workspace "${GITHUB_WORKSPACE}" --runner-temp "${RUNNER_TEMP}"
+          --docker-root "$(docker info --format '{{.DockerRootDir}}')"
 
       # Failed tests remain failed. Raw TRX can contain arguments/errors; upload only the projection.
       - name: Project mandatory test diagnostics without private payloads
@@ -556,6 +578,12 @@ jobs:
 
       - name: Validate immutable Ubuntu snapshot package contract
         run: python3 tools/ci/validate_ubuntu_snapshot_contract.py .
+
+      - name: Check CI storage reserve before image builds
+        run: >-
+          python3 tools/ci/check_ci_storage_reserve.py --phase before-image-build
+          --workspace "${GITHUB_WORKSPACE}" --runner-temp "${RUNNER_TEMP}"
+          --docker-root "$(docker info --format '{{.DockerRootDir}}')"
 
       - name: Build immutable sandbox image for Docker acceptance
         run: |
