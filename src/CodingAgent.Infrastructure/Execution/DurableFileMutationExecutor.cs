@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using CodingAgent.Application.Abstractions;
 using CodingAgent.Application.ActionJournal;
 using CodingAgent.Infrastructure.Projects;
@@ -19,6 +20,17 @@ public sealed class DurableFileMutationExecutor(
     private const string ObservationType = "file.result";
     private const string ReceiptContractV1 = "file-result-receipt/v1";
     private const string ReceiptContractV2 = "file-result-receipt/v2";
+    // A matching hash cannot authorize physical recovery from missing or ambiguous receipt fields.
+    private static readonly JsonSerializerOptions ReceiptJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = false,
+        NumberHandling = JsonNumberHandling.Strict,
+        RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
+        AllowDuplicateProperties = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
 
     public async Task<DurableFileMutationResult> ExecuteAsync(
         DurableFileMutationRequest request,
@@ -878,14 +890,13 @@ public sealed class DurableFileMutationExecutor(
         FileMutationReceiptData receipt;
         try
         {
-            var options = new JsonSerializerOptions(JsonSerializerDefaults.Web);
             receipt = request.ReceiptSchemaVersion switch
             {
                 DurableFileMutationContractVersions.ReceiptSchemaVersion =>
-                    ToReceiptData(JsonSerializer.Deserialize<FileMutationReceiptV1>(snapshot.ReceiptJson, options) ??
+                    ToReceiptData(JsonSerializer.Deserialize<FileMutationReceiptV1>(snapshot.ReceiptJson, ReceiptJsonOptions) ??
                                   throw new JsonException("Receipt JSON was null.")),
                 DurableFileMutationContractVersions.ComparisonAwareReceiptSchemaVersion =>
-                    ToReceiptData(JsonSerializer.Deserialize<FileMutationReceiptV2>(snapshot.ReceiptJson, options) ??
+                    ToReceiptData(JsonSerializer.Deserialize<FileMutationReceiptV2>(snapshot.ReceiptJson, ReceiptJsonOptions) ??
                                   throw new JsonException("Receipt JSON was null.")),
                 _ => throw new JsonException("Unsupported receipt schema.")
             };

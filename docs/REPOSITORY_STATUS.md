@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T05:29:21.423683+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T05:47:38.546706+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,63 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round518
+## Latest local verification: round519 — file receipt recovery authority
+
+- Observed 2026-09-08T05:47:38.546706+00:00; source baseline528f47d on the existing nondefault branch.
+  Strict restore-only JSON options now require the complete current v1/v2
+  file receipt shape before Observed/Verified recovery can obtain a mutation
+  lease or perform physical create/update/delete. Missing, miscased, duplicate,
+  unknown, null nonnullable and incorrectly typed fields are rejected through
+  the existing typed parse-integrity boundary; quoted numerics are not accepted.
+- Canonical emitters, receipt/operation/node versions, identity and Replay are
+  unchanged. Explicit null digests for missing files remain valid, legacy v1
+  comparisons still map to ExactBytes, and all four v2comparison pairs work.
+  No blanket catch, fallback, weakened hash checks or semantic-check removal.
+- 318additive tests use actual first-dispatch receipts and fixture-owned files.
+  Recomputed hashes deliberately reach the parser, rather than the mismatch
+  guard. Executable red318=68passed/250failed against unchanged production:
+  202malformed receipts authorized actual physical changes;48were rejected
+  only by later checks. All32positive controls passed from the first red run.
+  All24focused create/update/delete cases reproduced physical mutation across
+  both schemas and both recovery states. No fixture or assertion correction.
+- Final318passed; combined target338passed twice, including all20inherited
+  file-mutation cases. Rejections assert unchanged physical bytes/existence,
+  directory entries and stored evidence, zero mutation-lease checks, and no
+  dispatch, observation, verification or manual-recovery mutation. Positive
+  controls cover frozen before/after states, zero lengths and nullable digests.
+- Full Unit6600=6581passed/14failed/5skipped; selected Integration1532=
+  1005passed/527skipped. Every inherited raw name/outcome/error multiplicity
+  matches518exactly. The full suite STILL FAILS. Existing test bodies and
+  assertions are byte-unchanged; the shared fixture only becomes partial.
+- Strict --locked-mode --force restore, Release build, verify-only format,
+  19Gates, actionlint and offline strict zizmor passed. NuGet direct/transitive
+  audit:23projects, zero vulnerable rows, all23lockfiles unchanged. Python375=
+  371passed/4skipped; Windows-local artifact custody54passed. All1297source
+  inputs match across31final-phase commands; the full-suite failure is retained.
+  Diagnostic exporter v1 unchanged; raw TRX hashes, lengths and result
+  multiplicity match. parentSHA/519/1 are synthetic LOCAL coordinates, not
+  hosted provenance. Status is the sole post-validation source change;
+  five post-status checks are recorded separately.
+
+This continuation's web tool returned no usable reference text. Round518's
+retained PRIMARY-REFERENCES-UNSEALED.json contains the successful default-TLS
+HTTPS official-source retrieval and installed reference-pack API evidence.
+Upstream main is not installed-source provenance; executable local tests
+establish behavior. This is structural validation, NOT authentication of an
+unkeyed receipt hash, arbitrary-store-compromise resistance or SQL acceptance.
+
+No CRM/SQL access, infrastructure installation, hosted inspection or manual
+workflow operation, account workaround, main merge, release or deployment.
+One checkout, classified generated outputs, no versioned source copies/ZIPs,
+duplicate checkout, binary backups or user-file cleanup. Reviewed nondefault
+publication stores source progress only. All14inherited local failures,
+hosted SQL CREATE OS31/CHECK/permission/cleanup/collation and account startup
+blockers, and real Docker/GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR
+acceptance remain unresolved.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round518
 
 Verification observed 2026-09-08T05:29:21.423683+00:00. This revision hardens durable command receipt
 restoration in both Observed and Verified paths. A matching self-hash previously

@@ -5,7 +5,7 @@ using CodingAgent.Infrastructure.Execution;
 
 namespace CodingAgent.UnitTests;
 
-public sealed class DurableFileMutationExecutorTests : IDisposable
+public sealed partial class DurableFileMutationExecutorTests : IDisposable
 {
     private static readonly Guid JobId = Guid.Parse("51111111-1111-1111-1111-111111111111");
     private static readonly Guid WorkspaceId = Guid.Parse("52222222-2222-2222-2222-222222222222");
