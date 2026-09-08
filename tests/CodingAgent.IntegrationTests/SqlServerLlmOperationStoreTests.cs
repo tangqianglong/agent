@@ -10,7 +10,7 @@ using Microsoft.Data.SqlClient;
 namespace CodingAgent.IntegrationTests;
 
 [Collection(SqlServerAgentJobStoreCollection.Name)]
-public sealed class SqlServerLlmOperationStoreTests(SqlServerAgentJobStoreDatabase database)
+public sealed partial class SqlServerLlmOperationStoreTests(SqlServerAgentJobStoreDatabase database)
 {
     [Fact]
     public void SchemaScript_DefinesLlmTablesBudgetLogicalKeyAndMinimalRuntimePermissions()

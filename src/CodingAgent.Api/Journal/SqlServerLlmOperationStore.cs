@@ -362,6 +362,10 @@ public sealed class SqlServerLlmOperationStore(string connectionString) : ILlmOp
             {
                 incrementBudget.Transaction = transaction;
                 incrementBudget.CommandText = """
+                    DECLARE @AuthorizedDispatchOutput TABLE
+                    (
+                        AuthorizedLlmDispatches int NOT NULL
+                    );
                     UPDATE agent.AgentRunAttempts
                     SET AuthorizedLlmDispatches = AuthorizedLlmDispatches + 1,
                         ReservedLlmInputTokens = ReservedLlmInputTokens + @ReservedInputTokens,
@@ -369,6 +373,7 @@ public sealed class SqlServerLlmOperationStore(string connectionString) : ILlmOp
                         ReservedLlmTotalTokens = ReservedLlmTotalTokens + @ReservedTotalTokens,
                         UpdatedAt = SYSUTCDATETIME()
                     OUTPUT INSERTED.AuthorizedLlmDispatches
+                    INTO @AuthorizedDispatchOutput (AuthorizedLlmDispatches)
                     WHERE RunAttemptId = @RunAttemptId
                       AND LlmTokenAccountingVersion = 1
                       AND MaxLlmDispatches = @MaxLlmDispatches
@@ -379,6 +384,7 @@ public sealed class SqlServerLlmOperationStore(string connectionString) : ILlmOp
                       AND @ReservedInputTokens <= MaxLlmInputTokens - ConsumedLlmInputTokens - ReservedLlmInputTokens
                       AND @ReservedOutputTokens <= MaxLlmOutputTokens - ConsumedLlmOutputTokens - ReservedLlmOutputTokens
                       AND @ReservedTotalTokens <= MaxLlmTotalTokens - ConsumedLlmTotalTokens - ReservedLlmTotalTokens;
+                    SELECT AuthorizedLlmDispatches FROM @AuthorizedDispatchOutput;
                     """;
                 incrementBudget.Parameters.Add(new SqlParameter("@RunAttemptId", SqlDbType.UniqueIdentifier)
                 {

@@ -327,6 +327,15 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
             update.Transaction = transaction;
             update.CommandText = """
                 DECLARE @Now datetimeoffset(7) = SYSUTCDATETIME();
+                DECLARE @RunAttemptOutput TABLE
+                (
+                    RunAttemptId uniqueidentifier NOT NULL,
+                    JobId uniqueidentifier NOT NULL,
+                    AttemptNo int NOT NULL,
+                    RunId uniqueidentifier NOT NULL,
+                    Status tinyint NOT NULL,
+                    FinalizationTargetStatus tinyint NULL
+                );
                 UPDATE r WITH (UPDLOCK, ROWLOCK)
                 SET FinalizationTargetStatus = @TargetStatus,
                     FinalizationStartedAt = COALESCE(r.FinalizationStartedAt, @Now),
@@ -337,6 +346,7 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                     UpdatedAt = @Now
                 OUTPUT inserted.RunAttemptId, inserted.JobId, inserted.AttemptNo, inserted.RunId,
                        inserted.Status, inserted.FinalizationTargetStatus
+                INTO @RunAttemptOutput (RunAttemptId, JobId, AttemptNo, RunId, Status, FinalizationTargetStatus)
                 FROM agent.AgentRunAttempts AS r
                 INNER JOIN agent.AgentJobs AS j ON j.JobId = r.JobId
                 WHERE r.RunAttemptId = @RunAttemptId AND r.JobId = @JobId
@@ -345,6 +355,7 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                        OR r.FinalizationTargetStatus = @ExistingTargetStatus)
                   AND j.LeaseOwner = @LeaseOwner AND j.FencingToken = @FencingToken
                   AND j.LeaseExpiresAt > @Now;
+                SELECT RunAttemptId, JobId, AttemptNo, RunId, Status, FinalizationTargetStatus FROM @RunAttemptOutput;
                 """;
             AddLeaseParameters(update, lease);
             update.Parameters.Add(new SqlParameter("@RunAttemptId", SqlDbType.UniqueIdentifier) { Value = runAttemptId });
@@ -626,6 +637,15 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
             update.Transaction = transaction;
             update.CommandText = """
                 DECLARE @Now datetimeoffset(7) = SYSUTCDATETIME();
+                DECLARE @RunAttemptOutput TABLE
+                (
+                    RunAttemptId uniqueidentifier NOT NULL,
+                    JobId uniqueidentifier NOT NULL,
+                    AttemptNo int NOT NULL,
+                    RunId uniqueidentifier NOT NULL,
+                    Status tinyint NOT NULL,
+                    FinalizationTargetStatus tinyint NULL
+                );
                 UPDATE r WITH (UPDLOCK, ROWLOCK)
                 SET Status = @TargetStatus,
                     FinalizationTargetStatus = @TargetStatus,
@@ -638,12 +658,14 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                     CompletedAt = @Now
                 OUTPUT inserted.RunAttemptId, inserted.JobId, inserted.AttemptNo, inserted.RunId, inserted.Status,
                        inserted.FinalizationTargetStatus
+                INTO @RunAttemptOutput (RunAttemptId, JobId, AttemptNo, RunId, Status, FinalizationTargetStatus)
                 FROM agent.AgentRunAttempts AS r
                 INNER JOIN agent.AgentJobs AS j ON j.JobId = r.JobId
                 WHERE r.RunAttemptId = @RunAttemptId AND r.JobId = @JobId
                   AND r.Status = @ExpectedStatus
                   AND j.LeaseOwner = @LeaseOwner AND j.FencingToken = @FencingToken
                   AND j.LeaseExpiresAt > @Now;
+                SELECT RunAttemptId, JobId, AttemptNo, RunId, Status, FinalizationTargetStatus FROM @RunAttemptOutput;
                 """;
             AddLeaseParameters(update, lease);
             update.Parameters.Add(new SqlParameter("@RunAttemptId", SqlDbType.UniqueIdentifier) { Value = runAttemptId });

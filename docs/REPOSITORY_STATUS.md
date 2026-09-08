@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest verification observed 2026-09-08T00:54:44.160164+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T01:52:33.571511+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,74 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round506
+## Latest local verification: round508
+
+Verification observed 2026-09-08T01:52:33.571511+00:00. This revision changes only the result
+capture of three returning RunAttempts UPDATE statements so they can retain the
+enabled UPDATE deadline trigger. It does not weaken database admission contracts.
+
+The first successful pinned hosted505 download established run34172634960/
+attempt1, mandatory job101895757843, HEAD5f9e65a5a75622fbbbf259a41dd6a1bfc389ff78,
+completed/failure at2026-09-08T01:05:21Z. Its675107-byte diagnostic artifact matched
+the observed SHA256 and size; the2173880-byte raw log was retained. Hosted Unit
+was **5995 =5976passed/15failed/4skipped**, Integration **5233 =4869passed/
+357failed/7skipped**, both run outcomes Failed. Actual production stacks point to
+finalization and LLM authorization returning direct OUTPUT against AgentRunAttempts
+with its enabled AFTER UPDATE trigger. There are21alias plus17direct error-message
+occurrences, not38proven unique tests; the earlier37parsed blocks are not a
+unique-test count either. Raw CHECK definitions were not obtained and no CHECK
+normalization is justified by these diagnostics.
+
+- BeginRunAttemptFinalizationAsync and TransitionRunAttemptAsync now capture the
+  existing six returned columns into a typed table variable and then SELECT the
+  same columns in the same order. AuthorizeDispatchAsync similarly captures the
+  existing integer authorization count. Empty matches remain empty; no independent
+  insert fabricates success. UPDATE assignments, predicates, locks and arithmetic
+  retain their exact normalized pre-edit hashes after removing the new INTO clause.
+- The UPDATE-only deadline trigger, error51045 mapping, serializable commit/
+  rollback code, lease fencing, schema/grants and PrepareRunAttemptAsync INSERT
+  are unchanged. The official Microsoft OUTPUT rule was retrieved over verified
+  HTTPS. Source compatibility checks are not actual SQL execution acceptance.
+- Eight additive source contracts were frozen before implementation. The first
+  build found only xUnit2013 in a new assertion; an equivalent Assert.Single fixed
+  that analyzer error and tests were refrozen with production unchanged. Expected
+  red then recorded3failed/5passed/3skipped rows. After the three SQL edits, all8
+  source cases passed, including repeated verification. Original compiler and red
+  results remain evidence, not passing current-input results.
+- Five dedicated live cases cover public dispatch/finalization/idempotency,
+  no-match result shapes and unchanged accounting, and deadline-trigger rejection/
+  rollback. No dedicated SQL instance is configured locally, so they did not run:
+  xUnit emits3skip rows because a disabled theory is reported as one row. No user
+  or CRM database was used. Success, error propagation and concurrent SQL behavior
+  still require a permitted real SQL run; none of the357hosted failures is claimed
+  resolved by a hosted rerun.
+- Strict `--locked-mode --force` restore, Release build, verify-only formatting,
+  19applicable Gates, actionlint and offline strict zizmor passed. The23-project
+  direct/transitive NuGet audit returned zero vulnerable rows. All23lockfiles,
+  protected sources, workflow/exporter v1 and Replay tuple are unchanged.
+- Full local Unit remains **5993 =5974passed/14failed/5skipped**. The unchanged
+  selected Integration filter now records **1440 =917passed/523skipped**. Existing
+  raw test-name/outcome/error-message multisets match506 exactly; the only additions
+  are8source passes and3SQL skip rows. The full-suite failure exit remains. Related
+  Python **375 =371passed/4skipped** and54Windows-local custody cases passed.
+  All31final command records used the same1283source inputs with no mutation during
+  execution. This status update is reviewed separately after those commands.
+- The unchanged v1 diagnostic projection matches raw TRX hashes, sizes and result
+  multiplicities. parentSHA/508/1 are synthetic local coordinates, not hosted
+  provenance, signature or acceptance evidence.
+
+Previously observed hosted506 run34175247883 failed at startup with zero validation
+steps; GitHub's annotation cited failed recent account payments OR a spending-limit
+increase. No particular alternative is inferred, and no billing/permission/paid
+feature change, manual rerun, workflow dispatch or bypass repository is used.
+Reviewed source-only nondefault publication is version storage, not acceptance.
+
+CHECK/privilege and other hosted runtime failures, protected Unit failures,
+historical Python/WindowsTLS/allocation incidents, private code-scanning settings,
+and real GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR acceptance remain unresolved.
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round506
 
 Verification observed 2026-09-08T00:54:44.160164+00:00. This revision preserves independent
 Linux evaluation-artifact custody evidence after an earlier mandatory test or
