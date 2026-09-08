@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T06:47:18.499074+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T07:09:14.155498+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,57 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round521 — SQL payload ambiguity admission
+## Latest local verification: round522 — conversation payload envelope snapshot
+
+- Observed 2026-09-08T07:09:14.155498+00:00; source baselineb9cfcad on the existing nondefault branch.
+  SQL conversation store reservations, codec checks and per-operation read
+  budgets now share one owned immutable constructor-captured numeric envelope.
+  Capture validates its own values with existing option validation before gate
+  capacity comparison. Standalone codec/read-budget consumers also snapshot.
+  No original mutable options object is consulted during active operations.
+- Executable red reproduced a queued escaped write reaching the injected SQL
+  connection boundary after source options widened its effective payload limit.
+  This is in-process configuration drift, not demonstrated remote access or an
+  observed production incident; no existing automatic options-mutator was found.
+  Applying new limits requires a coherently constructed replacement store/gate.
+  Capture is not an atomic concurrent reload transaction or a measured heap cap.
+- 48additive tests: unchanged production22passed/26failed, with15explicit
+  unchanged-options/read-budget controls passing. Frozen tests remained byte
+  identical through implementation and all validation; no fixture correction,
+  formatter write mode or inherited test changes. Final48passed; related113=
+  78passed/35skipped twice, including65inherited cases. All15healthy projections
+  match red, both targets and full execution, including writer/readback bytes.
+  Deterministic exact/one-byte reservation, cancellation and full permit
+  recovery checks use an unopened injected SQL boundary and in-memory records.
+- Full Unit6840=6821passed/14failed/5skipped; selected Integration1655=
+  1128passed/527skipped. Every inherited raw name/outcome/error multiplicity
+  matches521exactly. The full suite STILL FAILS; skipped SQL is not acceptance.
+  Strict --locked-mode --force restore, Release build, verify-only format,
+  19Gates, actionlint and offline strict zizmor passed. NuGet direct/transitive
+  audit:23projects, zero vulnerable rows, all23lockfiles byte unchanged.
+  Python375=371passed/4skipped; Windows-local custody54passed. All1303source
+  inputs match across31final-phase commands. Diagnostic exporter v1 is unchanged;
+  raw TRX hashes/lengths/result multiplicities match. parentSHA/522/1 are
+  synthetic LOCAL coordinates, not hosted provenance. Status is the sole
+  post-validation source change; five post-status checks are recorded separately.
+- Existing startup validation, limits, reservation multiplier, writer JSON/bytes,
+  SQL schema/queries, row identity, ownership/idempotency, deadlock retry, Replay
+  and protected contracts are unchanged. Scope and limitations are documented
+  in SQL_CONVERSATION_PAYLOAD_SNAPSHOT.md. Microsoft Learn options guidance was
+  retrieved over default-validated TLS (HTTP200); the web tool supplied no usable
+  text. Executable local source/tests, not the reference, establish this defect.
+
+No SQL/CRM connection, user-file operation, infrastructure installation, hosted
+inspection/manual workflow action, account/credential/TLS/protocol workaround,
+main merge, force/tags/signing/release or deployment. One active checkout and
+classified generated outputs; source history on GitHub without source snapshots,
+ZIPs or duplicate checkouts. All14local failures, hosted SQL/schema/permission/
+account blockers and real Docker/GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR
+acceptance remain unresolved.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round521 — SQL payload ambiguity admission
 
 - Observed 2026-09-08T06:47:18.499074+00:00; source baseline50b832c on the existing nondefault branch.
   Actual SQL job/event restore entry points now reject duplicate decoded JSON

@@ -8,6 +8,42 @@ using Microsoft.Data.SqlClient;
 
 namespace CodingAgent.Api.Conversations;
 
+// Capture an owned, validated envelope before constructing any reservation or codec.
+// The bound options object remains mutable and must not be consulted by active operations.
+internal sealed class SqlConversationPayloadLimits
+{
+    private SqlConversationPayloadLimits(AgentConversationOptions snapshot)
+    {
+        MaxContentUtf8Bytes = snapshot.MaxContentUtf8Bytes;
+        MaxPayloadUtf8Bytes = snapshot.MaxPayloadUtf8Bytes;
+        MaxReadBatchPayloadUtf8Bytes = snapshot.MaxReadBatchPayloadUtf8Bytes;
+        MaxInFlightPayloadMemoryBytes = snapshot.MaxInFlightPayloadMemoryBytes;
+        WritePayloadMemoryReservationBytes = snapshot.WritePayloadMemoryReservationBytes;
+        ReadPayloadMemoryReservationBytes = snapshot.ReadPayloadMemoryReservationBytes;
+    }
+
+    public int MaxContentUtf8Bytes { get; }
+    public int MaxPayloadUtf8Bytes { get; }
+    public int MaxReadBatchPayloadUtf8Bytes { get; }
+    public long MaxInFlightPayloadMemoryBytes { get; }
+    public long WritePayloadMemoryReservationBytes { get; }
+    public long ReadPayloadMemoryReservationBytes { get; }
+
+    public static SqlConversationPayloadLimits Capture(AgentConversationOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var snapshot = new AgentConversationOptions
+        {
+            MaxContentUtf8Bytes = options.MaxContentUtf8Bytes,
+            MaxPayloadUtf8Bytes = options.MaxPayloadUtf8Bytes,
+            MaxReadBatchPayloadUtf8Bytes = options.MaxReadBatchPayloadUtf8Bytes,
+            MaxInFlightPayloadMemoryBytes = options.MaxInFlightPayloadMemoryBytes
+        };
+        snapshot.ValidatePayloadLimits();
+        return new SqlConversationPayloadLimits(snapshot);
+    }
+}
+
 internal sealed class SqlConversationPayloadCodec
 {
     private const int CharacterBufferLength = 4_096;
@@ -21,13 +57,17 @@ internal sealed class SqlConversationPayloadCodec
     internal static JsonSerializerOptions SerializerOptions { get; } = CreateSerializerOptions();
     internal static int MinimumRequiredPayloadUtf8Bytes { get; } = CalculateMinimumRequiredPayloadUtf8Bytes();
 
-    private readonly AgentConversationOptions _options;
+    private readonly SqlConversationPayloadLimits _limits;
 
     public SqlConversationPayloadCodec(AgentConversationOptions options)
+        : this(SqlConversationPayloadLimits.Capture(options))
     {
-        ArgumentNullException.ThrowIfNull(options);
-        options.ValidatePayloadLimits();
-        _options = options;
+    }
+
+    internal SqlConversationPayloadCodec(SqlConversationPayloadLimits limits)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+        _limits = limits;
     }
 
     public void ValidateEntryStringLimits(ConversationEntry entry, string operation)
@@ -38,19 +78,19 @@ internal sealed class SqlConversationPayloadCodec
                 $"SQL conversation Type contains undefined value {(int)entry.Type} during {operation}.");
 
         var contentBytes = GetUtf8ByteCount(entry.Content, "Content", operation);
-        if (contentBytes > _options.MaxContentUtf8Bytes)
+        if (contentBytes > _limits.MaxContentUtf8Bytes)
             throw new InvalidOperationException(
                 $"SQL conversation Content exceeds the configured UTF-8 byte limit during {operation}: " +
-                $"{contentBytes} > {_options.MaxContentUtf8Bytes} bytes.");
+                $"{contentBytes} > {_limits.MaxContentUtf8Bytes} bytes.");
 
         var rawPayloadStringBytes = checked(
             (long)contentBytes +
             GetUtf8ByteCount(entry.Role, "Role", operation) +
             GetUtf8ByteCount(entry.RecipientRole, "RecipientRole", operation));
-        if (rawPayloadStringBytes > _options.MaxPayloadUtf8Bytes)
+        if (rawPayloadStringBytes > _limits.MaxPayloadUtf8Bytes)
             throw new InvalidOperationException(
                 $"SQL conversation payload string fields exceed the configured UTF-8 byte limit during {operation}: " +
-                $"{rawPayloadStringBytes} > {_options.MaxPayloadUtf8Bytes} bytes.");
+                $"{rawPayloadStringBytes} > {_limits.MaxPayloadUtf8Bytes} bytes.");
     }
 
     public void PreflightInsert(ConversationEntry source)
@@ -175,9 +215,9 @@ internal sealed class SqlConversationPayloadCodec
     {
         ValidateEntryStringLimits(entry, operation);
         using var stream = new PayloadLimitedMemoryStream(
-            _options.MaxPayloadUtf8Bytes,
+            _limits.MaxPayloadUtf8Bytes,
             operation,
-            initialCapacity: Math.Min(_options.MaxPayloadUtf8Bytes, 4_096));
+            initialCapacity: Math.Min(_limits.MaxPayloadUtf8Bytes, 4_096));
         using var writer = new Utf8JsonWriter(stream);
         JsonSerializer.Serialize(writer, entry, SerializerOptions);
         writer.Flush();
@@ -307,13 +347,17 @@ internal sealed class ConversationPayloadReadBudget
     private long _materializedUtf8Bytes;
 
     public ConversationPayloadReadBudget(AgentConversationOptions options, bool singlePayload = false)
+        : this(SqlConversationPayloadLimits.Capture(options), singlePayload)
     {
-        ArgumentNullException.ThrowIfNull(options);
-        options.ValidatePayloadLimits();
-        _maximumPayloadUtf8Bytes = options.MaxPayloadUtf8Bytes;
+    }
+
+    internal ConversationPayloadReadBudget(SqlConversationPayloadLimits limits, bool singlePayload = false)
+    {
+        ArgumentNullException.ThrowIfNull(limits);
+        _maximumPayloadUtf8Bytes = limits.MaxPayloadUtf8Bytes;
         _maximumBatchUtf8Bytes = singlePayload
-            ? options.MaxPayloadUtf8Bytes
-            : options.MaxReadBatchPayloadUtf8Bytes;
+            ? limits.MaxPayloadUtf8Bytes
+            : limits.MaxReadBatchPayloadUtf8Bytes;
     }
 
     public long MaterializedUtf8Bytes => _materializedUtf8Bytes;

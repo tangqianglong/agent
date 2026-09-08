@@ -30,7 +30,7 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
     ];
 
     private readonly string _connectionString;
-    private readonly AgentConversationOptions _options;
+    private readonly SqlConversationPayloadLimits _limits;
     private readonly ConversationPayloadAdmissionGate _payloadAdmissionGate;
     private readonly Func<CancellationToken, Task<SqlConnection>> _openConnectionAsync;
     private readonly SqlConversationPayloadCodec _payloadCodec;
@@ -62,15 +62,15 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(payloadAdmissionGate);
         ArgumentNullException.ThrowIfNull(logger);
-        options.ValidatePayloadLimits();
-        if (payloadAdmissionGate.CapacityBytes != options.MaxInFlightPayloadMemoryBytes)
+        var limits = SqlConversationPayloadLimits.Capture(options);
+        if (payloadAdmissionGate.CapacityBytes != limits.MaxInFlightPayloadMemoryBytes)
             throw new InvalidOperationException(
                 "SQL conversation payload admission capacity does not match the validated options.");
 
         _connectionString = connectionString;
-        _options = options;
+        _limits = limits;
         _payloadAdmissionGate = payloadAdmissionGate;
-        _payloadCodec = new SqlConversationPayloadCodec(options);
+        _payloadCodec = new SqlConversationPayloadCodec(limits);
         _openConnectionAsync = openConnectionAsync ?? OpenConfiguredConnectionAsync;
     }
 
@@ -90,7 +90,7 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
         ArgumentNullException.ThrowIfNull(entry);
         var normalizedEntry = CloneAndValidate(entry);
         using var payloadLease = await _payloadAdmissionGate.AcquireAsync(
-            _options.WritePayloadMemoryReservationBytes,
+            _limits.WritePayloadMemoryReservationBytes,
             cancellationToken);
         _payloadCodec.PreflightInsert(normalizedEntry);
         return await SqlServerDeadlockRetryPolicy.Shared.ExecuteAsync(
@@ -147,7 +147,7 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
         limit = Math.Clamp(limit, 1, MaximumPageSize);
 
         using var payloadLease = await _payloadAdmissionGate.AcquireAsync(
-            _options.ReadPayloadMemoryReservationBytes,
+            _limits.ReadPayloadMemoryReservationBytes,
             cancellationToken);
         await using var connection = await OpenConnectionAsync(cancellationToken);
         await using var command = connection.CreateCommand();
@@ -166,7 +166,7 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
         command.Parameters.Add(new SqlParameter("@Limit", SqlDbType.Int) { Value = limit });
 
         var entries = new List<ConversationEntry>(limit);
-        var readBudget = new ConversationPayloadReadBudget(_options);
+        var readBudget = new ConversationPayloadReadBudget(_limits);
         await using var reader = await command.ExecuteReaderAsync(
             CommandBehavior.SequentialAccess | CommandBehavior.SingleResult,
             cancellationToken);
@@ -232,7 +232,7 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
                         createdAtOrdinal: 4,
                         payloadLengthOrdinal: 5,
                         payloadOrdinal: 6,
-                        readBudget: new ConversationPayloadReadBudget(_options, singlePayload: true),
+                        readBudget: new ConversationPayloadReadBudget(_limits, singlePayload: true),
                         cancellationToken: cancellationToken);
                     await transaction.CommitAsync(cancellationToken);
                     return new ConversationWriteResult(existing, Replayed: true);
@@ -281,7 +281,7 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
                         createdAtOrdinal: 3,
                         payloadLengthOrdinal: 4,
                         payloadOrdinal: 5,
-                        readBudget: new ConversationPayloadReadBudget(_options, singlePayload: true),
+                        readBudget: new ConversationPayloadReadBudget(_limits, singlePayload: true),
                         cancellationToken: cancellationToken);
                 }
             }
