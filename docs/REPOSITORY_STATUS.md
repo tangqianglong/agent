@@ -1,14 +1,15 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T13:27:27.781198+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T14:29:07.174189+00:00).
 
 ## Version storage policy
 
 - Source version history belongs in `https://github.com/tangqianglong/agent.git`.
-- Keep one active development checkout. Do not create per-round local source
-  snapshots, duplicate version directories, source ZIPs, or binary backups.
-  Git metadata is still required locally to commit and push; this is not a
-  migration to a cloud-only development environment.
+- The requested end state is no local source copies. It is NOT achieved: one
+  active checkout and Git metadata currently remain. This is an explicitly
+  incomplete migration, not permission to keep local versions indefinitely.
+  Do not create per-round source snapshots, duplicate version directories,
+  source ZIPs, or binary backups. Do not delete unproven user-owned files.
 - Keep generated build output, caches, test evidence, and ordinary work notes
   classified in the existing generated-output archive, not in source commits.
   Reuse build output. Existing local archives and user files are not deleted
@@ -38,7 +39,55 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round536 — finite SQL conversation payload queue wait
+## Latest local verification: round538 — candidate rejected and withdrawn
+
+- Observed 2026-09-08T14:29:07.174189+00:00. No native-validator feature is delivered. The candidate's
+  bounded asyncio capture/cleanup implementation conflicted with an inherited C#
+  production workflow assertion requiring the old Popen/communicate implementation.
+  No inherited assertion, exclusion or fail-closed requirement was changed to pass it.
+- Candidate full Unit6840=6816pass/19fail/5NotExecuted, versus536's
+  6821pass/14fail/5NotExecuted. Raw name/outcome/error multisets retain all14prior
+  failures and change exactly5previously passed rows: the implementation conflict,
+  one native abnormal exit and three Git worktree/clone process errors. A Git error
+  reports insufficient spawn resources; causation for those4errors is NOT established.
+  Do not call this inherited-results equality or discard it as infrastructure noise.
+- Selected Integration2412=1885pass/527NotExecuted exactly matches536. Related300
+  pass twice;54custody and Python375=371pass/4skip pass. Locked forced restore,
+  Release build and verify-only format pass.23-project direct/transitive NuGet audit
+  has zero vulnerable rows and23unchanged locks. These do not override the failures.
+- The35-command final plan is NOT complete/passed:24commands were observed,including
+  the later39-test native check;11remain unexecuted. Text hygiene rejected the newly
+  authored document's CR bytes. The last native run is38pass/1error: the inherited-pipe
+  fixture again hit Windows temporary-directory teardown WinError32 despite its prior
+  cwd correction. Earlier34green/red/mutation receipts are retained but are NOT final
+  successful fixture acceptance. No retry, ignored teardown error or deadline relaxation.
+- Withdrew only6hash-verified owned changes: restored the2tracked runtime/Gate files
+  and removed the3new tests and1new document.1333source hashes matched536 exactly;
+  no candidate implementation was staged,committed or pushed. After restoration,
+  the previously conflicting inherited C#test passes1/1,the original runner tests
+  pass5/5,and the Kubernetes static source Gate passes. This is not a full-suite rerun;
+  the4native process/resource failures are not established resolved.
+- Runtime unbounded-output/second-communicate risk therefore REMAINS UNFIXED. A future
+  proposal must explicitly reconcile the inherited implementation contract and reliably
+  manage its test-child lifecycle,not insert fake source fragments or weaken assertions.
+  Full Kubernetes Python/native Windows manifest tests,remaining Gates/lints and the
+  diagnostic export were not run on the rejected candidate. No live cluster test ran.
+- This publication is documentation/status ONLY. Five post-status checks are required
+  before publication;no new runtime acceptance claim. Production source,dependencies,
+  inherited tests,SQL policies,protected files and Replay are unchanged from536:
+  openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+- Round537's denied unconnected telemetry scaffold also remains withdrawn; its denial
+  cause is unknown,not established as command length. Preserve all recorded denials,
+  including533and537. Agent goal remains incomplete;only CRM is paused. No source
+  snapshots,duplicate checkouts,ZIPs,binary backups,user-file deletion,main/force/tags/
+  signing/release/deployment/hosted rerun,credential/billing/permission/TLS/protocol
+  changes or SQL/container installation. Existing active checkout/Git metadata remain;
+  the requested zero-local-code end state is NOT achieved.
+
+**repository/local contract NOT passed; live production acceptance pending**
+
+## Previous local verification: round536 — finite SQL conversation payload queue wait
 
 - Observed 2026-09-08T13:27:27.781198+00:00; baseline924d1c18 on the existing nondefault
   branch. Added captured MaxPayloadQueueWaitMilliseconds: default30000, range1..120000.
