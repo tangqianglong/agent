@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T05:47:38.546706+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T06:13:16.371962+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,67 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round519 — file receipt recovery authority
+## Latest local verification: round520 — quality configuration file admission
+
+- Observed 2026-09-08T06:13:16.371962+00:00; source baselinee27321f on the existing nondefault branch.
+  All direct/durable restore, build, test and quality-gate routes now admit
+  codingagent.json through the existing bounded no-follow, strict BOM-aware
+  SafeFileAccess reader before shell/durable submission or fingerprinting.
+  The constructor-captured input-file limit cannot be widened by later options
+  mutation. Directory/reparse/IO/oversize/decoding failures no longer become
+  optional absence; only initial genuine missing-file metadata permits defaults.
+- Cancellation propagates before metadata and command dispatch, and after
+  reading/parsing. Config IO/access/JSON/null-or-unsupported-gate errors are
+  sanitized without nested errors, Data, private paths or invalid gate values.
+  Existing Web JSON case/extension/nullable-command compatibility, command
+  allowlists, verify-only format/lint, ordering, durable identities/handler
+  version/replay classes and the Replay tuple remain unchanged. File admission
+  is not a new closed JSON schema or configuration authentication.
+- 240additive tests: executable red104passed/136failed; all88healthy controls
+  passed before production edits. Real owned directory links cover24cases
+  across root/ancestor/config-directory paths and all four direct/durable
+  routes. New cases also cover locks, byte limits, invalid encodings/JSON,
+  gate collections, pre-cancellation, six healthy encodings and exact bounds.
+  Initial compile-only xUnit1026 was fixed by an added mode assertion before
+  executable red. The first implementation target336=320passed/16failed
+  exposed unmapped InvalidDataException; production mapping was corrected
+  without any test edit or weakened assertion. All failed attempts are retained.
+- The verify-only format gate required three precisely reversible whitespace
+  corrections in the new test file; no test semantics or assertions changed.
+  Final240passed; combined target336passed twice, including96inherited cases.
+  All88healthy raw command/durable projections match executable red, both
+  targets and the full run. No inherited test file or assertion is edited.
+  Full Unit6840=6821passed/14failed/5skipped; selected Integration1532=
+  1005passed/527skipped. Every inherited raw name/outcome/error multiplicity
+  matches519exactly. The full suite STILL FAILS.
+- Strict --locked-mode --force restore, Release build, verify-only format,
+  19Gates, actionlint and offline strict zizmor passed. NuGet direct/transitive
+  audit:23projects, zero vulnerable rows, all23lockfiles unchanged. Python375=
+  371passed/4skipped; Windows-local custody54passed. All1299source inputs match
+  across31final-phase commands. Diagnostic exporter v1 is unchanged; raw TRX
+  hashes/lengths/multiplicity match. parentSHA/520/1 are synthetic LOCAL
+  coordinates, not hosted provenance. Status is the sole post-validation
+  source change; five post-status checks are recorded separately.
+
+Scope/limitations are documented in QUALITY_CONFIGURATION_ADMISSION.md. Actual
+Microsoft Learn File.Exists/GetAttributes default-TLS HTTPS response metadata
+is retained in classified round520evidence; the web tool returned no usable
+text. Current repository source and executable tests establish behavior.
+No atomic workspace snapshot or lock through the later subprocess is claimed;
+initially absent config may appear later, and new final-file-symlink/race/live
+execution coverage is not claimed.
+
+No CRM/SQL access, infrastructure installation, hosted inspection or manual
+workflow operation, account workaround, main merge, release or deployment.
+One checkout and classified outputs; GitHub holds source history without
+per-round source copies/ZIPs, duplicate checkout, binary backups or user-file
+cleanup. All14inherited local failures, hosted SQL/schema/permission/account
+blockers and real Docker/GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR acceptance
+remain unresolved.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round519 — file receipt recovery authority
 
 - Observed 2026-09-08T05:47:38.546706+00:00; source baseline528f47d on the existing nondefault branch.
   Strict restore-only JSON options now require the complete current v1/v2

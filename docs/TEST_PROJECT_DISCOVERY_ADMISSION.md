@@ -51,8 +51,9 @@ command-identity comparisons against the unfixed baseline.
 This is discovery admission, not authorization to execute arbitrary MSBuild
 content. It does not lock the whole workspace until the later subprocess runs,
 create an atomic project snapshot, or establish process/RSS/total parsing-time
-limits. The existing raw `codingagent.json` load and other XML parsing call sites
-are separate review surfaces. No model/network call or actual dotnet subprocess
+limits. Configuration-file admission is now covered separately in
+[Quality configuration file admission](QUALITY_CONFIGURATION_ADMISSION.md);
+other XML parsing call sites remain separate review surfaces. No model/network call or actual dotnet subprocess
 is needed by the discovery-specific tests. Live production acceptance remains
 pending, and inherited Unit/Windows TLS failures are not resolved by this change.
 

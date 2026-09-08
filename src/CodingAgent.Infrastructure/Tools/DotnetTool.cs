@@ -160,7 +160,7 @@ public sealed class DotnetTool : IDotnetTool
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var configured = LoadConfiguration(projectPath)?.Test;
+        var configured = (await LoadConfigurationAsync(projectPath, cancellationToken))?.Test;
         if (configured is { Count: > 0 })
         {
             var command = new ShellCommand("dotnet", ValidateArguments(projectPath, "test", configured), projectPath);
@@ -221,7 +221,7 @@ public sealed class DotnetTool : IDotnetTool
         DurableOperationContext? operation,
         CancellationToken cancellationToken)
     {
-        var configuration = LoadConfiguration(projectPath);
+        var configuration = await LoadConfigurationAsync(projectPath, cancellationToken);
         if (configuration is null || configuration.RequiredGates.Count == 0)
             return new Dictionary<string, CommandResult>(StringComparer.OrdinalIgnoreCase);
 
@@ -386,7 +386,7 @@ public sealed class DotnetTool : IDotnetTool
         DurableReplayClass replayClass,
         CancellationToken cancellationToken)
     {
-        var config = LoadConfiguration(projectPath);
+        var config = await LoadConfigurationAsync(projectPath, cancellationToken);
         var configured = key == "restore" ? config?.Restore : config?.Build;
         var arguments = configured is { Count: > 0 } ? ValidateArguments(projectPath, key, configured) : defaults;
         return await ExecuteCommandAsync(
@@ -404,6 +404,7 @@ public sealed class DotnetTool : IDotnetTool
         DurableReplayClass replayClass,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         CommandArgumentPolicy.EnsureValid(command.Arguments, "command.Arguments");
         if (operation is null || _durableCommandExecutor is null || _workspaceFingerprintProvider is null)
             return await _shell.ExecuteAsync(command, cancellationToken);
@@ -454,23 +455,62 @@ public sealed class DotnetTool : IDotnetTool
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized))).ToLowerInvariant();
     }
 
-    private static CodingAgentQualityConfiguration? LoadConfiguration(string root)
+    private async Task<CodingAgentQualityConfiguration?> LoadConfigurationAsync(
+        string root,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var path = Path.Combine(root, "codingagent.json");
-        if (!File.Exists(path)) return null;
         try
         {
+            FileAttributes attributes;
+            try
+            {
+                attributes = File.GetAttributes(path);
+            }
+            catch (Exception exception) when (exception is FileNotFoundException or DirectoryNotFoundException)
+            {
+                // Only initial genuine absence is optional. A later disappearance must fail closed.
+                cancellationToken.ThrowIfCancellationRequested();
+                return null;
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new UnauthorizedAccessException("codingagent.json cannot be a link.");
+            if ((attributes & FileAttributes.Directory) != 0)
+                throw new IOException("codingagent.json must be a regular file.");
+
+            // Share the captured input-file byte budget and existing no-follow, strict BOM-aware reader.
+            var source = await SafeFileAccess.ReadAllTextAsync(root, path, _maxTestProjectBytes, cancellationToken);
+            if (source is null) throw new IOException("codingagent.json exceeded the file byte limit.");
+            cancellationToken.ThrowIfCancellationRequested();
             var configuration = JsonSerializer.Deserialize<CodingAgentQualityConfiguration>(
-                File.ReadAllText(path), new JsonSerializerOptions(JsonSerializerDefaults.Web))
+                source.Content, new JsonSerializerOptions(JsonSerializerDefaults.Web))
                 ?? throw new InvalidOperationException("codingagent.json 不能为空。");
+            cancellationToken.ThrowIfCancellationRequested();
+            if (configuration.RequiredGates is null)
+                throw new InvalidOperationException("codingagent.json requiredGates 不能为 null。");
             foreach (var gate in configuration.RequiredGates)
             {
                 if (string.IsNullOrWhiteSpace(gate) || !AllowedRequiredGates.Contains(gate.Trim()))
-                    throw new InvalidOperationException($"requiredGates 包含不支持的门禁：{gate}");
+                    throw new InvalidOperationException("codingagent.json requiredGates 包含不支持的门禁。");
             }
+            cancellationToken.ThrowIfCancellationRequested();
             return configuration;
         }
-        catch (JsonException ex) { throw new InvalidOperationException("codingagent.json 格式无效。", ex); }
+        catch (UnauthorizedAccessException)
+        {
+            throw new UnauthorizedAccessException("codingagent.json rejected a link or inaccessible path.");
+        }
+        catch (Exception exception) when (exception is IOException or InvalidDataException)
+        {
+            throw new IOException("codingagent.json could not be safely read within the file byte limit.");
+        }
+        catch (JsonException)
+        {
+            // Do not expose configuration values, private paths, nested parser/OS errors or exception Data.
+            throw new InvalidOperationException("codingagent.json 格式无效。");
+        }
     }
 
     private static IReadOnlyList<string> ValidateArguments(
