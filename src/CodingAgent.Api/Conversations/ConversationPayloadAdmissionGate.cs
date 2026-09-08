@@ -1,22 +1,39 @@
+using CodingAgent.Api.Configuration;
+
 namespace CodingAgent.Api.Conversations;
 
 public sealed class ConversationPayloadAdmissionGate
 {
     private readonly object _sync = new();
     private readonly long _capacityBytes;
+    private readonly int _maxQueuedOperations;
     private readonly LinkedList<Waiter> _waiters = [];
     private long _availableBytes;
 
     public ConversationPayloadAdmissionGate(long capacityBytes)
+        : this(capacityBytes, AgentConversationOptions.DefaultMaxQueuedPayloadOperations)
+    {
+    }
+
+    public ConversationPayloadAdmissionGate(long capacityBytes, int maxQueuedOperations)
     {
         if (capacityBytes <= 0)
             throw new ArgumentOutOfRangeException(nameof(capacityBytes));
 
+        if (maxQueuedOperations is < 0 or > AgentConversationOptions.MaximumConfiguredQueuedPayloadOperations)
+            throw new ArgumentOutOfRangeException(nameof(maxQueuedOperations));
+
+        _maxQueuedOperations = maxQueuedOperations;
         _capacityBytes = capacityBytes;
         _availableBytes = capacityBytes;
     }
 
     internal long CapacityBytes => _capacityBytes;
+    internal int MaxQueuedOperations => _maxQueuedOperations;
+    internal int QueuedOperations
+    {
+        get { lock (_sync) return _waiters.Count; }
+    }
 
     public ValueTask<IDisposable> AcquireAsync(
         long weightBytes,
@@ -31,11 +48,15 @@ public sealed class ConversationPayloadAdmissionGate
 
         lock (_sync)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             if (_waiters.Count == 0 && weightBytes <= _availableBytes)
             {
                 _availableBytes -= weightBytes;
                 return ValueTask.FromResult<IDisposable>(new Lease(this, weightBytes));
             }
+
+            if (_waiters.Count >= _maxQueuedOperations)
+                throw new ConversationPayloadAdmissionRejectedException();
 
             var waiter = new Waiter(weightBytes, cancellationToken);
             waiter.Node = _waiters.AddLast(waiter);

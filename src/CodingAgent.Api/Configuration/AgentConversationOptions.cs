@@ -10,6 +10,8 @@ public sealed class AgentConversationOptions
     public const int MaximumConfiguredReadBatchPayloadUtf8Bytes = 64_000_000;
     public const long MaximumConfiguredInFlightPayloadMemoryBytes = 512_000_000;
     public const int PayloadMemoryReservationMultiplier = 6;
+    public const int DefaultMaxQueuedPayloadOperations = 64;
+    public const int MaximumConfiguredQueuedPayloadOperations = 1_024;
 
     public string Provider { get; set; } = "File";
     public string? StoragePath { get; set; }
@@ -17,6 +19,7 @@ public sealed class AgentConversationOptions
     public int MaxPayloadUtf8Bytes { get; set; } = 8_000_000;
     public int MaxReadBatchPayloadUtf8Bytes { get; set; } = 32_000_000;
     public long MaxInFlightPayloadMemoryBytes { get; set; } = 256_000_000;
+    public int MaxQueuedPayloadOperations { get; set; } = DefaultMaxQueuedPayloadOperations;
 
     public long WritePayloadMemoryReservationBytes => checked(
         (long)MaxPayloadUtf8Bytes * PayloadMemoryReservationMultiplier);
@@ -26,6 +29,10 @@ public sealed class AgentConversationOptions
 
     public void ValidatePayloadLimits()
     {
+        if (MaxQueuedPayloadOperations is < 0 or > MaximumConfiguredQueuedPayloadOperations)
+            throw new InvalidOperationException(
+                $"{SectionName}:{nameof(MaxQueuedPayloadOperations)} must be between 0 and " +
+                $"{MaximumConfiguredQueuedPayloadOperations} operations.");
         ValidateRange(
             MaxContentUtf8Bytes,
             1,

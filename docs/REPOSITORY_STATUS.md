@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T12:08:58.655232+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T12:49:54.941371+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,70 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round534 — SQL connection-open primary failure preservation
+## Latest local verification: round535 — bounded SQL conversation payload wait queue
+
+- Observed 2026-09-08T12:49:54.941371+00:00; baseline a1fdc205 on the existing
+  nondefault branch. Added captured MaxQueuedPayloadOperations: default64,
+  zero means no waiting, maximum1024. Counts waiting operations rather than bytes.
+  Reject under the existing lock, after immediate admission and before waiter or
+  cancellation-registration allocation. FIFO/no-barging, cancellation reclamation,
+  dispatch-slot reclamation and exactly-once lease release remain unchanged.
+- SQL memory checks gate/options byte AND queue policies at construction. Mutable
+  options cannot widen the captured policy. Rejection happens before SQL opens.
+  Conversation GET/POST translate ONLY the distinct admission exception to static
+  503 ProblemDetails with correlation ID and advisory Retry-After5. Validation,
+  authorization, idempotency conflict and other persistence/cancellation semantics
+  are not reclassified. No automatic retry. Writes reuse their Idempotency-Key.
+-56new tests;255related (199inherited+56new) pass initial corrected, restored and
+  twice in final validation. Pre-enforcement red with final fixture:22new failures/
+  34controls and199inherited passes. API/config scaffolding and cancellation recheck
+  exist;queue guard and route catches absent (helper dormant). Not the unmodified
+  original runtime. After green, frozen-test queue-guard-only mutation reproduced
+  22failures/34controls and199inherited passes. Exact source bytes restored;255green.
+- New-fixture preparation failures are retained: nonexistent CreatedAt property,
+  duplicate unrelated credential scopes, then malformed correlation ID exposed by
+  4HTTP assertions. Only the new fixture was corrected, without weakening runtime
+  validation or editing inherited tests; final-fixture pre-enforcement red reran.
+- HTTP evidence uses actual local TestServer routes and real SQL conversation memory
+  through a test adapter without startup initializer and a no-network SQL sentinel.
+  Saturated GET/POST make zero SQL opens. This is NOT live SQL/deployed load evidence.
+  Defaults64/max1024 are policy, not benchmark-derived sizing. Queue cap does not
+  bound request bodies, pre-admission cloning, total process/fleet RSS, queue duration
+  or hung provider cleanup. Strict FIFO may head-of-line block; no deadline added.
+- Locked forced restore, Release build0warnings/errors, verify-only format pass.
+  23-project direct/transitive NuGet audit:zero vulnerable rows;23locks unchanged.
+  19Gates,Python375=371pass/4skip,54Windows custody,actionlint and offline strict
+  zizmor pass.31final-phase commands use1330identical source inputs. Diagnostic
+  raw hashes/lengths/multiplicity match; parentSHA/535/1 are SYNTHETIC LOCAL
+  coordinates, not hosted provenance/acceptance. 71 prepublication runner
+  receipts retain all preparation/red/mutation/full-selection nonzero outcomes.
+  The first final series also failed repository text hygiene because this round's
+  new documentation ended with one CR byte. Removed only that byte; kept the failed
+  receipt and reran all31final-phase commands on the corrected LF-only document.
+  No production/test bytes or Gate policy changed for the line-ending correction.
+- Full Unit6840=6821pass/14fail/5NotExecuted; selected Integration2367=
+  1840pass/527NotExecuted. Excluding ONLY56proven additive rows, every inherited
+  raw name/outcome/error multiplicity matches534 exactly. Of255target rows,
+  246 are inside and 9 are outside the unchanged canonical selection;
+  no filters were widened to hide this difference. All46SQLLIMIT529_HEALTHY full
+  selection projection labels/hashes remain exact. No inherited test changed.
+- SQL memory diff is only the gate/options queue mismatch check. All SQL/writer
+  bytes, transaction/cardinality/read policies, locks and protected files unchanged.
+  Replay:openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+- Five post-status checks precede source-only publication. One active checkout plus
+  Git metadata remains; generated files stay classified. Cloud-only/zero-local-source
+  migration is NOT achieved. No source copies/ZIPs/duplicate checkouts/binary backups
+  or user-file cleanup. Agent continues; only CRM pauses. No main/force/tags/signing/
+  release/deployment/hosted manual jobs/permission/billing/credential/TLS/protocol
+  change or SQL/container/infrastructure install. Preserve denied410/431/458/480/
+  487/488,parked501,denied507 and denied533. The denied533 postcommit capacity gap
+  remains unfixed.14protected inherited Unit failures and hosted/live blockers remain;
+  billing cause unproven. No real production acceptance is claimed.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round534 — SQL connection-open primary failure preservation
 
 - Observed 2026-09-08T12:08:58.655232+00:00; baselinef56b3758 on the existing nondefault
   branch. The job store now delegates connection opening/failed-open cleanup to

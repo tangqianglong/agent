@@ -1,5 +1,6 @@
 using CodingAgent.Api.Configuration;
 using CodingAgent.Api.Contracts;
+using CodingAgent.Api.Conversations;
 using CodingAgent.Api.Idempotency;
 using CodingAgent.Api.Middleware;
 using CodingAgent.Api.Security;
@@ -24,6 +25,7 @@ public sealed class ConversationsController(
     [HttpGet("{conversationId:guid}/messages")]
     [ProducesResponseType<IReadOnlyList<ConversationEntry>>(StatusCodes.Status200OK)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<IReadOnlyList<ConversationEntry>>> GetMessages(
         Guid conversationId,
         [FromQuery] long after = 0,
@@ -35,12 +37,19 @@ public sealed class ConversationsController(
             return ScopeForbidden(AgentApiScope.ConversationsRead);
         if (conversationId == Guid.Empty || after < 0 || limit is < 1 or > 500)
             return BadRequest(new ProblemDetails { Title = "会话查询参数无效", Status = StatusCodes.Status400BadRequest });
-        return Ok(await conversations.GetAsync(
-            principal.Owner,
-            conversationId,
-            after,
-            limit,
-            cancellationToken));
+        try
+        {
+            return Ok(await conversations.GetAsync(
+                principal.Owner,
+                conversationId,
+                after,
+                limit,
+                cancellationToken));
+        }
+        catch (ConversationPayloadAdmissionRejectedException)
+        {
+            return PayloadCapacityExceeded();
+        }
     }
 
     /// <summary>由用户、外部协调器或 Agent 向共享会话发送消息。</summary>
@@ -49,6 +58,7 @@ public sealed class ConversationsController(
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status400BadRequest)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status409Conflict)]
     [ProducesResponseType<ProblemDetails>(StatusCodes.Status403Forbidden)]
+    [ProducesResponseType<ProblemDetails>(StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<ConversationEntry>> PostMessage(
         Guid conversationId,
         [FromBody] PostConversationMessageRequest request,
@@ -108,6 +118,10 @@ public sealed class ConversationsController(
                 new { conversationId, after = result.Entry.Sequence - 1 },
                 result.Entry);
         }
+        catch (ConversationPayloadAdmissionRejectedException)
+        {
+            return PayloadCapacityExceeded();
+        }
         catch (AgentApiInvalidIdempotencyKeyException exception)
         {
             return BadRequest(new ProblemDetails
@@ -126,6 +140,26 @@ public sealed class ConversationsController(
                 Status = StatusCodes.Status409Conflict
             });
         }
+    }
+
+    private ObjectResult PayloadCapacityExceeded()
+    {
+        // This exception means admission failed before opening SQL, not an ambiguous write.
+        // Retry-After is an advisory delay, not a guarantee of recovered capacity.
+        Response.Headers.RetryAfter = "5";
+        return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+        {
+            Type = "urn:coding-agent:problem:conversation-payload-capacity-exceeded",
+            Title = "Conversation payload capacity is temporarily unavailable",
+            Detail = "The request was not admitted to the SQL conversation store. Retry later; " +
+                     "reuse the same Idempotency-Key when retrying a write.",
+            Status = StatusCodes.Status503ServiceUnavailable,
+            Extensions =
+            {
+                ["code"] = "conversation_payload_capacity_exceeded",
+                ["correlationId"] = CorrelationIdMiddleware.GetCorrelationId(HttpContext)
+            }
+        });
     }
 
     private AgentApiPrincipal GetPrincipal() =>
