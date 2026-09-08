@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T06:13:16.371962+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T06:47:18.499074+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,62 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round520 — quality configuration file admission
+## Latest local verification: round521 — SQL payload ambiguity admission
+
+- Observed 2026-09-08T06:47:18.499074+00:00; source baseline50b832c on the existing nondefault branch.
+  Actual SQL job/event restore entry points now reject duplicate decoded JSON
+  names, including ignored extension objects and objects nested in arrays.
+  Restore-only typed options reject duplicate mapped casing aliases without
+  rejecting a single alias or distinct unknown `alpha`/`ALPHA` dictionary keys.
+  No writer options/bytes, SQL schema/procedures or Replay identity change.
+- Null roots, malformed shapes, null job Request and null event Progress fail
+  closed with deterministic structured-ID diagnostics. Parser exceptions and
+  payload contents are not attached to logs, inner exceptions or error Data.
+  Existing structured owner/status/cancellation/next-attempt and event ID/sequence
+  authority, immutable retry lineage, optional members/extensions, nullable
+  optionals, quoted-number and enum compatibility remain unchanged.
+- 75additive tests exercise the actual private restore methods via test-only
+  delegates on a real read-only store, without opening SQL or initializing the
+  legacy file store. Six initial event fixture splices were ineffective due to
+  JSON timestamp-string re-encoding; all initial failures are retained, not
+  misclassified as34valid reproductions. Corrected normalization plus explicit
+  source-match/nonidentity assertions were frozen, then production was restored
+  to its exact parent bytes for fresh executable red:41healthy passed/34valid
+  rejection contracts failed. No test assertions were weakened. The original
+  production fix was reapplied byte-for-byte; all75now pass.
+- Combined target325=246passed/79skipped twice, including250inherited tests.
+  All41healthy projection hashes match initial red, corrected red, both targets
+  and full execution. No inherited test file changed. Full Unit6840=
+  6821passed/14failed/5skipped; selected Integration1607=1080passed/527skipped.
+  Every inherited raw name/outcome/error multiplicity matches520exactly.
+  The full suite STILL FAILS; skipped SQL tests are not acceptance evidence.
+- Strict --locked-mode --force restore, Release build, verify-only format,
+  19Gates, actionlint and offline strict zizmor passed. An interrupted first
+  format invocation has no exit result and is retained as unknown, not passed;
+  after confirming its process was gone a fresh verify-only invocation passed.
+  NuGet direct/transitive audit:23projects, zero vulnerable rows,23lockfiles
+  byte unchanged. Python375=371passed/4skipped; Windows-local custody54passed.
+  All1301source inputs match31final-phase commands. Diagnostic exporter v1,
+  raw TRX hashes/lengths/multiplicity are verified; parentSHA/521/1 are synthetic
+  LOCAL coordinates, not hosted provenance. Status is the sole post-validation
+  source change; five post-status checks are recorded separately.
+
+See SQL_JOB_PAYLOAD_ADMISSION.md for the compatibility contract and limits.
+This is unambiguous application restore admission, not authentication, complete
+business-schema enforcement, a new payload byte/allocation budget, SQL-side
+transaction verification or a reproduced live SQL exploit. The temporary JSON
+document retains the effective64depth default. No SQL connection was opened.
+
+No CRM/user-file operations, infrastructure installation, hosted inspection or
+manual workflow operation, main merge, signing/release/deployment or account/
+credential/TLS/protocol workaround. One checkout and classified generated
+outputs; GitHub holds source history without source snapshots/ZIPs or duplicate
+checkouts. All14local failures, hosted SQL/schema/permission/account blockers
+and real Docker/GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR acceptance remain.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round520 — quality configuration file admission
 
 - Observed 2026-09-08T06:13:16.371962+00:00; source baselinee27321f on the existing nondefault branch.
   All direct/durable restore, build, test and quality-gate routes now admit

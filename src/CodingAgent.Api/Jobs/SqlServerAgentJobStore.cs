@@ -24,6 +24,12 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     private const int CancelledStatus = (int)AgentJobStatus.Cancelled;
     private const int MaximumLeaseOwnerLength = 200;
 
+    // Restore admission is intentionally separate from the persisted writer format.
+    private static readonly JsonSerializerOptions RestoreJsonOptions = new(FileAgentJobStore.CreateJsonOptions())
+    {
+        AllowDuplicateProperties = false
+    };
+
     private static readonly ColumnSpecification[] RequiredColumns =
     [
         new("AgentJobs", "JobId", "uniqueidentifier", 16, 0, false),
@@ -4094,8 +4100,9 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
 
         try
         {
-            var job = JsonSerializer.Deserialize<AgentRunJob>(payload, _jsonOptions)
-                ?? throw new JsonException("Payload deserialized to null.");
+            var job = DeserializePayload<AgentRunJob>(payload);
+            if (job.Request is null)
+                throw new JsonException("Payload request is null.");
             if (job.ParentJobId != parentJobId ||
                 parentJobId == jobId ||
                 job.Attempt <= 0 ||
@@ -4115,10 +4122,11 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 job.Result.ResourceOwner = owner;
             return job;
         }
-        catch (JsonException exception)
+        catch (JsonException)
         {
-            _logger.LogError(exception, "Invalid SQL agent job payload for {JobId}", jobId);
-            throw new InvalidOperationException($"SQL agent job {jobId} contains an invalid payload.", exception);
+            // Parser diagnostics can contain persisted property names or values.
+            _logger.LogError("Invalid SQL agent job payload for {JobId}", jobId);
+            throw new InvalidOperationException($"SQL agent job {jobId} contains an invalid payload.");
         }
     }
 
@@ -4126,19 +4134,33 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     {
         try
         {
-            var jobEvent = JsonSerializer.Deserialize<AgentJobEvent>(payload, _jsonOptions)
-                ?? throw new JsonException("Payload deserialized to null.");
+            var jobEvent = DeserializePayload<AgentJobEvent>(payload);
+            if (jobEvent.Progress is null)
+                throw new JsonException("Payload progress is null.");
             jobEvent.JobId = jobId;
             jobEvent.Sequence = sequence;
             return jobEvent;
         }
-        catch (JsonException exception)
+        catch (JsonException)
         {
-            _logger.LogError(exception, "Invalid SQL agent job event payload for {JobId}/{Sequence}", jobId, sequence);
+            _logger.LogError("Invalid SQL agent job event payload for {JobId}/{Sequence}", jobId, sequence);
             throw new InvalidOperationException(
-                $"SQL agent job event {jobId}/{sequence} contains an invalid payload.",
-                exception);
+                $"SQL agent job event {jobId}/{sequence} contains an invalid payload.");
         }
+    }
+
+    private static T DeserializePayload<T>(string payload) where T : class
+    {
+        // Inspect ignored extension objects and array values too: the typed serializer
+        // may skip them. Name decoding is ordinal here; typed case aliases are checked
+        // separately by RestoreJsonOptions without conflating distinct dictionary keys.
+        using var document = JsonDocument.Parse(payload, new JsonDocumentOptions
+        {
+            AllowDuplicateProperties = false,
+            MaxDepth = RestoreJsonOptions.MaxDepth
+        });
+        return document.RootElement.Deserialize<T>(RestoreJsonOptions)
+            ?? throw new JsonException("Payload deserialized to null.");
     }
 
     private static AgentResourceOwner? ReadOptionalOwner(
