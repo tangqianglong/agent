@@ -12,6 +12,8 @@ public sealed class AgentJobOptions
     public const int DefaultCommandApprovalTtlSeconds = 86_400;
     public const int DefaultMaxJobPayloadUtf8Bytes = 8_000_000;
     public const int DefaultMaxEventPayloadUtf8Bytes = 1_000_000;
+    public const int DefaultMaxReadPayloadUtf8Bytes = 64_000_000;
+    public const int MaximumConfiguredReadPayloadUtf8Bytes = 256_000_000;
     public const int MaximumConfiguredJobPayloadUtf8Bytes = 32_000_000;
     public const int MaximumConfiguredEventPayloadUtf8Bytes = 8_000_000;
 
@@ -20,6 +22,9 @@ public sealed class AgentJobOptions
 
     /// <summary>Maximum serialized UTF-8 bytes for one SQL event, on both read and write. Not a read-batch budget.</summary>
     public int MaxEventPayloadUtf8Bytes { get; set; } = DefaultMaxEventPayloadUtf8Bytes;
+
+    // Aggregate wire bytes for one SQL load, including its job and event queries.
+    public int MaxReadPayloadUtf8Bytes { get; set; } = DefaultMaxReadPayloadUtf8Bytes;
 
 
     /// <summary>Maximum number of agent runs that may execute concurrently in this process.</summary>

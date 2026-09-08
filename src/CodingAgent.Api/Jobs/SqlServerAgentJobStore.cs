@@ -101,6 +101,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     private readonly int _maxEventsPerJob;
     private readonly int _maxJobPayloadUtf8Bytes;
     private readonly int _maxEventPayloadUtf8Bytes;
+    private readonly int _maxReadPayloadUtf8Bytes;
     private readonly AgentDeploymentRouteIdentity? _deploymentRoute;
     private readonly bool _readOnly;
     private readonly FileAgentJobStore _legacyStore;
@@ -181,10 +182,13 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         _maxEventsPerJob = selectedOptions.MaxEventsPerJob;
         _maxJobPayloadUtf8Bytes = selectedOptions.MaxJobPayloadUtf8Bytes;
         _maxEventPayloadUtf8Bytes = selectedOptions.MaxEventPayloadUtf8Bytes;
+        _maxReadPayloadUtf8Bytes = selectedOptions.MaxReadPayloadUtf8Bytes;
         if (_maxJobPayloadUtf8Bytes <= 0 || _maxJobPayloadUtf8Bytes > AgentJobOptions.MaximumConfiguredJobPayloadUtf8Bytes)
             throw new ArgumentOutOfRangeException(nameof(options), "MaxJobPayloadUtf8Bytes is outside the SQL payload safety envelope.");
         if (_maxEventPayloadUtf8Bytes <= 0 || _maxEventPayloadUtf8Bytes > AgentJobOptions.MaximumConfiguredEventPayloadUtf8Bytes)
             throw new ArgumentOutOfRangeException(nameof(options), "MaxEventPayloadUtf8Bytes is outside the SQL payload safety envelope.");
+        if (_maxReadPayloadUtf8Bytes <= 0 || _maxReadPayloadUtf8Bytes > AgentJobOptions.MaximumConfiguredReadPayloadUtf8Bytes)
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxReadPayloadUtf8Bytes is outside the SQL read safety envelope.");
         if (_maxEventsPerJob <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "MaxEventsPerJob must be positive.");
         if (readOnly && _importLegacyJsonOnEmpty)
@@ -247,6 +251,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     {
         await using var connection = await OpenConnectionAsync(cancellationToken);
         var jobs = new Dictionary<Guid, AgentJobSnapshot>();
+        var budget = new SqlAgentJobPayloadReadBudget(_maxReadPayloadUtf8Bytes);
 
         await using (var command = connection.CreateCommand())
         {
@@ -280,7 +285,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                     jobId,
                     owner,
                     reader.GetByte(3),
-                    await ReadPayloadAsync(reader, 4, jobId, sequence: null, cancellationToken),
+                    await ReadPayloadAsync(reader, 4, jobId, sequence: null, cancellationToken, budget),
                     reader.GetBoolean(5),
                     reader.IsDBNull(6) ? null : reader.GetFieldValue<DateTimeOffset>(6),
                     reader.IsDBNull(7) ? null : reader.GetGuid(7));
@@ -335,7 +340,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                     throw new InvalidOperationException($"SQL job event {jobId}/{reader.GetInt64(1)} has no parent job.");
                 var sequence = reader.GetInt64(1);
                 snapshot.Events.Add(DeserializeEvent(jobId, sequence,
-                    await ReadPayloadAsync(reader, 2, jobId, sequence, cancellationToken)));
+                    await ReadPayloadAsync(reader, 2, jobId, sequence, cancellationToken, budget)));
             }
         }
 
@@ -344,6 +349,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
 
     public async Task<AgentJobSnapshot?> LoadJobAsync(Guid jobId, CancellationToken cancellationToken)
     {
+        var budget = new SqlAgentJobPayloadReadBudget(_maxReadPayloadUtf8Bytes);
         await using var connection = await OpenConnectionAsync(cancellationToken);
         AgentRunJob? job = null;
         AgentJobIdempotency? idempotency = null;
@@ -369,7 +375,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                     jobId,
                     owner,
                     reader.GetByte(2),
-                    await ReadPayloadAsync(reader, 3, jobId, sequence: null, cancellationToken),
+                    await ReadPayloadAsync(reader, 3, jobId, sequence: null, cancellationToken, budget),
                     reader.GetBoolean(4),
                     reader.IsDBNull(5) ? null : reader.GetFieldValue<DateTimeOffset>(5),
                     reader.IsDBNull(6) ? null : reader.GetGuid(6));
@@ -379,7 +385,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         }
 
         if (job is null) return null;
-        var events = await LoadRecentEventsAsync(connection, jobId, _maxEventsPerJob, cancellationToken);
+        var events = await LoadRecentEventsAsync(connection, jobId, _maxEventsPerJob, cancellationToken, budget);
         return new AgentJobSnapshot(job, events.ToList())
         {
             Idempotency = idempotency,
@@ -1030,7 +1036,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 });
 
                 await using var reader = await ExecutePayloadReaderAsync(command, cancellationToken);
-                response = await ReadAgentJobLeaseClaimResponseAsync(reader, cancellationToken, _maxJobPayloadUtf8Bytes);
+                response = await ReadAgentJobLeaseClaimResponseAsync(reader, cancellationToken,
+                    Math.Min(_maxJobPayloadUtf8Bytes, _maxReadPayloadUtf8Bytes));
             }
 
             if (response is null)
@@ -1407,7 +1414,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 command.Parameters.Add(new SqlParameter("@LeaseDurationMilliseconds", SqlDbType.Int) { Value = leaseDurationMilliseconds });
 
                 await using var reader = await ExecutePayloadReaderAsync(command, cancellationToken);
-                response = await ReadAgentJobLeaseClaimResponseAsync(reader, cancellationToken, _maxJobPayloadUtf8Bytes);
+                response = await ReadAgentJobLeaseClaimResponseAsync(reader, cancellationToken,
+                    Math.Min(_maxJobPayloadUtf8Bytes, _maxReadPayloadUtf8Bytes));
             }
 
             if (response is null)
@@ -1521,7 +1529,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 command.Parameters.Add(new SqlParameter("@LeaseDurationMilliseconds", SqlDbType.Int) { Value = leaseDurationMilliseconds });
 
                 await using var reader = await ExecutePayloadReaderAsync(command, cancellationToken);
-                response = await ReadAgentJobLeaseClaimResponseAsync(reader, cancellationToken, _maxJobPayloadUtf8Bytes);
+                response = await ReadAgentJobLeaseClaimResponseAsync(reader, cancellationToken,
+                    Math.Min(_maxJobPayloadUtf8Bytes, _maxReadPayloadUtf8Bytes));
             }
 
             if (response is null)
@@ -2505,6 +2514,15 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         AgentJobLeaseClaimResponse response,
         CancellationToken cancellationToken)
     {
+        var budget = new SqlAgentJobPayloadReadBudget(_maxReadPayloadUtf8Bytes);
+        try
+        {
+            budget.Admit(response.Payload);
+        }
+        catch (JsonException)
+        {
+            throw InvalidSqlResponse("agent job lease claim", "Payload exceeds the read budget or contains invalid text.");
+        }
         var job = DeserializeJob(
             response.JobId,
             response.Owner,
@@ -2517,7 +2535,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             transaction,
             response.JobId,
             _maxEventsPerJob,
-            cancellationToken);
+            cancellationToken,
+            budget);
         return new AgentJobLease(
             new AgentJobSnapshot(job, events.ToList())
             {
@@ -3838,7 +3857,6 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         AgentResourceOwner? owner,
         CancellationToken cancellationToken)
     {
-        var events = new List<AgentJobEvent>();
         await using var command = connection.CreateCommand();
         command.CommandText = owner is null
             ? maxCount.HasValue
@@ -3881,30 +3899,25 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         if (maxCount.HasValue)
             command.Parameters.Add(new SqlParameter("@MaxCount", SqlDbType.Int) { Value = maxCount.Value });
         await using var reader = await ExecutePayloadReaderAsync(command, cancellationToken);
-        while (await reader.ReadAsync(cancellationToken))
-        {
-            var sequence = reader.GetInt64(0);
-            events.Add(DeserializeEvent(jobId, sequence,
-                await ReadPayloadAsync(reader, 1, jobId, sequence, cancellationToken)));
-        }
-        return events;
+        return await ReadEventBatchAsync(reader, jobId, reverse: false, cancellationToken);
     }
 
     private Task<IReadOnlyList<AgentJobEvent>> LoadRecentEventsAsync(
         SqlConnection connection,
         Guid jobId,
         int maxCount,
-        CancellationToken cancellationToken) =>
-        LoadRecentEventsAsync(connection, transaction: null, jobId, maxCount, cancellationToken);
+        CancellationToken cancellationToken,
+        SqlAgentJobPayloadReadBudget budget) =>
+        LoadRecentEventsAsync(connection, transaction: null, jobId, maxCount, cancellationToken, budget);
 
     private async Task<IReadOnlyList<AgentJobEvent>> LoadRecentEventsAsync(
         SqlConnection connection,
         SqlTransaction? transaction,
         Guid jobId,
         int maxCount,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        SqlAgentJobPayloadReadBudget budget)
     {
-        var events = new List<AgentJobEvent>();
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
@@ -3916,13 +3929,29 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         AddJobId(command, jobId);
         command.Parameters.Add(new SqlParameter("@MaxCount", SqlDbType.Int) { Value = maxCount });
         await using var reader = await ExecutePayloadReaderAsync(command, cancellationToken);
+        return await ReadEventBatchAsync(reader, jobId, reverse: true, cancellationToken, budget);
+    }
+
+    internal async Task<IReadOnlyList<AgentJobEvent>> ReadEventBatchAsync(
+        DbDataReader reader,
+        Guid jobId,
+        bool reverse,
+        CancellationToken cancellationToken,
+        SqlAgentJobPayloadReadBudget? budget = null)
+    {
+        ArgumentNullException.ThrowIfNull(reader);
+        cancellationToken.ThrowIfCancellationRequested();
+        budget ??= new SqlAgentJobPayloadReadBudget(_maxReadPayloadUtf8Bytes);
+        var events = new List<AgentJobEvent>();
         while (await reader.ReadAsync(cancellationToken))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var sequence = reader.GetInt64(0);
             events.Add(DeserializeEvent(jobId, sequence,
-                await ReadPayloadAsync(reader, 1, jobId, sequence, cancellationToken)));
+                await ReadPayloadAsync(reader, 1, jobId, sequence, cancellationToken, budget)));
         }
-        events.Reverse();
+        cancellationToken.ThrowIfCancellationRequested();
+        if (reverse) events.Reverse();
         return events;
     }
 
@@ -4136,12 +4165,13 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         SqlAgentJobPayloadCodec.Serialize(jobEvent, _jsonOptions, _maxEventPayloadUtf8Bytes);
 
     private async ValueTask<string> ReadPayloadAsync(
-        DbDataReader reader, int ordinal, Guid jobId, long? sequence, CancellationToken cancellationToken)
+        DbDataReader reader, int ordinal, Guid jobId, long? sequence, CancellationToken cancellationToken,
+        SqlAgentJobPayloadReadBudget budget)
     {
         try
         {
             using var textReader = reader.GetTextReader(ordinal);
-            return await SqlAgentJobPayloadCodec.ReadAsync(textReader,
+            return await budget.ReadAsync(textReader,
                 sequence.HasValue ? _maxEventPayloadUtf8Bytes : _maxJobPayloadUtf8Bytes, cancellationToken);
         }
         catch (JsonException)

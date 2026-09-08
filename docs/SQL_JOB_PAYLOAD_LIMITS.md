@@ -1,7 +1,8 @@
 # SQL job/event payload byte admission
 
 Round529 adds a per-value UTF-8 byte envelope to `SqlServerAgentJobStore`.
-It is not a whole-process memory limit or a live SQL acceptance result.
+Round531 additionally limits aggregate payload bytes for one SQL load. Neither
+is a whole-process memory limit or a live SQL acceptance result.
 
 ## Configuration and compatibility
 
@@ -9,6 +10,7 @@ It is not a whole-process memory limit or a live SQL acceptance result.
 | --- | ---: | ---: |
 | MaxJobPayloadUtf8Bytes | 8,000,000 | 1 to 32,000,000 |
 | MaxEventPayloadUtf8Bytes | 1,000,000 | 1 to 8,000,000 |
+| MaxReadPayloadUtf8Bytes | 64,000,000 | 1 to 256,000,000 |
 
 The SQL store captures these values once at construction. Explicit options
 retain precedence over configuration binding. Zero, negative and above-maximum
@@ -24,6 +26,49 @@ procedure, transaction policy or schema is changed. Exactly-at-limit payloads
 are accepted, one byte over is rejected, and no payload is truncated or repaired
 automatically. The accepted writer output retains the existing indented web
 JSON options and string-enum converter byte-for-byte.
+
+## Aggregate read-operation budget (round531)
+
+The captured `MaxReadPayloadUtf8Bytes` limits the sum of strict UTF-8 JSON wire
+bytes materialized by a single load, not merely the number or size of one row:
+
+- Full and startup snapshot loads share one budget across both the job query
+  and the event query, and across every job/event in those results.
+- A single-job load shares its budget with the recent events loaded for that job.
+- Full-event and both owner-scoped/unscoped event-page reads each get a fresh
+  budget. Recent-event queries receive the caller's existing budget.
+- All three lease claims admit the response job at the smaller job/read limit,
+  then charge that response before materializing the job and reading its recent
+  events with the same budget. Existing claim authority/cardinality checks and
+  rollback/commit policy remain unchanged.
+
+Before accumulating a payload, the reader uses the smaller remaining aggregate
+budget and existing per-value cap. Strict UTF-8 byte counts include ignored
+extension properties, escaping and whitespace. The budget does not reset between
+rows, queries or job/event transitions. Exactly-at-limit complete results work;
+an additional payload is rejected through the existing sanitized payload-error
+boundary. Empty result sets remain empty, including after exact exhaustion.
+No result is truncated, skipped, paged differently or returned partially. There
+is no query/schema change or added SQL TOP. Failed/partially consumed budget
+objects cannot be reused, and independent operations never share their budget.
+
+The two SQL event loops now use the same actual reader-consumption method. It
+checks cancellation before reading, after a row becomes available and at EOF;
+payload cancellation is checked by the existing streaming codec. Text readers
+are disposed before advancing; DbDataReader/command/transaction ownership stays
+at the original SQL callers. Provider cancellation/disposal guarantees are still
+not established by local doubles or by this application admission policy.
+
+The aggregate limit is deliberately independent of per-value writer limits.
+A set of individually legal writes can still create an oversized read operation.
+Before rollout, inventory complete operations as well as individual rows: active
+startup jobs plus retained events, lease snapshots, requested pages and full
+exports. A deployment may otherwise fail closed at startup or repeatedly reject
+a lease/load. The defaults are not measured workload compatibility. Paged callers
+may use an explicitly reviewed smaller page; full snapshot/export callers need
+operator-reviewed capacity, migration or a future streaming API, not automatic
+truncation, retention reduction or bypass of the hard envelope. Test recovery
+and rollback on dedicated SQL infrastructure before approving rollout.
 
 ## Enforcement and failure handling
 
@@ -94,9 +139,11 @@ this change supplies no end-to-end I/O or completion-time budget.
 
 JsonSerializer's stream overload may flush between values, but a single large
 token can require scratch allocation beyond the wire cap. The final UTF-16
-string, JSON document/object graph, all-job export, accumulated event batches,
-concurrent operations and total RSS are not bounded by this change. This is one
-necessary admission layer, not completion of the SQL payload-memory gap.
+strings and JSON document/object graphs still allocate separately. Round531 caps
+the total admitted wire bytes for one load/export/event batch; it does not turn
+exports into a streaming API or prove an aggregate object-graph, concurrent-work,
+CPU or total-RSS bound. These are necessary admission layers, not completion of
+the SQL payload-memory gap.
 
 ## Local regression evidence and acceptance boundary
 
@@ -122,6 +169,19 @@ The existing lease source assertion was strengthened from Default to the tested
 helper and exact SequentialAccess; no cardinality or transaction assertion was
 removed. These are local contracts, not live database or full-suite acceptance.
 
+Round531 adds 41 executable local cases covering aggregate exact/one-byte-over
+boundaries, many small rows, shared job/event readers, Unicode/chunk accounting,
+per-value retention, option capture, failure recovery, ordering, sanitization,
+cancellation and reader ownership, with supplementary operation-wiring checks.
+The first build caught a new xUnit collection assertion; verify-only formatting
+caught three new whitespace/newline defects. Only those new fixture/formatting
+issues were corrected before the first green freeze. With frozen tests, an
+explicit mutation bypassed the budget at the actual SQL payload-read boundary:
+9 new cases failed and 32 new controls passed; all599 inherited related cases
+passed. Exact production bytes were restored and all640 related cases passed.
+This is post-implementation mutation evidence, not pre-implementation red or
+live SQL/provider/memory acceptance. No inherited tests were edited.
+
 Replay tuple remains:
 `openai-transport/v8 | semantic-kernel-json/v10 | bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec`.
 
@@ -136,3 +196,6 @@ Inherited local failures and hosted/live blockers remain; see REPOSITORY_STATUS.
   https://github.com/dotnet/runtime/blob/v10.0.0/src/libraries/System.Text.Json/src/System/Text/Json/Serialization/JsonSerializer.Write.Stream.cs
 - .NET 10 serializer write buffering:
   https://github.com/dotnet/runtime/blob/v10.0.0/src/libraries/System.Text.Json/src/System/Text/Json/Serialization/Metadata/JsonTypeInfoOfT.WriteHelpers.cs
+
+- Temporal server separate per-event blob/history size controls (design analogy only):
+  https://github.com/temporalio/temporal/blob/main/common/dynamicconfig/constants.go

@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T10:51:27.873637+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T11:19:21.539777+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,57 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round530 — sequential SQL payload reader contract
+## Latest local verification: round531 — aggregate SQL load payload budget
+
+- Observed 2026-09-08T11:19:21.539777+00:00; baseline87e86f52 on the existing
+  nondefault branch. Added captured MaxReadPayloadUtf8Bytes:64,000,000 default,
+  positive and at most256,000,000. Per-value writer/read envelopes remain unchanged.
+  One operation-owned budget spans both snapshot queries, a job plus its recent
+  events, each event page/full-event read, and each claimed job plus recent events.
+  All three lease readers use the smaller job/read cap before payload accumulation.
+- Charge strict UTF8 wire bytes, including whitespace, escaping and extension
+  data. Streaming reads use the smaller remaining/per-value limit. No per-row or
+  cross-query budget reset, partial result, row skipping, automatic truncation,
+  SQL TOP, raw SQL/schema/procedure or transaction/cardinality-policy change.
+  A failed/partially consumed budget is not reusable; new operations are independent.
+  The common event loop checks cancellation before/after row reads and at EOF;
+  text-reader disposal and outer reader/command/transaction ownership are retained.
+-41new local cases pass;640related (599 inherited+41new) passed initial,
+  restored and twice in final validation. Frozen after initial green, a deliberate
+  bypass of the actual SQL payload-reader budget caused9new failures/32controls;
+  all599inherited cases still passed. Restoring exact production bytes restored
+  all640passes. This is post-implementation mutation evidence, not an executable
+  pre-implementation red. No inherited test files were changed.
+- Initial fixture build failed on xUnit2013; the new assertion was corrected to
+  Assert.Single. Verify-only format found new initializer/final-newline and one
+  inserted line-ending defect; only those formatting issues were corrected before
+  freezing. All failed commands remain recorded, not rewritten as successful runs.
+- Locked force restore,Release build0warnings/errors and verify-only formatting
+  passed.23-project direct/transitive NuGet vulnerability audit:zero vulnerable
+  rows;all23locks unchanged.19Gates,Python375=371pass/4skip,54Windows custody,
+  actionlint and offline strict zizmor passed on1323stable source inputs across
+  31final commands. Diagnostic raw hashes/lengths/multiplicity match; parentSHA/
+  531/1coordinates are SYNTHETIC LOCAL, not hosted provenance or acceptance.
+- Full Unit6840=6821pass/14fail/5NotExecuted; selected Integration2215=
+  1688pass/527NotExecuted. Excluding only41proven additive rows, inherited raw
+  names/outcomes/error multiplicities exactly equal530. All640target rows are in
+  the unchanged canonical full selection.46healthy legacy wire-projection labels
+  and hashes remain exact. Protected source and immutable Replay remain unchanged.
+- This caps aggregate wire admission, not object-graph/RSS/concurrent-work/CPU,
+  serializer single-token scratch, provider disposal/draining/cancellation/rollback
+  or network acceptance. Live aggregate-size inventory is required: individually
+  legal rows may exceed the operation budget and cause startup/lease/export loads
+  to fail closed. No live inventory,SQL repair,migration,rollback or rollout was
+  performed. Streaming export and full resource acceptance remain unfinished.
+- Source history remains GitHub-only with one active checkout+Git metadata; no
+  new source snapshots/ZIPs/duplicate checkouts/binary backups or user-file cleanup.
+  No main/force/tags/signing/release/deployment/hosted manual jobs/CRM-user SQL or
+  account/billing/credential/TLS/protocol workarounds. Preserve denied410/431/458/
+  480/487/488,parked501,denied507. Agent continues;only CRM integration paused.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round530 — sequential SQL payload reader contract
 
 - Observed 2026-09-08T10:51:27.873637+00:00; source baseline2fa043c6 on the existing
   nondefault branch. All eight payload-returning SQL command sites now use one
