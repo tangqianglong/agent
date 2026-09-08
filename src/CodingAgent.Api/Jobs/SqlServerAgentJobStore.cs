@@ -4103,6 +4103,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             var job = DeserializePayload<AgentRunJob>(payload);
             if (job.Request is null)
                 throw new JsonException("Payload request is null.");
+            ValidateExecutionState(job);
             if (job.ParentJobId != parentJobId ||
                 parentJobId == jobId ||
                 job.Attempt <= 0 ||
@@ -4137,6 +4138,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             var jobEvent = DeserializePayload<AgentJobEvent>(payload);
             if (jobEvent.Progress is null)
                 throw new JsonException("Payload progress is null.");
+            if (!Enum.IsDefined(jobEvent.Progress.Status))
+                throw new JsonException("Payload progress status is undefined.");
             jobEvent.JobId = jobId;
             jobEvent.Sequence = sequence;
             return jobEvent;
@@ -4146,6 +4149,30 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             _logger.LogError("Invalid SQL agent job event payload for {JobId}/{Sequence}", jobId, sequence);
             throw new InvalidOperationException(
                 $"SQL agent job event {jobId}/{sequence} contains an invalid payload.");
+        }
+    }
+
+    private static void ValidateExecutionState(AgentRunJob job)
+    {
+        // The legacy enum converter accepts undefined integers. Control fields must belong
+        // to their finite domain, but defined numeric encodings and optional state remain valid.
+        // Do not validate the payload JobId/Status/owner that authoritative SQL columns replace.
+        if (!Enum.IsDefined(job.RunStatus) ||
+            !Enum.IsDefined(job.Request.ApprovalMode) ||
+            (job.WaitState is { } waitState && !Enum.IsDefined(waitState.Kind)))
+        {
+            throw new JsonException("Payload execution state is undefined.");
+        }
+
+        if (job.Result is not { } result) return;
+        if (!Enum.IsDefined(result.Status))
+            throw new JsonException("Payload result status is undefined.");
+
+        if (result.Approval is not { } approval) return;
+        if (!Enum.IsDefined(approval.IntegrationMode) ||
+            (approval.DecisionPhase is { } phase && !Enum.IsDefined(phase)))
+        {
+            throw new JsonException("Payload approval state is undefined.");
         }
     }
 

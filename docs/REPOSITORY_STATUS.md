@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T09:19:59.760377+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T09:51:17.514526+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,71 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round527 — SQL conversation payload admission
+## Latest local verification: round528 — SQL execution-state restore admission
+
+- Observed 2026-09-08T09:51:17.514526+00:00; source baseline110d67d9 on the existing nondefault branch.
+  Three exact insertions (27 added production lines) in SqlServerAgentJobStore:
+  validate the finite enum domains of job RunStatus, Request.ApprovalMode,
+  optional WaitState.Kind, optional Result.Status, optional approval
+  IntegrationMode/DecisionPhase, and event Progress.Status. Unknown numeric and
+  quoted-numeric control codes fail through the existing sanitized JSON boundary.
+  Shared writer/options, SQL/schema/procedures, enum definitions, row authority,
+  immutable lineage and duplicate JSON admission remain unchanged.
+- No blanket required-member, cross-field lifecycle or global nested enum policy.
+  Every defined member across these fields remains accepted as name, lowercase
+  name, integer and quoted integer. Null/omitted optional state and nullable
+  phase, defined defaults and ignored future extensions remain compatible.
+  Structured SQL Status/identity/owner/cancellation/next-attempt still override
+  their payload projections; even an undefined overridden payload job Status is
+  accepted. Invalid persisted control states require investigation/repair, not
+  automatic normalization. Reader rollout must precede future enum writers.
+- Frozen executable red:269 new=58failed/211healthy passed; all75 inherited SQL
+  payload admission cases passed. Every58failure accepted an unknown numeric code,
+  with fixture decoding and healthy recovery projections already successful.
+  No executable fixture correction or post-freeze test edit. A receipt verifier
+  initially double-counted58 duplicated TRX failure-summary output records; it
+  now inspects per-result StdOut only. A native-shell continuation also launched
+  four premature final commands against unchanged production; the failed target
+  exactly matched red. All attempts retained; no premature green claim. Fresh
+  unique retry1 labels provide the actual implementation verification.
+- Final269new and344related pass twice. All262 per-result healthy/recovery
+  projection labels/hashes exactly match red/final/repeat. All75 inherited raw
+  red/final/repeat names/outcomes/errors match. All269new and344related are in
+  the unchanged canonical full selection; repeated runs are not unique tests.
+- Unit6840=6821passed/14failed/5skipped; selected Integration2013=1486passed/
+  527skipped. After subtracting only the269 separately verified additive rows,
+  every inherited raw name/outcome/error multiplicity exactly matches527.
+  No result renaming/exclusion or comparison exception. Full suite STILL FAILS;
+  SQL skips are not live acceptance.
+- Strict locked/forced restore, Release build, verify-only format,19Gates,
+  actionlint/offline strict zizmor pass. NuGet direct/transitive audit23projects:
+  zero vulnerable rows;23unchanged locks. Python375=371passed/4skipped and local
+  custody54passed. All1315 source inputs match across31actual final-phase
+  commands.39pre-status records include the retained premature attempts; the
+  only nonzero records are red, premature baseline target and known full-suite
+  failure. Diagnostic v1 raw hashes/lengths/result multiplicities match;
+  parentSHA/528/1 are explicitly SYNTHETIC LOCAL, not hosted provenance. Status
+  is the sole post-validation source edit; five post-status checks are required
+  before publication. Protected hashes and Replay tuple are unchanged.
+- See SQL_EXECUTION_STATE_ADMISSION.md. Two pinned official .NET v10.0.0
+  explanatory sources were retrieved with normal TLS/HTTP200; not an attestation
+  of the installed runtime. Real existing private SQL restore entry points were
+  exercised on read-only stores without opening SQL or initializing file storage.
+  No privilege-bypass proof, new payload byte/allocation budget, file-provider
+  change, authenticated-storage, transaction/concurrency or live acceptance
+  claim. SQL job/event payload memory bounds remain a separate unfinished gap.
+
+No user-file operations, source snapshots/ZIPs/duplicate checkout, SQL/CRM access,
+infrastructure installation, manual hosted action/inspection, account/billing/
+credential/TLS/protocol workaround, main merge, force/tags/signing/release/deploy.
+One active checkout plus Git metadata, version history on user GitHub, generated
+evidence classified in the existing archive.14 inherited local failures,
+hosted SQL/schema/permission/account startup blockers and all actual
+GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR acceptance remain unresolved.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round527 — SQL conversation payload admission
 
 - Observed 2026-09-08T09:19:59.760377+00:00; source baseline fe1a8472 on the existing nondefault branch.
   Three exact substitutions in SqlServerConversationMemory: a private copied
