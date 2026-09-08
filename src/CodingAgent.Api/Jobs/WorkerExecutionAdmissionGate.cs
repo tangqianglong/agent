@@ -410,6 +410,8 @@ internal sealed class BoundedWorkerExecutionAdmissionGate : IWorkerExecutionAdmi
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<BoundedWorkerExecutionAdmissionGate> _logger;
     private readonly object _sync = new();
+    private readonly Func<Action, bool> _enqueueDiagnostic;
+    private int _diagnosticRetained;
     private InFlightCheck? _inFlightCheck;
 
     public BoundedWorkerExecutionAdmissionGate(
@@ -417,6 +419,17 @@ internal sealed class BoundedWorkerExecutionAdmissionGate : IWorkerExecutionAdmi
         TimeSpan timeout,
         TimeProvider timeProvider,
         ILogger<BoundedWorkerExecutionAdmissionGate> logger)
+        : this(innerGate, timeout, timeProvider, logger, static callback =>
+            ThreadPool.UnsafeQueueUserWorkItem(static action => action(), callback, preferLocal: false))
+    {
+    }
+
+    internal BoundedWorkerExecutionAdmissionGate(
+        IWorkerExecutionAdmissionGate innerGate,
+        TimeSpan timeout,
+        TimeProvider timeProvider,
+        ILogger<BoundedWorkerExecutionAdmissionGate> logger,
+        Func<Action, bool> enqueueDiagnostic)
     {
         _innerGate = innerGate ?? throw new ArgumentNullException(nameof(innerGate));
         if (timeout <= TimeSpan.Zero || timeout > TimeSpan.FromMinutes(1))
@@ -424,6 +437,7 @@ internal sealed class BoundedWorkerExecutionAdmissionGate : IWorkerExecutionAdmi
         _timeout = timeout;
         _timeProvider = timeProvider ?? throw new ArgumentNullException(nameof(timeProvider));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _enqueueDiagnostic = enqueueDiagnostic ?? throw new ArgumentNullException(nameof(enqueueDiagnostic));
     }
 
     public async Task<WorkerExecutionAdmissionDecision> CheckAsync(
@@ -519,9 +533,10 @@ internal sealed class BoundedWorkerExecutionAdmissionGate : IWorkerExecutionAdmi
         }
         catch (Exception exception)
         {
+            var exceptionType = exception.GetType().FullName;
             TryLog(() => _logger.LogWarning(
                 "Timed-out Worker runtime admission check later failed with {ExceptionType}; the outcome remained denied.",
-                exception.GetType().FullName));
+                exceptionType));
         }
     }
 
@@ -535,10 +550,13 @@ internal sealed class BoundedWorkerExecutionAdmissionGate : IWorkerExecutionAdmi
         check.Cancellation.Dispose();
     }
 
-    private void TryLogUnexpectedFailure(Exception exception) =>
+    private void TryLogUnexpectedFailure(Exception exception)
+    {
+        var exceptionType = exception.GetType().FullName;
         TryLog(() => _logger.LogError(
             "Worker runtime admission check failed unexpectedly with {ExceptionType} and was denied.",
-            exception.GetType().FullName));
+            exceptionType));
+    }
 
     private static WorkerExecutionAdmissionDecision UnavailableDecision() =>
         WorkerExecutionAdmissionDecision.Denied(
@@ -557,7 +575,25 @@ internal sealed class BoundedWorkerExecutionAdmissionGate : IWorkerExecutionAdmi
         }
     }
 
-    private static void TryLog(Action log)
+    private void TryLog(Action log)
+    {
+        // Best-effort diagnostics: one queued/running callback per instance, never a durable audit.
+        // Acquire before queueing; a blocked provider retains only this slot, not the admission flight.
+        if (Interlocked.CompareExchange(ref _diagnosticRetained, 1, 0) != 0)
+            return;
+
+        try
+        {
+            if (_enqueueDiagnostic(() => ExecuteDiagnostic(log))) return;
+        }
+        catch
+        {
+            // Rejected scheduling must not fall back inline or recursively report a logging failure.
+        }
+        Volatile.Write(ref _diagnosticRetained, 0);
+    }
+
+    private void ExecuteDiagnostic(Action log)
     {
         try
         {
@@ -566,6 +602,11 @@ internal sealed class BoundedWorkerExecutionAdmissionGate : IWorkerExecutionAdmi
         catch
         {
             // Admission decisions and flight cleanup must not depend on an observer implementation.
+        }
+        finally
+        {
+            // Only physical settlement releases an accepted callback. No host shutdown/kill guarantee.
+            Volatile.Write(ref _diagnosticRetained, 0);
         }
     }
 

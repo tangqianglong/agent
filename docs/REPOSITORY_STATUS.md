@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T04:27:35.264060+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T04:51:02.038975+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,68 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round515
+## Latest local verification: round516
+
+Verification observed 2026-09-08T04:51:02.038975+00:00. This revision isolates the bounded Worker
+admission wrapper's own diagnostics. Previously, synchronous logging could
+prevent an unavailable decision, delay cooperative timeout cancellation, or
+retain a physically settled inner check and block admission recovery.
+
+- One queued/running diagnostic callback is retained per gate instance, using
+  non-flow ThreadPool dispatch. Capacity is acquired before scheduling; busy,
+  rejected and throwing submissions are dropped without inline fallback or
+  recursive logging. Accepted capacity is released only by physical callback
+  settlement. This is lossy best-effort operational logging, not durable audit.
+- The original four-argument constructor and singleton DI wiring remain intact;
+  an internal scheduling seam enables deterministic queue/fault tests. Only the
+  BoundedWorkerExecutionAdmissionGate region changed. Other gate classes, physical
+  inner-flight ownership, decisions, timeout values, caller cancellation, late
+  result rejection and cooperative cancellation callback behavior are unchanged.
+  Fault-log closures capture exception type strings, not raw provider exceptions;
+  fixed templates, severity, timeout value and null exception payload remain.
+- Twenty-eight additive regressions: original and corrected-fixture executable
+  red28=7passed/21failed against original production; final28passed. Combined
+  targeted129passed twice, including existing Worker, health and construction
+  contracts. Coverage includes blocking/faulting loggers, timeout cancellation,
+  late success/fault rejection and recovery, shared flight/caller cancellation,
+  concurrent/reentrant/queued/running dispatch, scheduler rejection/faults,
+  AsyncLocal/Activity non-flow and sanitized structured/retained payloads.
+- The first patched target was129=128passed/1failed due to the new cancellation
+  observation fixture. A separate .NET10.0.11 probe reproduced disposal of an
+  earlier registration before callback delivery despite actual cancellation.
+  Only that fixture was corrected to observe the cooperative cancellation;
+  assertions are unchanged. Production was restored byte-for-byte for a second
+  frozen executable red, then the identical patch was reapplied. Both red runs
+  and the first failed patched target are retained, not omitted from evidence.
+- Full Unit5993=5974passed/14failed/5skipped; selected Integration1532=
+  1005passed/527skipped. Every raw name/outcome/error multiplicity matches round515
+  exactly, without exclusions or remappings. The full suite still fails. New
+  Integration tests run explicitly outside the unchanged full-solution filter.
+  Python375=371passed/4skipped; Windows-local artifact custody54passed.
+- Strict --locked-mode --force restore, Release build, verify-only format,
+  19Gates, actionlint and offline strict zizmor pass. Direct/transitive NuGet
+  audit covers23projects with zero vulnerable rows; all23lockfiles unchanged.
+  All1294source inputs match across31verified-phase commands. Replay, protected
+  scopes and diagnostic exporter v1 remain unchanged. Raw TRX hashes, lengths
+  and result multiplicity match the diagnostic projection. parentSHA/516/1 are
+  synthetic local coordinates, NOT hosted provenance. Status-only change and
+  five post-status checks are recorded separately.
+
+A blocked logger can retain its single diagnostic callback and outlive a host;
+there is no host-stop, forced-kill or global ThreadPool availability guarantee.
+Noncooperative inner work or synchronous cancellation callbacks can STILL retain
+one denied admission flight. This change does not bypass that flight by launching
+repeated work, nor repair other reapers' blocking logging.
+
+No SQL/live acceptance, infrastructure installation, hosted run inspection/manual
+start/rerun, account-blocker workaround, CRM integration, main merge or deployment.
+No source snapshots, duplicate checkout, backups or user-file cleanup. Fresh
+reviewed nondefault source publication stores progress, not production acceptance.
+Hosted SQL CREATE OS31, CHECK/permission failures and external acceptance remain.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round515
 
 Verification observed 2026-09-08T04:27:35.264060+00:00. This revision prevents noncatastrophic logger
 exceptions from breaking command-approval expiry recovery. Previously, a row
