@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T02:26:31.607610+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T02:49:14.498929+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,56 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round510
+## Latest local verification: round511
+
+Verification observed 2026-09-08T02:49:14.498929+00:00. This revision repairs test-fixture parameter drift
+in the durable-command-approval and action-journal-schema test classes. Retained
+hosted505 evidence reports a missing mandatory project-scope parameter; current
+fixture Create calls omit both project-scope parameters and Decide calls also
+omit the mandatory decision-authorization digest. Production callers, SQL
+signatures/guards, permissions, lockfiles and Replay are not changed.
+
+- Existing Create/Decide parameter construction was extracted into private
+  factories used by the actual SQL execution helpers. Exact construction-block
+  parity was checked before additions, including the duplicated grant path.
+  All existing test bodies and assertion-line multiplicities are preserved;
+  execution/reader/connection behavior and negative fixture overrides remain.
+- Each fixture explicitly chooses a test-only source identity and computes its
+  project digest with SourceMutationIdentity. Authorization uses the existing
+  actor/Approver/project protocol, including each schema test's actor argument.
+  This is not a production default or a scope inferred from a lease or owner.
+  Expire/Consume/Load/AssertNo helpers receive no operator-only parameters.
+- Sixteen additive local tests, frozen before the parameter fix, execute the
+  actual factories. They compare complete parameter names/types/string sizes
+  against SQL declarations, independently verify digest preimages and preserve
+  negative digest/node/fence overrides. Before implementation: 7 failed /9passed.
+  Afterward all16pass; the complete two-class target is67passed/60skipped twice.
+  Existing SQL availability/skip behavior and negative SQL assertions are not
+  relaxed. No dedicated SQL instance is configured, so historical hosted
+  lifecycle/security failures are not claimed resolved by this local result.
+- Full Unit:5993=5974passed/14failed/5skipped. Selected Integration:
+  1487=961passed/526skipped. Every pre-existing raw test-name/outcome/error
+  multiplicity matches round510, with no exclusions or name mapping. The
+  solution command still fails; the16added passing rows are recorded separately.
+- Strict locked --force restore, Release build, verify-only format, all19Gates,
+  actionlint and offline strict zizmor passed. The23-project direct/transitive
+  vulnerability audit has zero vulnerable rows; all23locks are byte-identical.
+  Python375=371passed/4skipped; Windows-local artifact custody54passed.
+- All1288source inputs match the31final validation commands. The v1 diagnostic
+  matches raw TRX hashes/lengths and result multiplicities; parentSHA/511/1 are
+  synthetic local coordinates, not hosted provenance. The status-only edit and
+  five follow-up checks are recorded separately. A preparation insertion marker
+  matched both Decide and Expire and was rejected before writing the schema
+  fixture; the partial durable edit and exact guarded recovery are retained.
+
+No live SQL, hosted run inspection/manual start/rerun, account-blocker workaround,
+CRM integration, deployment, source snapshot, duplicate checkout or user-file
+cleanup. Reviewed nondefault source publication stores progress, not acceptance.
+Other runtime/protected/hosted and external GitHub/Azure/Kubernetes/SQL/OIDC/
+Sigstore/GHCR acceptance gaps remain. Only CRM integration is paused.
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round510
 
 Verification observed 2026-09-08T02:26:31.607610+00:00. This revision adds the documented
 ROLE token type alongside DATABASE ROLE in the runtime, command-approval

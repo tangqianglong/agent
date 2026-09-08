@@ -1,7 +1,10 @@
 using System.Data;
 using System.Security.Cryptography;
 using System.Text;
+using CodingAgent.Api.Configuration;
 using CodingAgent.Api.Journal;
+using CodingAgent.Api.Security;
+using CodingAgent.Application.Abstractions;
 using CodingAgent.Application.ActionJournal;
 using CodingAgent.Domain.Models;
 using Microsoft.Data.SqlClient;
@@ -9,8 +12,12 @@ using Microsoft.Data.SqlClient;
 namespace CodingAgent.IntegrationTests;
 
 [Collection(SqlServerAgentJobStoreCollection.Name)]
-public sealed class SqlServerDurableCommandApprovalTests(SqlServerAgentJobStoreDatabase database)
+public sealed partial class SqlServerDurableCommandApprovalTests(SqlServerAgentJobStoreDatabase database)
 {
+    // Explicit test project identity; never a production/global default or a lease-derived scope.
+    private static readonly string TestProjectScopeSha256 = SourceMutationIdentity.ComputeDigest(
+        "test:sqlserver-durable-command-approval");
+
     private const string DecisionActorSha256 = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
     private const string DecisionIdempotencyKeySha256 = "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff";
     private const string DecisionTicketSha256 = "9999999999999999999999999999999999999999999999999999999999999999";
@@ -888,7 +895,71 @@ public sealed class SqlServerDurableCommandApprovalTests(SqlServerAgentJobStoreD
         var approvalId = Guid.NewGuid();
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync();
-        await using var create = connection.CreateCommand();
+        await using var create = BuildCreateApprovalCommand(lease, definition, approvalId, binding, expiresAt);
+        create.Connection = connection;
+        await using var reader = await create.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        var updatedAt = reader.GetDateTimeOffset(5);
+        Assert.False(await reader.ReadAsync());
+        return new PendingApproval(approvalId, binding, updatedAt);
+    }
+
+    private static async Task DecidePendingApprovalAsync(
+        string connectionString,
+        AgentJournalExecutionLease lease,
+        DurableOperationDefinition definition,
+        PendingApproval pending,
+        DurableCommandApprovalStatus decisionStatus)
+    {
+        if (decisionStatus is not (DurableCommandApprovalStatus.Granted or DurableCommandApprovalStatus.Denied))
+            throw new ArgumentOutOfRangeException(nameof(decisionStatus));
+
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var decide = BuildDecisionApprovalCommand(
+            lease, definition, pending.ApprovalId, pending.UpdatedAt, decisionStatus);
+        decide.Connection = connection;
+        await decide.ExecuteNonQueryAsync();
+    }
+    private static async Task<GrantedApproval> CreateGrantedApprovalAsync(
+        string connectionString,
+        AgentJournalExecutionLease lease,
+        DurableOperationDefinition definition,
+        DurableCommandApprovalBinding binding,
+        DateTimeOffset? expiresAt = null)
+    {
+        var approvalId = Guid.NewGuid();
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+
+        DateTimeOffset pendingUpdatedAt;
+        await using (var create = BuildCreateApprovalCommand(lease, definition, approvalId, binding, expiresAt))
+        {
+            create.Connection = connection;
+            await using var reader = await create.ExecuteReaderAsync();
+            Assert.True(await reader.ReadAsync());
+            pendingUpdatedAt = reader.GetDateTimeOffset(5);
+            Assert.False(await reader.ReadAsync());
+        }
+
+        await using (var decide = BuildDecisionApprovalCommand(
+            lease, definition, approvalId, pendingUpdatedAt, DurableCommandApprovalStatus.Granted))
+        {
+            decide.Connection = connection;
+            await decide.ExecuteNonQueryAsync();
+        }
+
+        return new GrantedApproval(new DurableCommandApprovalProof(approvalId, binding));
+    }
+
+    private static SqlCommand BuildCreateApprovalCommand(
+        AgentJournalExecutionLease lease,
+        DurableOperationDefinition definition,
+        Guid approvalId,
+        DurableCommandApprovalBinding binding,
+        DateTimeOffset? expiresAt = null)
+    {
+        var create = new SqlCommand();
         create.CommandType = CommandType.StoredProcedure;
         create.CommandText = "agent.CreateAgentCommandApprovalRequest";
         AddApprovalScope(create, lease, definition, approvalId);
@@ -915,36 +986,27 @@ public sealed class SqlServerDurableCommandApprovalTests(SqlServerAgentJobStoreD
         {
             Value = new string('c', 64)
         });
-        await using var reader = await create.ExecuteReaderAsync();
-        Assert.True(await reader.ReadAsync());
-        var updatedAt = reader.GetDateTimeOffset(5);
-        Assert.False(await reader.ReadAsync());
-        return new PendingApproval(approvalId, binding, updatedAt);
+        return create;
     }
 
-    private static async Task DecidePendingApprovalAsync(
-        string connectionString,
+    private static SqlCommand BuildDecisionApprovalCommand(
         AgentJournalExecutionLease lease,
         DurableOperationDefinition definition,
-        PendingApproval pending,
+        Guid approvalId,
+        DateTimeOffset pendingUpdatedAt,
         DurableCommandApprovalStatus decisionStatus)
     {
-        if (decisionStatus is not (DurableCommandApprovalStatus.Granted or DurableCommandApprovalStatus.Denied))
-            throw new ArgumentOutOfRangeException(nameof(decisionStatus));
-
-        await using var connection = new SqlConnection(connectionString);
-        await connection.OpenAsync();
-        await using var decide = connection.CreateCommand();
+        var decide = new SqlCommand();
         decide.CommandType = CommandType.StoredProcedure;
         decide.CommandText = "agent.DecideAgentCommandApprovalRequest";
-        AddApprovalScope(decide, lease, definition, pending.ApprovalId);
+        AddApprovalScope(decide, lease, definition, approvalId);
         decide.Parameters.Add(new SqlParameter("@ExpectedStatus", SqlDbType.TinyInt)
         {
             Value = (byte)DurableCommandApprovalStatus.Pending
         });
         decide.Parameters.Add(new SqlParameter("@ExpectedUpdatedAt", SqlDbType.DateTimeOffset)
         {
-            Value = pending.UpdatedAt
+            Value = pendingUpdatedAt
         });
         decide.Parameters.Add(new SqlParameter("@DecisionStatus", SqlDbType.TinyInt)
         {
@@ -960,6 +1022,11 @@ public sealed class SqlServerDurableCommandApprovalTests(SqlServerAgentJobStoreD
         {
             Value = DecisionActorSha256
         });
+        decide.Parameters.Add(new SqlParameter("@DecisionAuthorizationSha256", SqlDbType.VarChar, 128)
+        {
+            Value = CommandApprovalOperatorCredentialResolver.ComputeAuthorizationSha256(
+                DecisionActorSha256, CommandApprovalOperatorRole.Approver, TestProjectScopeSha256)
+        });
         decide.Parameters.Add(new SqlParameter("@IdempotencyKeySha256", SqlDbType.VarChar, 128)
         {
             Value = DecisionIdempotencyKeySha256
@@ -968,91 +1035,19 @@ public sealed class SqlServerDurableCommandApprovalTests(SqlServerAgentJobStoreD
         {
             Value = DecisionTicketSha256
         });
-        await decide.ExecuteNonQueryAsync();
+        return decide;
     }
-    private static async Task<GrantedApproval> CreateGrantedApprovalAsync(
-        string connectionString,
-        AgentJournalExecutionLease lease,
-        DurableOperationDefinition definition,
-        DurableCommandApprovalBinding binding,
-        DateTimeOffset? expiresAt = null)
+
+    private static void AddApprovalProjectScope(SqlCommand command)
     {
-        var approvalId = Guid.NewGuid();
-        await using var connection = new SqlConnection(connectionString);
-        await connection.OpenAsync();
-
-        DateTimeOffset pendingUpdatedAt;
-        await using (var create = connection.CreateCommand())
+        command.Parameters.Add(new SqlParameter("@ProjectScopeSchemaVersion", SqlDbType.SmallInt)
         {
-            create.CommandType = CommandType.StoredProcedure;
-            create.CommandText = "agent.CreateAgentCommandApprovalRequest";
-            AddApprovalScope(create, lease, definition, approvalId);
-            create.Parameters.Add(new SqlParameter("@LeaseOwner", SqlDbType.NVarChar, 400) { Value = lease.LeaseOwner });
-            create.Parameters.Add(new SqlParameter("@FencingToken", SqlDbType.BigInt) { Value = lease.FencingToken });
-            create.Parameters.Add(new SqlParameter("@ExpiresAt", SqlDbType.DateTimeOffset)
-            {
-                Value = expiresAt ?? DateTimeOffset.UtcNow.AddMinutes(2)
-            });
-            AddBinding(create, binding);
-            create.Parameters.Add(new SqlParameter("@RequestReasonCode", SqlDbType.NVarChar, 256)
-            {
-                Value = "approval.test.requested"
-            });
-            create.Parameters.Add(new SqlParameter("@ActorSha256", SqlDbType.VarChar, 128)
-            {
-                Value = new string('a', 64)
-            });
-            create.Parameters.Add(new SqlParameter("@IdempotencyKeySha256", SqlDbType.VarChar, 128)
-            {
-                Value = new string('b', 64)
-            });
-            create.Parameters.Add(new SqlParameter("@TicketSha256", SqlDbType.VarChar, 128)
-            {
-                Value = new string('c', 64)
-            });
-            await using var reader = await create.ExecuteReaderAsync();
-            Assert.True(await reader.ReadAsync());
-            pendingUpdatedAt = reader.GetDateTimeOffset(5);
-            Assert.False(await reader.ReadAsync());
-        }
-
-        await using (var decide = connection.CreateCommand())
+            Value = AgentCommandApprovalOperatorOptions.ProjectScopeSchemaVersion
+        });
+        command.Parameters.Add(new SqlParameter("@ProjectScopeSha256", SqlDbType.VarChar, 128)
         {
-            decide.CommandType = CommandType.StoredProcedure;
-            decide.CommandText = "agent.DecideAgentCommandApprovalRequest";
-            AddApprovalScope(decide, lease, definition, approvalId);
-            decide.Parameters.Add(new SqlParameter("@ExpectedStatus", SqlDbType.TinyInt)
-            {
-                Value = (byte)DurableCommandApprovalStatus.Pending
-            });
-            decide.Parameters.Add(new SqlParameter("@ExpectedUpdatedAt", SqlDbType.DateTimeOffset)
-            {
-                Value = pendingUpdatedAt
-            });
-            decide.Parameters.Add(new SqlParameter("@DecisionStatus", SqlDbType.TinyInt)
-            {
-                Value = (byte)DurableCommandApprovalStatus.Granted
-            });
-            decide.Parameters.Add(new SqlParameter("@DecisionReasonCode", SqlDbType.NVarChar, 256)
-            {
-                Value = "approval.test.granted"
-            });
-            decide.Parameters.Add(new SqlParameter("@ActorSha256", SqlDbType.VarChar, 128)
-            {
-                Value = DecisionActorSha256
-            });
-            decide.Parameters.Add(new SqlParameter("@IdempotencyKeySha256", SqlDbType.VarChar, 128)
-            {
-                Value = DecisionIdempotencyKeySha256
-            });
-            decide.Parameters.Add(new SqlParameter("@TicketSha256", SqlDbType.VarChar, 128)
-            {
-                Value = DecisionTicketSha256
-            });
-            await decide.ExecuteNonQueryAsync();
-        }
-
-        return new GrantedApproval(new DurableCommandApprovalProof(approvalId, binding));
+            Value = TestProjectScopeSha256
+        });
     }
 
     private static void AddApprovalScope(
@@ -1067,6 +1062,7 @@ public sealed class SqlServerDurableCommandApprovalTests(SqlServerAgentJobStoreD
         command.Parameters.Add(new SqlParameter("@RunAttemptId", SqlDbType.UniqueIdentifier) { Value = lease.RunAttemptId });
         command.Parameters.Add(new SqlParameter("@NodeExecutionId", SqlDbType.UniqueIdentifier) { Value = definition.NodeExecutionId });
         command.Parameters.Add(new SqlParameter("@OperationId", SqlDbType.UniqueIdentifier) { Value = definition.OperationId });
+        AddApprovalProjectScope(command);
     }
 
     private static void AddBinding(SqlCommand command, DurableCommandApprovalBinding binding)

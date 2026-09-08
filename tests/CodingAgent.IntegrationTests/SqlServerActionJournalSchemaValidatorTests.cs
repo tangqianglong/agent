@@ -4,7 +4,10 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Reflection;
+using CodingAgent.Api.Configuration;
 using CodingAgent.Api.Journal;
+using CodingAgent.Api.Security;
+using CodingAgent.Application.Abstractions;
 using CodingAgent.Domain.Models;
 using CodingAgent.Application.ActionJournal;
 using Microsoft.Data.SqlClient;
@@ -12,8 +15,12 @@ using Microsoft.Data.SqlClient;
 namespace CodingAgent.IntegrationTests;
 
 [Collection(SqlServerAgentJobStoreCollection.Name)]
-public sealed class SqlServerActionJournalSchemaValidatorTests(SqlServerAgentJobStoreDatabase database)
+public sealed partial class SqlServerActionJournalSchemaValidatorTests(SqlServerAgentJobStoreDatabase database)
 {
+    // Explicit test project identity; never a production/global default or a lease-derived scope.
+    private static readonly string TestProjectScopeSha256 = SourceMutationIdentity.ComputeDigest(
+        "test:sqlserver-action-journal-schema");
+
     [Fact]
     public void RequiredAgentJobDecisionIdempotencyContract_IsExactAndFailClosed()
     {
@@ -4204,66 +4211,11 @@ public sealed class SqlServerActionJournalSchemaValidatorTests(SqlServerAgentJob
         long? fencingToken = null,
         Guid? nodeExecutionId = null)
     {
-        approvalId ??= Guid.NewGuid();
-        digestOverrides ??= new Dictionary<string, string?>();
-        string? Digest(string name, string? fallback) =>
-            digestOverrides.TryGetValue(name, out var value) ? value : fallback;
-
         await using var connection = new SqlConnection(operation.ConnectionString);
         await connection.OpenAsync();
-        await using var command = connection.CreateCommand();
-        command.CommandType = CommandType.StoredProcedure;
-        command.CommandText = "agent.CreateAgentCommandApprovalRequest";
-        command.CommandTimeout = 120;
-        command.Parameters.Add(new SqlParameter("@ApprovalId", SqlDbType.UniqueIdentifier) { Value = approvalId.Value });
-        AddApprovalExecutionScope(command, operation, nodeExecutionId, fencingToken);
-        command.Parameters.Add(new SqlParameter("@ExpiresAt", SqlDbType.DateTimeOffset)
-        {
-            Value = expiresAt ?? DateTimeOffset.UtcNow.AddMinutes(5)
-        });
-        command.Parameters.Add(new SqlParameter("@RequestSchemaVersion", SqlDbType.SmallInt) { Value = 1 });
-        command.Parameters.Add(new SqlParameter("@CommandFingerprintSchemaVersion", SqlDbType.SmallInt) { Value = 1 });
-        command.Parameters.Add(DigestParameter("@CommandFingerprintSha256", Digest("CommandFingerprintSha256", new string('1', 64))));
-        command.Parameters.Add(new SqlParameter("@WorkspaceFingerprintSchemaVersion", SqlDbType.SmallInt) { Value = 1 });
-        command.Parameters.Add(DigestParameter("@WorkspaceFingerprintSha256", Digest("WorkspaceFingerprintSha256", new string('2', 64))));
-        command.Parameters.Add(new SqlParameter("@HardPolicySchemaVersion", SqlDbType.SmallInt) { Value = 1 });
-        command.Parameters.Add(DigestParameter("@HardPolicySha256", Digest("HardPolicySha256", new string('3', 64))));
-        command.Parameters.Add(new SqlParameter("@AuthorizationPolicySchemaVersion", SqlDbType.SmallInt) { Value = 1 });
-        command.Parameters.Add(DigestParameter("@AuthorizationPolicySha256", Digest("AuthorizationPolicySha256", new string('4', 64))));
-        command.Parameters.Add(new SqlParameter("@ExecutionEnvironmentSchemaVersion", SqlDbType.SmallInt)
-        {
-            Value = operation.Contract.EnvironmentSchemaVersion
-        });
-        command.Parameters.Add(DigestParameter(
-            "@ExecutionEnvironmentSha256",
-            Digest("ExecutionEnvironmentSha256", operation.Contract.EnvironmentSha256)));
-        command.Parameters.Add(new SqlParameter("@TargetEnvironmentSchemaVersion", SqlDbType.SmallInt)
-        {
-            Value = operation.Contract.TargetEnvironmentSchemaVersion!.Value
-        });
-        command.Parameters.Add(DigestParameter(
-            "@TargetEnvironmentSha256",
-            Digest("TargetEnvironmentSha256", operation.Contract.TargetEnvironmentSha256)));
-        command.Parameters.Add(new SqlParameter("@ToolArtifactSchemaVersion", SqlDbType.SmallInt)
-        {
-            Value = operation.Contract.ToolArtifactSchemaVersion!.Value
-        });
-        command.Parameters.Add(DigestParameter(
-            "@ToolArtifactSha256",
-            Digest("ToolArtifactSha256", operation.Contract.ToolArtifactSha256)));
-        command.Parameters.Add(DigestParameter(
-            "@OperationInputHash",
-            Digest("OperationInputHash", operation.Definition.InputHash)));
-        command.Parameters.Add(new SqlParameter("@RequestReasonCode", SqlDbType.NVarChar, 256)
-        {
-            Value = "approval.requested"
-        });
-        command.Parameters.Add(DigestParameter("@ActorSha256", Digest("ActorSha256", new string('5', 64))));
-        command.Parameters.Add(DigestParameter(
-            "@IdempotencyKeySha256",
-            Digest("IdempotencyKeySha256", new string('6', 64))));
-        command.Parameters.Add(DigestParameter("@TicketSha256", Digest("TicketSha256", new string('7', 64))));
-
+        await using var command = BuildCreateApprovalCommand(
+            operation, approvalId, expiresAt, digestOverrides, fencingToken, nodeExecutionId);
+        command.Connection = connection;
         await using var reader = await command.ExecuteReaderAsync();
         Assert.True(await reader.ReadAsync());
         var result = new ApprovalTransitionResult(
@@ -4286,28 +4238,9 @@ public sealed class SqlServerActionJournalSchemaValidatorTests(SqlServerAgentJob
     {
         await using var connection = new SqlConnection(operation.ConnectionString);
         await connection.OpenAsync();
-        await using var command = connection.CreateCommand();
-        command.CommandType = CommandType.StoredProcedure;
-        command.CommandText = "agent.DecideAgentCommandApprovalRequest";
-        command.CommandTimeout = 120;
-        command.Parameters.Add(new SqlParameter("@ApprovalId", SqlDbType.UniqueIdentifier)
-        {
-            Value = pending.ApprovalId
-        });
-        AddApprovalExecutionScope(command, operation, includeLease: false);
-        command.Parameters.Add(new SqlParameter("@ExpectedStatus", SqlDbType.TinyInt) { Value = 0 });
-        command.Parameters.Add(new SqlParameter("@ExpectedUpdatedAt", SqlDbType.DateTimeOffset)
-        {
-            Value = pending.UpdatedAt
-        });
-        command.Parameters.Add(new SqlParameter("@DecisionStatus", SqlDbType.TinyInt) { Value = decisionStatus });
-        command.Parameters.Add(new SqlParameter("@DecisionReasonCode", SqlDbType.NVarChar, 256)
-        {
-            Value = reasonCode
-        });
-        command.Parameters.Add(DigestParameter("@ActorSha256", actorHash));
-        command.Parameters.Add(DigestParameter("@IdempotencyKeySha256", idempotencyHash));
-        command.Parameters.Add(DigestParameter("@TicketSha256", ticketHash));
+        await using var command = BuildDecisionApprovalCommand(
+            operation, pending, decisionStatus, reasonCode, actorHash, idempotencyHash, ticketHash);
+        command.Connection = connection;
         await using var reader = await command.ExecuteReaderAsync();
         Assert.True(await reader.ReadAsync());
         var result = new ApprovalTransitionResult(
@@ -4452,6 +4385,127 @@ public sealed class SqlServerActionJournalSchemaValidatorTests(SqlServerAgentJob
         Assert.True(await reader.ReadAsync());
         Assert.Equal(operation.Definition.OperationId, reader.GetGuid(0));
         Assert.False(await reader.ReadAsync());
+    }
+
+    private static SqlCommand BuildCreateApprovalCommand(
+        ApprovalOperation operation,
+        Guid? approvalId = null,
+        DateTimeOffset? expiresAt = null,
+        IReadOnlyDictionary<string, string?>? digestOverrides = null,
+        long? fencingToken = null,
+        Guid? nodeExecutionId = null)
+    {
+        approvalId ??= Guid.NewGuid();
+        digestOverrides ??= new Dictionary<string, string?>();
+        string? Digest(string name, string? fallback) =>
+            digestOverrides.TryGetValue(name, out var value) ? value : fallback;
+
+        var command = new SqlCommand();
+        command.CommandType = CommandType.StoredProcedure;
+        command.CommandText = "agent.CreateAgentCommandApprovalRequest";
+        command.CommandTimeout = 120;
+        command.Parameters.Add(new SqlParameter("@ApprovalId", SqlDbType.UniqueIdentifier) { Value = approvalId.Value });
+        AddApprovalExecutionScope(command, operation, nodeExecutionId, fencingToken);
+        AddApprovalProjectScope(command);
+        command.Parameters.Add(new SqlParameter("@ExpiresAt", SqlDbType.DateTimeOffset)
+        {
+            Value = expiresAt ?? DateTimeOffset.UtcNow.AddMinutes(5)
+        });
+        command.Parameters.Add(new SqlParameter("@RequestSchemaVersion", SqlDbType.SmallInt) { Value = 1 });
+        command.Parameters.Add(new SqlParameter("@CommandFingerprintSchemaVersion", SqlDbType.SmallInt) { Value = 1 });
+        command.Parameters.Add(DigestParameter("@CommandFingerprintSha256", Digest("CommandFingerprintSha256", new string('1', 64))));
+        command.Parameters.Add(new SqlParameter("@WorkspaceFingerprintSchemaVersion", SqlDbType.SmallInt) { Value = 1 });
+        command.Parameters.Add(DigestParameter("@WorkspaceFingerprintSha256", Digest("WorkspaceFingerprintSha256", new string('2', 64))));
+        command.Parameters.Add(new SqlParameter("@HardPolicySchemaVersion", SqlDbType.SmallInt) { Value = 1 });
+        command.Parameters.Add(DigestParameter("@HardPolicySha256", Digest("HardPolicySha256", new string('3', 64))));
+        command.Parameters.Add(new SqlParameter("@AuthorizationPolicySchemaVersion", SqlDbType.SmallInt) { Value = 1 });
+        command.Parameters.Add(DigestParameter("@AuthorizationPolicySha256", Digest("AuthorizationPolicySha256", new string('4', 64))));
+        command.Parameters.Add(new SqlParameter("@ExecutionEnvironmentSchemaVersion", SqlDbType.SmallInt)
+        {
+            Value = operation.Contract.EnvironmentSchemaVersion
+        });
+        command.Parameters.Add(DigestParameter(
+            "@ExecutionEnvironmentSha256",
+            Digest("ExecutionEnvironmentSha256", operation.Contract.EnvironmentSha256)));
+        command.Parameters.Add(new SqlParameter("@TargetEnvironmentSchemaVersion", SqlDbType.SmallInt)
+        {
+            Value = operation.Contract.TargetEnvironmentSchemaVersion!.Value
+        });
+        command.Parameters.Add(DigestParameter(
+            "@TargetEnvironmentSha256",
+            Digest("TargetEnvironmentSha256", operation.Contract.TargetEnvironmentSha256)));
+        command.Parameters.Add(new SqlParameter("@ToolArtifactSchemaVersion", SqlDbType.SmallInt)
+        {
+            Value = operation.Contract.ToolArtifactSchemaVersion!.Value
+        });
+        command.Parameters.Add(DigestParameter(
+            "@ToolArtifactSha256",
+            Digest("ToolArtifactSha256", operation.Contract.ToolArtifactSha256)));
+        command.Parameters.Add(DigestParameter(
+            "@OperationInputHash",
+            Digest("OperationInputHash", operation.Definition.InputHash)));
+        command.Parameters.Add(new SqlParameter("@RequestReasonCode", SqlDbType.NVarChar, 256)
+        {
+            Value = "approval.requested"
+        });
+        command.Parameters.Add(DigestParameter("@ActorSha256", Digest("ActorSha256", new string('5', 64))));
+        command.Parameters.Add(DigestParameter(
+            "@IdempotencyKeySha256",
+            Digest("IdempotencyKeySha256", new string('6', 64))));
+        command.Parameters.Add(DigestParameter("@TicketSha256", Digest("TicketSha256", new string('7', 64))));
+
+        return command;
+    }
+
+    private static SqlCommand BuildDecisionApprovalCommand(
+        ApprovalOperation operation,
+        ApprovalTransitionResult pending,
+        byte decisionStatus,
+        string reasonCode,
+        string actorHash,
+        string idempotencyHash,
+        string? ticketHash)
+    {
+        var command = new SqlCommand();
+        command.CommandType = CommandType.StoredProcedure;
+        command.CommandText = "agent.DecideAgentCommandApprovalRequest";
+        command.CommandTimeout = 120;
+        command.Parameters.Add(new SqlParameter("@ApprovalId", SqlDbType.UniqueIdentifier)
+        {
+            Value = pending.ApprovalId
+        });
+        AddApprovalExecutionScope(command, operation, includeLease: false);
+        AddApprovalProjectScope(command);
+        command.Parameters.Add(new SqlParameter("@ExpectedStatus", SqlDbType.TinyInt) { Value = 0 });
+        command.Parameters.Add(new SqlParameter("@ExpectedUpdatedAt", SqlDbType.DateTimeOffset)
+        {
+            Value = pending.UpdatedAt
+        });
+        command.Parameters.Add(new SqlParameter("@DecisionStatus", SqlDbType.TinyInt) { Value = decisionStatus });
+        command.Parameters.Add(new SqlParameter("@DecisionReasonCode", SqlDbType.NVarChar, 256)
+        {
+            Value = reasonCode
+        });
+        command.Parameters.Add(DigestParameter("@ActorSha256", actorHash));
+        command.Parameters.Add(DigestParameter(
+            "@DecisionAuthorizationSha256",
+            CommandApprovalOperatorCredentialResolver.ComputeAuthorizationSha256(
+                actorHash, CommandApprovalOperatorRole.Approver, TestProjectScopeSha256)));
+        command.Parameters.Add(DigestParameter("@IdempotencyKeySha256", idempotencyHash));
+        command.Parameters.Add(DigestParameter("@TicketSha256", ticketHash));
+        return command;
+    }
+
+    private static void AddApprovalProjectScope(SqlCommand command)
+    {
+        command.Parameters.Add(new SqlParameter("@ProjectScopeSchemaVersion", SqlDbType.SmallInt)
+        {
+            Value = AgentCommandApprovalOperatorOptions.ProjectScopeSchemaVersion
+        });
+        command.Parameters.Add(new SqlParameter("@ProjectScopeSha256", SqlDbType.VarChar, 128)
+        {
+            Value = TestProjectScopeSha256
+        });
     }
 
     private static void AddApprovalExecutionScope(
