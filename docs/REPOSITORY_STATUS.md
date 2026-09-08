@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T07:09:14.155498+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T07:32:25.980438+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,55 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round522 — conversation payload envelope snapshot
+## Latest local verification: round523 — job-control HTTP error boundary
+
+- Observed 2026-09-08T07:32:25.980438+00:00; source baseline0f1e916 on the existing nondefault branch.
+  Approve/reject/retry no longer copy unclassified InvalidOperationException
+  messages into public ProblemDetails. Only these three catches use one fixed,
+  bounded detail; existing409/title/correlation and explicit typed errors remain.
+  No approval, ownership, idempotency, durable persistence, retry algorithm,
+  logging, schema or Replay behavior is changed. This does not reclassify backend
+  failures or claim that409is the correct status for all infrastructure failures.
+- Executable red:36new actual TestServer HTTP cases=24passed/12failed. All12
+  sync/async durable-read fault cases exposed the synthetic provider message
+  before the fix, across3actions and both idempotency modes. All24explicit
+  authentication/scope/key/not-found/typed-error controls passed. Final36passed;
+  related99passed twice, including63inherited cases. Tests verify
+  fixed detail/sub1KiB body, no false replay header, single read and zero writes.
+  Two initial new-fixture compiler failures were retained and corrected before
+  behavior red; the behavior-frozen file stayed byte identical thereafter.
+- Full Unit6840=6821passed/14failed/5skipped; selected Integration1655=
+  1128passed/527skipped. Every inherited raw name/outcome/error multiplicity
+  matches522exactly. The99related HTTP cases are outside that unchanged full
+  selection and are recorded separately, not counted as additional full rows.
+  The full suite STILL FAILS; skipped SQL is not acceptance.
+  Strict --locked-mode --force restore, Release build, verify-only format,
+  19Gates, actionlint and offline strict zizmor passed. NuGet direct/transitive
+  audit:23projects, zero vulnerable rows, all23lockfiles byte unchanged.
+  Python375=371passed/4skipped; Windows-local custody54passed. All1305source
+  inputs match across31final-phase commands. Diagnostic exporter v1is unchanged;
+  raw TRX hashes/lengths/result multiplicities match. parentSHA/523/1are
+  synthetic LOCAL coordinates, not hosted provenance. Status is the sole
+  post-validation source change; five post-status checks are recorded separately.
+- This is a tested HTTP confidentiality boundary with an injected durable store,
+  not a real-secret incident, production SQL/Kestrel/TLS/hosted acceptance, or a
+  repository-wide diagnostic audit. Stored result/event errors and internal
+  diagnostics are outside scope. See JOB_CONTROL_ERROR_BOUNDARY.md.
+  Official Microsoft error-handling guidance was retrieved using default HTTPS
+  verification (HTTP200); the web tool supplied no usable text. Actual local
+  code/tests establish the defect, not a reference assertion.
+
+No SQL/CRM connection, user-file operation, infrastructure installation, hosted
+inspection/manual workflow action, account/credential/TLS/protocol workaround,
+main merge, force/tags/signing/release or deployment. One active checkout plus
+Git metadata and classified generated outputs; source history on GitHub without
+source snapshots, ZIPs or duplicate checkouts. All14local failures, hosted SQL/
+schema/permission/account blockers and real Docker/GitHub/Azure/Kubernetes/SQL/
+OIDC/Sigstore/GHCR acceptance remain unresolved.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round522 — conversation payload envelope snapshot
 
 - Observed 2026-09-08T07:09:14.155498+00:00; source baselineb9cfcad on the existing nondefault branch.
   SQL conversation store reservations, codec checks and per-operation read

@@ -28,6 +28,11 @@ public sealed class AgentJobsController(
     ApiKeyCredentialResolver? credentialResolver = null,
     TimeProvider? timeProvider = null) : ControllerBase
 {
+    // Unclassified backend exception messages are not a public API contract. Keep the
+    // existing conflict status without exposing provider diagnostics or implying a safe retry.
+    private const string JobControlFailureDetail =
+        "The job control request could not be completed. Check the current job state before attempting another action.";
+
     private readonly TimeProvider _timeProvider = timeProvider ?? TimeProvider.System;
     private readonly IAgentSubmissionAdmissionGate _submissionAdmissionGate =
         submissionAdmissionGate ?? throw new ArgumentNullException(nameof(submissionAdmissionGate));
@@ -521,12 +526,12 @@ public sealed class AgentJobsController(
                 Status = StatusCodes.Status503ServiceUnavailable
             });
         }
-        catch (InvalidOperationException ex)
+        catch (InvalidOperationException)
         {
             return Conflict(new ProblemDetails
             {
                 Title = "任务当前无法批准",
-                Detail = ex.Message,
+                Detail = JobControlFailureDetail,
                 Status = StatusCodes.Status409Conflict
             });
         }
@@ -597,12 +602,12 @@ public sealed class AgentJobsController(
                 Status = StatusCodes.Status503ServiceUnavailable
             });
         }
-        catch (InvalidOperationException ex)
+        catch (InvalidOperationException)
         {
             return Conflict(new ProblemDetails
             {
                 Title = "任务当前无法拒绝",
-                Detail = ex.Message,
+                Detail = JobControlFailureDetail,
                 Status = StatusCodes.Status409Conflict
             });
         }
@@ -721,9 +726,9 @@ public sealed class AgentJobsController(
                 Status = StatusCodes.Status429TooManyRequests
             });
         }
-        catch (InvalidOperationException ex)
+        catch (InvalidOperationException)
         {
-            return Conflict(new ProblemDetails { Title = "任务当前不可重试", Detail = ex.Message, Status = StatusCodes.Status409Conflict });
+            return Conflict(new ProblemDetails { Title = "任务当前不可重试", Detail = JobControlFailureDetail, Status = StatusCodes.Status409Conflict });
         }
     }
 
