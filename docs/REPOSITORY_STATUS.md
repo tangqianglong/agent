@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T03:53:14.580773+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T04:09:55.324559+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,58 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round513
+## Latest local verification: round514
+
+Verification observed 2026-09-08T04:09:55.324559+00:00. This revision isolates best-effort Developer-session
+cleanup reaper logging. Previously, an information logger exception could label a
+successful cleanup as a sweep failure; an error logger exception could escape the
+background service, and a blocking logger stalled subsequent sweeps and shutdown.
+
+- The real reaper now dispatches operational logs through one retained queued or
+  running callback per instance. Admission precedes non-flow ThreadPool queueing;
+  busy/closed/rejected logs are dropped. Callback and scheduler faults do not
+  invoke fallback or recursive logging. Ambient AsyncLocal/Activity scope does
+  not flow into the provider. The existing structured counts, fixed log templates
+  and original sweep exception identity are preserved.
+- StopAsync, Dispose, application shutdown, and loop settlement close admission.
+  A callback not yet claimed when closure is observed is discarded. A running
+  provider retains its slot until physical settlement; closing does not release
+  that slot, await logging or pretend to forcibly terminate provider code. This
+  is an instance-local bound, not a global ThreadPool availability guarantee.
+  These logs may be lost and are not durable audit delivery. Saturating diagnostic
+  counters are in-process state, not new exported metrics.
+- The cleanup operation, authority/leases, startup barrier, poll validation,
+  cancellation and cleanup-outcome counters are unchanged. No shared/TLS logging
+  component, existing test assertion/skip, dependency or SQL definition changed.
+- Twenty-four additive regressions were frozen before production edits. Retained
+  red:24=3passed/21failed. Final24passed; combined targeted coverage78passed twice,
+  including the existing host-startup and cleanup metric-export contracts. The
+  new class is explicitly targeted; it is outside the unchanged full-solution
+  Integration filter. Fault/blocked-provider, host lifetime, no-flow, exact log
+  payload, concurrent capacity, reentrant admission, rejection, cancellation,
+  physical settlement, closure and saturating-counter contracts execute locally.
+- Full Unit5993=5974passed/14failed/5skipped; selected Integration1532=
+  1005passed/527skipped. Every raw name/outcome/error multiplicity is identical to
+  round513, without exclusions or remappings. The full suite still fails.
+  Python375=371passed/4skipped; Windows-local artifact custody54passed.
+- Strict locked --force restore, Release build, verify-only format,19Gates,
+  actionlint and offline strict zizmor pass. The23-project direct/transitive
+  NuGet audit reports zero vulnerable rows and all23lockfiles are unchanged.
+  All1292source inputs match across31final commands. Replay, all denied/parked
+  scopes and diagnostic exporter v1 are unchanged. Raw TRX hashes, lengths and
+  result multiplicity match the diagnostic projection. parentSHA/514/1 are
+  synthetic local coordinates, not hosted provenance. A status-only edit and
+  five follow-up checks are recorded separately.
+
+No user/CRM SQL access, infrastructure installation, hosted run inspection/manual
+start/rerun, account-blocker workaround, CRM integration, main merge or deployment.
+No source snapshots, duplicate checkout, backups or user-file cleanup. A reviewed
+fresh nondefault source push stores progress, not acceptance. Historical SQL
+CREATE OS31, CHECK-definition/permission failures and external acceptance remain.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round513
 
 Verification observed 2026-09-08T03:53:14.580773+00:00. This revision repairs SQL test-fixture teardown
 reliability, not production startup or database admission. Dispose previously
