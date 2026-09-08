@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T08:09:03.729056+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T08:31:13.220644+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,60 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round524 — source-binding verifier policy lifetime
+## Latest local verification: round525 — file-job snapshot recovery admission
+
+- Observed 2026-09-08T08:31:13.220644+00:00; source baselined8bb656 on the existing nondefault branch.
+  FileAgentJobStore now uses restore-only duplicate-property admission: document
+  preflight covers decoded ordinal duplicate names even inside ignored extension
+  objects/array members, and typed restoration rejects mapped casing aliases.
+  JSON errors retain the existing filename-only failure message/error log without
+  attaching parser exceptions that may expose persisted private property names.
+  Shared writer options/bytes/temporary-file replacement, SQL code, effective
+  depth64, existing topology/idempotency checks and Replay tuple are unchanged.
+- Actual synthetic temporary-file red:65new=51failed/14healthy passed, with118
+  inherited related cases passed.45failures admitted ambiguous JSON and6retained
+  parser exceptions; a synthetic private name appeared in one parser path.
+  All construction assertions passed. Before freezing, an initial compilation
+  typo used creation ExactReplay instead of existing Replayed; verify-only format
+  then found2nested-foreach indentations and1EOF line ending. These were manually
+  corrected and both original command failures retained. Frozen build/format
+  passed, then executable red ran against unchanged production. No test changes
+  occurred after that freeze. All65new now pass; the183related cases pass twice,
+  including118inherited raw results identical to red and13healthy projection
+  hashes unchanged across red/final/repeat. Tests cover load/startup/job/events,
+  save/create/capacity/replay/decision rejection, unchanged files/no candidate or
+  tmp writes, semaphore recovery after repair, legacy reads and exact writer bytes.
+- Full Unit6840=6821passed/14failed/5skipped; selected Integration1655=
+  1128passed/527skipped. Every inherited raw name/outcome/error multiplicity
+  exactly matches524with no exclusion or renamed failure. The65new cases are
+  outside the unchanged canonical full selection. Of183related target rows,
+  75are already inside that selection and108are separate; no double count.
+  The full suite STILL FAILS; skipped SQL is not acceptance. Strict locked/forced
+  restore, Release build, verify-only format,19Gates, actionlint and offline strict
+  zizmor passed. NuGet direct/transitive audit:23projects, zero vulnerable rows,
+  all23lockfiles unchanged. Python375=371passed/4skipped; Windows-local custody
+  54passed.1309source inputs match across31final-phase commands. Diagnostic v1
+  raw hashes/lengths/result multiplicities match; parentSHA/525/1are explicitly
+  synthetic LOCAL coordinates, not hosted provenance. Status is the only
+  post-validation source change; five post-status checks recorded separately.
+- See FILE_JOB_SNAPSHOT_ADMISSION.md. Pinned dotnet/runtime v10.0.0 primary source
+  retrieved via normal TLS (HTTP200); web tool returned no usable text. Actual
+  local executable behavior establishes the defect. Document preflight adds a
+  temporary DOM; no new byte/allocation bound, authenticated storage, broad
+  nullability/schema policy, cross-process lock, crash-durability or established
+  remote compromise is claimed. Invalid snapshots need operator repair, not an
+  automatic rewrite. Existing IO/unauthorized/unsupported error handling remains.
+
+No user-file/source-snapshot operation, SQL/CRM connection, infrastructure
+installation, hosted inspection/manual workflow action, account/credential/TLS/
+protocol workaround, main merge, force/tags/signing/release or deployment. One
+active checkout plus Git metadata, classified generated evidence and source
+history on GitHub.14local failures, hosted SQL/schema/permission/account blockers
+and actual GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR acceptance remain open.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round524 — source-binding verifier policy lifetime
 
 - Observed 2026-09-08T08:09:03.729056+00:00; source baseline4aa484a on the existing nondefault branch.
   SourceIdentityBindingVerifier now captures the required-signature flag and

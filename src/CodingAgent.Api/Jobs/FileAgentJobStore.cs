@@ -9,6 +9,10 @@ public sealed class FileAgentJobStore : IAgentJobStore
 {
     private readonly ILogger<FileAgentJobStore> _logger;
     private readonly JsonSerializerOptions _jsonOptions = CreateJsonOptions();
+    private static readonly JsonSerializerOptions RestoreJsonOptions = new(CreateJsonOptions())
+    {
+        AllowDuplicateProperties = false
+    };
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     public FileAgentJobStore(string storagePath, ILogger<FileAgentJobStore> logger)
@@ -333,7 +337,14 @@ public sealed class FileAgentJobStore : IAgentJobStore
             try
             {
                 var json = await File.ReadAllTextAsync(file, cancellationToken);
-                var snapshot = JsonSerializer.Deserialize<AgentJobSnapshot>(json, _jsonOptions)
+                // Inspect ignored extension objects and array members as well as typed members.
+                // Document names are decoded ordinally; restore options also reject mapped casing aliases.
+                using var document = JsonDocument.Parse(json, new JsonDocumentOptions
+                {
+                    AllowDuplicateProperties = false,
+                    MaxDepth = RestoreJsonOptions.MaxDepth
+                });
+                var snapshot = document.RootElement.Deserialize<AgentJobSnapshot>(RestoreJsonOptions)
                     ?? throw new JsonException("The persisted snapshot is empty.");
                 if (snapshot.Job is null)
                     throw new JsonException("The persisted snapshot does not contain a job.");
@@ -349,8 +360,17 @@ public sealed class FileAgentJobStore : IAgentJobStore
                 ValidatePersistedSnapshot(snapshot);
                 snapshots.Add(snapshot);
             }
+            catch (JsonException)
+            {
+                // Parser diagnostics may contain persisted property names or payload fragments.
+                _logger.LogError(
+                    "Persisted agent job file {FileName} could not be loaded safely.",
+                    fileName);
+                throw new InvalidOperationException(
+                    $"Invalid persisted job file '{fileName}' prevents safe startup.");
+            }
             catch (Exception exception) when (
-                exception is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+                exception is IOException or UnauthorizedAccessException or NotSupportedException)
             {
                 _logger.LogError(
                     exception,
