@@ -3774,7 +3774,7 @@ public sealed class SqlServerAgentJobStoreDatabase : IAsyncLifetime
     public async Task DisposeAsync()
     {
         if (_masterConnectionString is null) return;
-        while (_databases.TryTake(out var databaseName))
+        await DisposeDatabasesAsync(_databases, async databaseName =>
         {
             await using var connection = new SqlConnection(WithDatabase(_masterConnectionString, "master"));
             await connection.OpenAsync();
@@ -3788,7 +3788,37 @@ public sealed class SqlServerAgentJobStoreDatabase : IAsyncLifetime
                 """;
             command.Parameters.Add(new SqlParameter("@DatabaseName", SqlDbType.NVarChar, 128) { Value = databaseName });
             await command.ExecuteNonQueryAsync();
+        });
+    }
+
+    internal static async Task DisposeDatabasesAsync(
+        ConcurrentBag<string> databases,
+        Func<string, Task> dropDatabaseAsync)
+    {
+        ArgumentNullException.ThrowIfNull(databases);
+        ArgumentNullException.ThrowIfNull(dropDatabaseAsync);
+
+        // Snapshot this pass so failures and later registrations cannot create an unbounded retry loop.
+        var pending = new List<string>();
+        while (databases.TryTake(out var databaseName)) pending.Add(databaseName);
+        var failures = new List<Exception>();
+        foreach (var databaseName in pending)
+        {
+            try
+            {
+                await dropDatabaseAsync(databaseName);
+            }
+            catch (Exception error)
+            {
+                databases.Add(databaseName);
+                failures.Add(new InvalidOperationException(
+                    $"Failed to clean up owned SQL fixture database '{databaseName}'.", error));
+            }
         }
+
+        if (failures.Count != 0)
+            throw new AggregateException(
+                "SQL fixture cleanup failed; failed databases remain tracked for a later teardown attempt.", failures);
     }
 
     public async Task ResetAsync()

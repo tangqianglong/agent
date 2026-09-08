@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T03:02:55.966084+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T03:53:14.580773+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,60 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round512
+## Latest local verification: round513
+
+Verification observed 2026-09-08T03:53:14.580773+00:00. This revision repairs SQL test-fixture teardown
+reliability, not production startup or database admission. Dispose previously
+removed an owned database name before its drop attempt; the first exception
+aborted the loop and lost that failed ownership record. Historical CREATE
+DATABASE OS31 failures do not establish this cleanup defect as their cause.
+
+- The actual collection fixture now delegates its original drop operation to a
+  bounded cleanup pass. That pass validates arguments before consuming ownership,
+  snapshots pending names, attempts every snapshot entry once, retains each failed
+  name, and throws AggregateException after all attempts. Each wrapped error names
+  the owned database and preserves the original exception. Successful entries are
+  not retried; late registrations wait for a later pass. Retention enables an
+  explicit later Dispose call; no automatic retry or eventual success is promised.
+- The master connection, DROP batch and parameters are byte-identical. Creation
+  still registers ownership only after CREATE succeeds. Failed CREATE does not
+  claim a potentially preexisting database. Reset still preserves prior database
+  generations and publishes only after fresh schema/admission initialization.
+  Production C#/SQL, permissions, skips and all existing test assertions are unchanged.
+- Seventeen additive local contracts exercise the real cleanup helper with
+  synchronous/asynchronous faults, cancellation, first/middle/last failure,
+  multiple original exception identities, retry, pending work and late ownership.
+  Source-wiring guards check the actual Dispose and CREATE boundaries; the existing
+  Reset guards remain. No live SQL connection or drop was executed locally.
+- Initial frozen red:17=5passed/12failed. One newly authored Roslyn guard falsely
+  differed because nested interpolated raw SQL indentation changed in its expected
+  string. Before implementation, corrected only that new expected-body indentation,
+  retained both frozen hashes and the exact amendment, then observed amended
+  red17=6passed/11failed. All17now pass. The full selected target is133=
+  52passed/81skipped twice. The original SQL operation was never changed to fit a test.
+- Full Unit5993=5974passed/14failed/5skipped; selected Integration1532=
+  1005passed/527skipped. Every pre-existing raw name/outcome/error multiplicity
+  matches round512 exactly, without excluded rows or name remapping. The full
+  solution still fails. Python375=371passed/4skipped; Windows-local artifact
+  custody54passed. These are not full-platform or production acceptance.
+- Strict locked --force restore, Release build, verify-only format,19Gates,
+  actionlint and offline strict zizmor pass. The23-project direct/transitive
+  NuGet audit reports zero vulnerable rows; all23lockfiles are unchanged.
+  All1290source inputs match across31final commands. Replay, all denied/parked
+  scopes and diagnostic exporter v1 remain unchanged. The diagnostic projection
+  matches raw TRX hashes, lengths and result multiplicity; parentSHA/513/1 are
+  synthetic local coordinates, not hosted provenance. The status-only edit and
+  five follow-up checks are recorded separately.
+
+No user/CRM SQL access, infrastructure installation, hosted run inspection/manual
+start/rerun, account-blocker workaround, CRM integration, main merge or deployment.
+No source snapshot, duplicate checkout, backup or user-file cleanup. A reviewed
+fresh nondefault source push stores progress, not acceptance. Runtime/schema
+admission, protected failures and full external GitHub/Azure/Kubernetes/SQL/OIDC/
+Sigstore/GHCR acceptance remain unresolved. Only CRM integration is paused.
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round512
 
 Verification observed 2026-09-08T03:02:55.966084+00:00. This revision repairs the direct lifecycle CHECK
 negative-test fixture, not production SQL. Its INSERT omitted two NOT NULL,
