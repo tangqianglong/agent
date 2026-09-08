@@ -50,6 +50,10 @@ public sealed class ConversationsController(
         {
             return PayloadCapacityExceeded();
         }
+        catch (ConversationPayloadAdmissionTimeoutException)
+        {
+            return PayloadAdmissionTimedOut();
+        }
     }
 
     /// <summary>由用户、外部协调器或 Agent 向共享会话发送消息。</summary>
@@ -122,6 +126,10 @@ public sealed class ConversationsController(
         {
             return PayloadCapacityExceeded();
         }
+        catch (ConversationPayloadAdmissionTimeoutException)
+        {
+            return PayloadAdmissionTimedOut();
+        }
         catch (AgentApiInvalidIdempotencyKeyException exception)
         {
             return BadRequest(new ProblemDetails
@@ -140,6 +148,25 @@ public sealed class ConversationsController(
                 Status = StatusCodes.Status409Conflict
             });
         }
+    }
+
+    private ObjectResult PayloadAdmissionTimedOut()
+    {
+        // Only queue expiration before SQL opens is translated here, not a generic timeout.
+        Response.Headers.RetryAfter = "5";
+        return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+        {
+            Type = "urn:coding-agent:problem:conversation-payload-admission-timeout",
+            Title = "Conversation payload admission wait expired",
+            Detail = "The request expired while waiting for admission to the SQL conversation store. Retry later; " +
+                     "reuse the same Idempotency-Key when retrying a write.",
+            Status = StatusCodes.Status503ServiceUnavailable,
+            Extensions =
+            {
+                ["code"] = "conversation_payload_admission_timeout",
+                ["correlationId"] = CorrelationIdMiddleware.GetCorrelationId(HttpContext)
+            }
+        });
     }
 
     private ObjectResult PayloadCapacityExceeded()

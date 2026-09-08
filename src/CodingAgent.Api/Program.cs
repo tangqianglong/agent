@@ -246,7 +246,9 @@ builder.Services.AddSingleton(sp =>
     sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<AgentConversationOptions>>().Value);
 builder.Services.AddSingleton(sp => new ConversationPayloadAdmissionGate(
     sp.GetRequiredService<AgentConversationOptions>().MaxInFlightPayloadMemoryBytes,
-    sp.GetRequiredService<AgentConversationOptions>().MaxQueuedPayloadOperations));
+    sp.GetRequiredService<AgentConversationOptions>().MaxQueuedPayloadOperations,
+    sp.GetRequiredService<AgentConversationOptions>().MaxPayloadQueueWaitMilliseconds,
+    sp.GetRequiredService<TimeProvider>()));
 
 
 builder.Services.AddOptions<AgentActionJournalOptions>()

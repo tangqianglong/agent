@@ -10,6 +10,8 @@ public sealed class AgentConversationOptions
     public const int MaximumConfiguredReadBatchPayloadUtf8Bytes = 64_000_000;
     public const long MaximumConfiguredInFlightPayloadMemoryBytes = 512_000_000;
     public const int PayloadMemoryReservationMultiplier = 6;
+    public const int DefaultMaxPayloadQueueWaitMilliseconds = 30_000;
+    public const int MaximumConfiguredPayloadQueueWaitMilliseconds = 120_000;
     public const int DefaultMaxQueuedPayloadOperations = 64;
     public const int MaximumConfiguredQueuedPayloadOperations = 1_024;
 
@@ -20,6 +22,7 @@ public sealed class AgentConversationOptions
     public int MaxReadBatchPayloadUtf8Bytes { get; set; } = 32_000_000;
     public long MaxInFlightPayloadMemoryBytes { get; set; } = 256_000_000;
     public int MaxQueuedPayloadOperations { get; set; } = DefaultMaxQueuedPayloadOperations;
+    public int MaxPayloadQueueWaitMilliseconds { get; set; } = DefaultMaxPayloadQueueWaitMilliseconds;
 
     public long WritePayloadMemoryReservationBytes => checked(
         (long)MaxPayloadUtf8Bytes * PayloadMemoryReservationMultiplier);
@@ -29,6 +32,10 @@ public sealed class AgentConversationOptions
 
     public void ValidatePayloadLimits()
     {
+        if (MaxPayloadQueueWaitMilliseconds is < 1 or > MaximumConfiguredPayloadQueueWaitMilliseconds)
+            throw new InvalidOperationException(
+                $"{SectionName}:{nameof(MaxPayloadQueueWaitMilliseconds)} must be between 1 and " +
+                $"{MaximumConfiguredPayloadQueueWaitMilliseconds} milliseconds.");
         if (MaxQueuedPayloadOperations is < 0 or > MaximumConfiguredQueuedPayloadOperations)
             throw new InvalidOperationException(
                 $"{SectionName}:{nameof(MaxQueuedPayloadOperations)} must be between 0 and " +

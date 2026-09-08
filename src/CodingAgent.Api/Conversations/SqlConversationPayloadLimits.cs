@@ -19,6 +19,7 @@ internal sealed class SqlConversationPayloadLimits
         MaxReadBatchPayloadUtf8Bytes = snapshot.MaxReadBatchPayloadUtf8Bytes;
         MaxInFlightPayloadMemoryBytes = snapshot.MaxInFlightPayloadMemoryBytes;
         MaxQueuedPayloadOperations = snapshot.MaxQueuedPayloadOperations;
+        MaxPayloadQueueWaitMilliseconds = snapshot.MaxPayloadQueueWaitMilliseconds;
         WritePayloadMemoryReservationBytes = snapshot.WritePayloadMemoryReservationBytes;
         ReadPayloadMemoryReservationBytes = snapshot.ReadPayloadMemoryReservationBytes;
     }
@@ -28,6 +29,7 @@ internal sealed class SqlConversationPayloadLimits
     public int MaxReadBatchPayloadUtf8Bytes { get; }
     public long MaxInFlightPayloadMemoryBytes { get; }
     public int MaxQueuedPayloadOperations { get; }
+    public int MaxPayloadQueueWaitMilliseconds { get; }
     public long WritePayloadMemoryReservationBytes { get; }
     public long ReadPayloadMemoryReservationBytes { get; }
 
@@ -40,7 +42,8 @@ internal sealed class SqlConversationPayloadLimits
             MaxPayloadUtf8Bytes = options.MaxPayloadUtf8Bytes,
             MaxReadBatchPayloadUtf8Bytes = options.MaxReadBatchPayloadUtf8Bytes,
             MaxInFlightPayloadMemoryBytes = options.MaxInFlightPayloadMemoryBytes,
-            MaxQueuedPayloadOperations = options.MaxQueuedPayloadOperations
+            MaxQueuedPayloadOperations = options.MaxQueuedPayloadOperations,
+            MaxPayloadQueueWaitMilliseconds = options.MaxPayloadQueueWaitMilliseconds
         };
         snapshot.ValidatePayloadLimits();
         return new SqlConversationPayloadLimits(snapshot);

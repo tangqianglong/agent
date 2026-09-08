@@ -16,6 +16,13 @@ public sealed class ConversationPayloadAdmissionGate
     }
 
     public ConversationPayloadAdmissionGate(long capacityBytes, int maxQueuedOperations)
+        : this(capacityBytes, maxQueuedOperations,
+            AgentConversationOptions.DefaultMaxPayloadQueueWaitMilliseconds, TimeProvider.System)
+    {
+    }
+
+    public ConversationPayloadAdmissionGate(long capacityBytes, int maxQueuedOperations,
+        int maxQueueWaitMilliseconds, TimeProvider timeProvider)
     {
         if (capacityBytes <= 0)
             throw new ArgumentOutOfRangeException(nameof(capacityBytes));
@@ -23,11 +30,18 @@ public sealed class ConversationPayloadAdmissionGate
         if (maxQueuedOperations is < 0 or > AgentConversationOptions.MaximumConfiguredQueuedPayloadOperations)
             throw new ArgumentOutOfRangeException(nameof(maxQueuedOperations));
 
+        if (maxQueueWaitMilliseconds is < 1 or > AgentConversationOptions.MaximumConfiguredPayloadQueueWaitMilliseconds)
+            throw new ArgumentOutOfRangeException(nameof(maxQueueWaitMilliseconds));
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        MaxQueueWaitMilliseconds = maxQueueWaitMilliseconds;
+        QueueTimeProvider = timeProvider;
         _maxQueuedOperations = maxQueuedOperations;
         _capacityBytes = capacityBytes;
         _availableBytes = capacityBytes;
     }
 
+    internal int MaxQueueWaitMilliseconds { get; }
+    internal TimeProvider QueueTimeProvider { get; }
     internal long CapacityBytes => _capacityBytes;
     internal int MaxQueuedOperations => _maxQueuedOperations;
     internal int QueuedOperations
@@ -46,9 +60,12 @@ public sealed class ConversationPayloadAdmissionGate
                 $"Conversation payload reservation must be between 1 and {_capacityBytes} bytes.");
         cancellationToken.ThrowIfCancellationRequested();
 
+        Waiter waiter;
         lock (_sync)
         {
             cancellationToken.ThrowIfCancellationRequested();
+            // A delayed timer must not retain an expired slot or grant expired work.
+            DispatchLocked();
             if (_waiters.Count == 0 && weightBytes <= _availableBytes)
             {
                 _availableBytes -= weightBytes;
@@ -58,17 +75,40 @@ public sealed class ConversationPayloadAdmissionGate
             if (_waiters.Count >= _maxQueuedOperations)
                 throw new ConversationPayloadAdmissionRejectedException();
 
-            var waiter = new Waiter(weightBytes, cancellationToken);
+            waiter = new Waiter(weightBytes, cancellationToken, QueueTimeProvider.GetTimestamp());
             waiter.Node = _waiters.AddLast(waiter);
-            waiter.Registration = cancellationToken.UnsafeRegister(
-                static state =>
+            try
+            {
+                waiter.Registration = cancellationToken.UnsafeRegister(
+                    static state =>
+                    {
+                        var registration = (CancellationRegistration)state!;
+                        registration.Gate.Cancel(registration.Waiter);
+                    },
+                    new CancellationRegistration(this, waiter));
+                // Registration can cancel synchronously. Only admitted, still-waiting work owns a timer.
+                if (waiter.Node?.List is not null)
                 {
-                    var registration = (CancellationRegistration)state!;
-                    registration.Gate.Cancel(registration.Waiter);
-                },
-                new CancellationRegistration(this, waiter));
-            return WaitForLeaseAsync(waiter);
+                    waiter.Timer = QueueTimeProvider.CreateTimer(
+                        static state =>
+                        {
+                            var registration = (CancellationRegistration)state!;
+                            registration.Gate.CheckDeadline(registration.Waiter);
+                        },
+                        new CancellationRegistration(this, waiter),
+                        Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                    ArmTimerLocked(waiter, RemainingQueueWait(waiter));
+                }
+            }
+            catch (Exception error)
+            {
+                // Complete through the same waiting task: cleanup (including registration
+                // disposal, which can block on a callback) must happen OUTSIDE this lock.
+                FailLocked(waiter, error);
+                DispatchLocked();
+            }
         }
+        return WaitForLeaseAsync(waiter);
     }
 
     private static async ValueTask<IDisposable> WaitForLeaseAsync(Waiter waiter)
@@ -79,8 +119,73 @@ public sealed class ConversationPayloadAdmissionGate
         }
         finally
         {
-            waiter.Registration.Dispose();
+            try { waiter.Timer?.Dispose(); }
+            catch (Exception)
+            {
+                // A provider cleanup error cannot hide a granted lease and leak its bytes,
+                // or replace the primary cancellation/expiration/initialization failure.
+            }
+            finally { waiter.Registration.Dispose(); }
         }
+    }
+
+    private TimeSpan RemainingQueueWait(Waiter waiter) =>
+        TimeSpan.FromMilliseconds(MaxQueueWaitMilliseconds) - QueueTimeProvider.GetElapsedTime(waiter.EnqueuedTimestamp);
+
+    private static bool QueueWaitExpired(TimeSpan remaining) => remaining <= TimeSpan.Zero;
+
+    private static void ArmTimerLocked(Waiter waiter, TimeSpan remaining)
+    {
+        // Round upward: an early callback must re-arm rather than lose the deadline.
+        var due = TimeSpan.FromMilliseconds(Math.Max(1, Math.Ceiling(remaining.TotalMilliseconds)));
+        if (!waiter.Timer!.Change(due, Timeout.InfiniteTimeSpan))
+            throw new InvalidOperationException("The conversation admission timer could not be armed.");
+    }
+
+    private void CheckDeadline(Waiter waiter)
+    {
+        lock (_sync)
+        {
+            // A stale callback must never revoke a granted lease or touch its byte ownership.
+            if (waiter.Node?.List is null) return;
+            try
+            {
+                if (waiter.CancellationToken.IsCancellationRequested)
+                {
+                    CancelLocked(waiter);
+                }
+                else
+                {
+                    var remaining = RemainingQueueWait(waiter);
+                    if (QueueWaitExpired(remaining))
+                        FailLocked(waiter, new ConversationPayloadAdmissionTimeoutException());
+                    else
+                        ArmTimerLocked(waiter, remaining);
+                }
+            }
+            catch (Exception error)
+            {
+                // In particular, a failed re-arm must fault the waiter, not escape a
+                // ThreadPool callback or be misclassified as a queue deadline.
+                FailLocked(waiter, error);
+            }
+            DispatchLocked();
+        }
+    }
+
+    private void FailLocked(Waiter waiter, Exception error)
+    {
+        if (waiter.Node?.List is null) return;
+        _waiters.Remove(waiter.Node);
+        waiter.Node = null;
+        waiter.Completion.TrySetException(error);
+    }
+
+    private void CancelLocked(Waiter waiter)
+    {
+        _waiters.Remove(waiter.Node!);
+        waiter.Node = null;
+        waiter.Completion.TrySetCanceled(waiter.CancellationToken);
     }
 
     private void Cancel(Waiter waiter)
@@ -89,9 +194,7 @@ public sealed class ConversationPayloadAdmissionGate
         {
             if (waiter.Node?.List is null) return;
 
-            _waiters.Remove(waiter.Node);
-            waiter.Node = null;
-            waiter.Completion.TrySetCanceled(waiter.CancellationToken);
+            CancelLocked(waiter);
             DispatchLocked();
         }
     }
@@ -120,6 +223,26 @@ public sealed class ConversationPayloadAdmissionGate
                 continue;
             }
 
+            // Cancellation registration/timer callbacks can be delayed behind this lock.
+            if (waiter.CancellationToken.IsCancellationRequested)
+            {
+                CancelLocked(waiter);
+                continue;
+            }
+            try
+            {
+                if (QueueWaitExpired(RemainingQueueWait(waiter)))
+                {
+                    FailLocked(waiter, new ConversationPayloadAdmissionTimeoutException());
+                    continue;
+                }
+            }
+            catch (Exception error)
+            {
+                FailLocked(waiter, error);
+                continue;
+            }
+
             // Strict FIFO intentionally prevents small reservations from starving larger reads.
             if (waiter.WeightBytes > _availableBytes) return;
 
@@ -137,9 +260,11 @@ public sealed class ConversationPayloadAdmissionGate
         public void Dispose() => Interlocked.Exchange(ref _owner, null)?.Release(weightBytes);
     }
 
-    private sealed class Waiter(long weightBytes, CancellationToken cancellationToken)
+    private sealed class Waiter(long weightBytes, CancellationToken cancellationToken, long enqueuedTimestamp)
     {
         public long WeightBytes { get; } = weightBytes;
+        public long EnqueuedTimestamp { get; } = enqueuedTimestamp;
+        public ITimer? Timer { get; set; }
         public CancellationToken CancellationToken { get; } = cancellationToken;
         public TaskCompletionSource<IDisposable> Completion { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);

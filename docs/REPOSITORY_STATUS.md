@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T12:49:54.941371+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T13:27:27.781198+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,66 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round535 — bounded SQL conversation payload wait queue
+## Latest local verification: round536 — finite SQL conversation payload queue wait
+
+- Observed 2026-09-08T13:27:27.781198+00:00; baseline924d1c18 on the existing nondefault
+  branch. Added captured MaxPayloadQueueWaitMilliseconds: default30000, range1..120000.
+  Invalid configuration fails closed; host uses its injected TimeProvider. Store/gate
+  byte/count/deadline mismatch is rejected. Mutable options cannot widen the snapshot.
+- One-shot timer only for admitted waiters; no immediate-grant or queue-full timers.
+  Elapsed monotonic time (not UTC) is checked during timer callbacks, release dispatch
+  and new admissions. Delayed callbacks cannot grant expired work. Early callbacks
+  re-arm. Initialization/rearm failures reclaim waiting ownership, retaining original
+  infrastructure errors. Timer-disposal errors cannot hide a granted lease; cancellation
+  registration disposal occurs outside the lock. FIFO/count cap/token identity and
+  exactly-once byte lease ownership remain. Stale callbacks never revoke a granted lease.
+- Only typed pre-SQL queue expiration becomes GET/POST503 with canonical correlation
+  and advisory Retry-After5. Static detail says to reuse Idempotency-Key on write retries.
+  Generic TimeoutException, SQL errors, ambiguous writes and cancellation are not
+  reclassified. No retries, new dependencies, queue metrics or SQL/cleanup timeout added.
+-45new tests;300related (255inherited+45new) pass, including actual System timer,
+  deterministic boundary/UTC-jump/delayed/stale/cancellation/error/race checks, captured
+  configuration, real SQL memory with no-network sentinel, and actual TestServer routes.
+  SQL opens are zero on timeouts. This is NOT live SQL or deployed load evidence.
+- API/config-scaffolded pre-enforcement red:27new failures/18controls and255inherited
+  passes;not untouched baseline. Frozen-test expiration-decision-only mutation:
+  15new failures/30controls and255inherited passes. Exact source restored;300green.
+  Verify-only format found12new-fixture initializer whitespace diagnostics. Prior
+  whitespace-only preparation had been a no-op. Formatted ONLY that new fixture;
+  exact non-whitespace bytes, literals and comments are unchanged. Original freeze and
+  failed-format receipts remain. Reconstructed original scaffold SHA matched the first
+  red; red/green/mutation/restored-green all reran with exact formatted test bytes.
+- Locked forced restore, Release build0warnings/errors, verify-only format pass.
+  23-project direct/transitive NuGet vulnerability audit:zero vulnerable rows;23locks
+  unchanged.19Gates,Python375=371pass/4skip,54Windows custody,actionlint and offline
+  strict zizmor pass.31final commands share1333identical source inputs. Diagnostic raw
+  hashes/lengths/result multiplicities match. parentSHA/536/1 are SYNTHETIC LOCAL
+  coordinates,not hosted authority.53prepublication runner receipts retain all failures.
+- Full Unit6840=6821pass/14fail/5NotExecuted; selected Integration2412=
+  1885pass/527NotExecuted. Excluding ONLY45proven additive rows, every inherited raw
+  name/outcome/error multiplicity matches535. Of300target rows,291are inside and
+  9inherited endpoint rows outside the unchanged canonical filter. All46SQLLIMIT529
+  healthy projection labels/hashes match. No inherited tests or exclusions changed.
+- SQL memory diff is ONLY its gate/options deadline mismatch check. SQL/writer bytes,
+  transactions/read policy/dependency locks/protected files remain unchanged. Replay:
+  openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+- Finite wait is scheduler-dependent,not a hard real-time HTTP/reclamation bound.
+  Already granted operations and hung provider cleanup can still hold bytes. No total
+  process/fleet RSS guarantee or measured sizing claim. The denied533 postcommit
+  read-reservation gap remains unfixed;14protected inherited Unit failures and
+  hosted/live blockers remain. Billing cause unproven. See SQL_CONVERSATION_QUEUE_DEADLINE.md.
+- Five post-status checks precede exact source-only publication. Active checkout and
+  Git metadata still remain;zero-local-code/cloud-only migration is NOT achieved.
+  Generated output stays classified;no source snapshots/duplicate checkouts/ZIPs/binary
+  backups/user-file cleanup. Agent continues;only CRM pauses. No main/force/tags/signing/
+  release/deployment/hosted rerun/credential/billing/permission/TLS/protocol changes or
+  SQL/container installations. Preserve denied410/431/458/480/487/488,parked501,
+  denied507 and denied533. No production acceptance claim.
+
+**repository/local contract NOT passed; live production acceptance pending**
+
+## Previous local verification: round535 — bounded SQL conversation payload wait queue
 
 - Observed 2026-09-08T12:49:54.941371+00:00; baseline a1fdc205 on the existing
   nondefault branch. Added captured MaxQueuedPayloadOperations: default64,

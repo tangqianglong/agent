@@ -69,7 +69,8 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
         ArgumentNullException.ThrowIfNull(logger);
         var limits = SqlConversationPayloadLimits.Capture(options);
         if (payloadAdmissionGate.CapacityBytes != limits.MaxInFlightPayloadMemoryBytes ||
-            payloadAdmissionGate.MaxQueuedOperations != limits.MaxQueuedPayloadOperations)
+            payloadAdmissionGate.MaxQueuedOperations != limits.MaxQueuedPayloadOperations ||
+            payloadAdmissionGate.MaxQueueWaitMilliseconds != limits.MaxPayloadQueueWaitMilliseconds)
             throw new InvalidOperationException(
                 "SQL conversation payload admission capacity does not match the validated options.");
 
