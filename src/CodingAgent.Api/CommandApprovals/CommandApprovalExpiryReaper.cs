@@ -29,7 +29,7 @@ public sealed class CommandApprovalExpiryReaper(
     {
         if (!options.Enabled)
         {
-            logger.LogInformation("Command-approval expiry reaper is disabled");
+            TryLog(() => logger.LogInformation("Command-approval expiry reaper is disabled"));
             return;
         }
 
@@ -50,14 +50,14 @@ public sealed class CommandApprovalExpiryReaper(
                 var result = await SweepAsync(stoppingToken);
                 if (result.Examined > 0)
                 {
-                    logger.LogInformation(
+                    TryLog(() => logger.LogInformation(
                         "Command-approval expiry sweep completed: examined={Examined}, expiredAndRequeued={ExpiredAndRequeued}, idempotentReplays={IdempotentReplays}, splitStateRepairs={SplitStateRepairs}, conflicts={Conflicts}, integrityErrors={IntegrityErrors}",
                         result.Examined,
                         result.ExpiredAndRequeued,
                         result.IdempotentReplays,
                         result.SplitStateRepairs,
                         result.Conflicts,
-                        result.IntegrityErrors);
+                        result.IntegrityErrors));
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -67,9 +67,9 @@ public sealed class CommandApprovalExpiryReaper(
             catch (Exception exception)
             {
                 RecordOutcome("sweep-error");
-                logger.LogError(
+                TryLog(() => logger.LogError(
                     exception,
-                    "Command-approval expiry sweep failed; the next bounded sweep will retry");
+                    "Command-approval expiry sweep failed; the next bounded sweep will retry"));
             }
 
             try
@@ -156,18 +156,18 @@ public sealed class CommandApprovalExpiryReaper(
                 {
                     conflicts++;
                     RecordOutcome("conflict", exception.SqlErrorNumber);
-                    logger.LogDebug(
+                    TryLog(() => logger.LogDebug(
                         "Command-approval expiry candidate lost a benign race; sqlError={SqlError}",
-                        exception.SqlErrorNumber);
+                        exception.SqlErrorNumber));
                 }
                 catch (CommandApprovalExpiryIntegrityException exception)
                 {
                     integrityErrors++;
                     RecordOutcome("integrity-error", exception.SqlErrorNumber);
-                    logger.LogError(
+                    TryLog(() => logger.LogError(
                         exception,
                         "Command-approval expiry candidate failed a durable integrity check; sqlError={SqlError}",
-                        exception.SqlErrorNumber);
+                        exception.SqlErrorNumber));
                 }
 
                 if (examined == options.BatchSize)
@@ -202,6 +202,19 @@ public sealed class CommandApprovalExpiryReaper(
             splitStateRepairs,
             conflicts,
             integrityErrors);
+    }
+
+    private static void TryLog(Action log)
+    {
+        try
+        {
+            log();
+        }
+        catch (Exception exception) when (exception is not OutOfMemoryException and not StackOverflowException)
+        {
+            // Operational diagnostics must not interrupt row recovery, cursor publication or retries.
+            // No recursive/fallback logging. This contains exceptions, not a blocking provider.
+        }
     }
 
     private static void RecordOutcome(string outcome, int? sqlErrorNumber = null) =>

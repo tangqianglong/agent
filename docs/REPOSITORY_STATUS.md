@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T04:09:55.324559+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T04:27:35.264060+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,56 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round514
+## Latest local verification: round515
+
+Verification observed 2026-09-08T04:27:35.264060+00:00. This revision prevents noncatastrophic logger
+exceptions from breaking command-approval expiry recovery. Previously, a row
+conflict/integrity diagnostic could abort scanning and prevent cursor publication,
+starving later approvals. Summary logging could classify a successful sweep as
+failed; error/disabled logging could escape the background service.
+
+- Five operational log calls now use a private exception-only guard. Original
+  templates, structured values, severity and store exception identities remain.
+  No fallback or recursive logging was added. OutOfMemoryException and
+  StackOverflowException are excluded from containment. This is best-effort
+  operational logging, not durable audit delivery; a synchronously blocking or
+  non-cooperative provider can STILL stall this reaper. No blocking-isolation
+  claim or duplicated dispatcher is introduced by this revision.
+- Store transitions, unavailable/unrecognized failure abort-and-retry behavior,
+  batch/page limits, fair cursor rotation, startup barrier, cancellation checks,
+  metrics helper, SQL and authorization are unchanged. Real cancellation still
+  interrupts before a subsequent transition, even when a row logger also throws.
+- Twenty-two additive executable regressions were frozen before production
+  edits: red22=4passed/18failed; final22passed. Combined targeted105passed twice,
+  including prior expiry sweeps, reaper startup and cleanup logging contracts.
+  Tests cover in-page and cross-sweep fairness, ordinary/cancellation/aggregate
+  logger faults, real LoggerFactory aggregation, real Host continuation, exact
+  summary/row payloads, outcomes, disabled execution and original store failures.
+  One initial test compile error (MeterName instead of SourceName) was corrected
+  before executable red; its failed build is retained, with no assertion change.
+- Full Unit5993=5974passed/14failed/5skipped; selected Integration1532=
+  1005passed/527skipped. Every raw name/outcome/error multiplicity matches round514
+  exactly, without exclusions or remappings. The full suite still fails. New
+  Integration tests run explicitly outside the unchanged full-solution filter.
+  Python375=371passed/4skipped; Windows-local artifact custody54passed.
+- Strict --locked-mode --force restore, Release build, verify-only format,
+  19Gates, actionlint and offline strict zizmor pass. Direct/transitive NuGet
+  audit covers23projects with zero vulnerable rows; all23lockfiles unchanged.
+  All1293source inputs match across31final commands. Replay, denied/parked scopes
+  and diagnostic exporter v1 remain unchanged. Raw TRX hashes, lengths and
+  result multiplicity match the diagnostic projection. parentSHA/515/1 are
+  synthetic local coordinates, NOT hosted provenance. A status-only edit and
+  five post-status checks are recorded separately.
+
+No SQL/live acceptance, infrastructure installation, hosted run inspection/manual
+start/rerun, account-blocker workaround, CRM integration, main merge or deployment.
+No source snapshots, duplicate checkout, backups or user-file cleanup. Fresh
+reviewed nondefault source publication stores progress, not production acceptance.
+Hosted SQL CREATE OS31, CHECK/permission failures and external acceptance remain.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round514
 
 Verification observed 2026-09-08T04:09:55.324559+00:00. This revision isolates best-effort Developer-session
 cleanup reaper logging. Previously, an information logger exception could label a
