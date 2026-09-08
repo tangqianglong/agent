@@ -13,6 +13,8 @@ public sealed class AgentJobOptions
     public const int DefaultMaxJobPayloadUtf8Bytes = 8_000_000;
     public const int DefaultMaxEventPayloadUtf8Bytes = 1_000_000;
     public const int DefaultMaxReadPayloadUtf8Bytes = 64_000_000;
+    public const int DefaultMaxConcurrentSqlPayloadReads = 4;
+    public const int MaximumConfiguredConcurrentSqlPayloadReads = 64;
     public const int MaximumConfiguredReadPayloadUtf8Bytes = 256_000_000;
     public const int MaximumConfiguredJobPayloadUtf8Bytes = 32_000_000;
     public const int MaximumConfiguredEventPayloadUtf8Bytes = 8_000_000;
@@ -25,6 +27,9 @@ public sealed class AgentJobOptions
 
     // Aggregate wire bytes for one SQL load, including its job and event queries.
     public int MaxReadPayloadUtf8Bytes { get; set; } = DefaultMaxReadPayloadUtf8Bytes;
+
+    /// <summary>Maximum concurrent SQL payload loads/claims per store instance; full capacity rejects without queueing.</summary>
+    public int MaxConcurrentSqlPayloadReads { get; set; } = DefaultMaxConcurrentSqlPayloadReads;
 
 
     /// <summary>Maximum number of agent runs that may execute concurrently in this process.</summary>

@@ -1,8 +1,9 @@
-# SQL job/event payload byte admission
+# SQL job/event payload byte and concurrency admission
 
 Round529 adds a per-value UTF-8 byte envelope to `SqlServerAgentJobStore`.
-Round531 additionally limits aggregate payload bytes for one SQL load. Neither
-is a whole-process memory limit or a live SQL acceptance result.
+Round531 additionally limits aggregate payload bytes for one SQL load. Round532
+also bounds simultaneous payload loads/claims per store instance. None is a
+whole-process memory limit or a live SQL acceptance result.
 
 ## Configuration and compatibility
 
@@ -26,6 +27,43 @@ procedure, transaction policy or schema is changed. Exactly-at-limit payloads
 are accepted, one byte over is rejected, and no payload is truncated or repaired
 automatically. The accepted writer output retains the existing indented web
 JSON options and string-enum converter byte-for-byte.
+
+## Per-store read concurrency admission (round532)
+
+`AgentJobs:MaxConcurrentSqlPayloadReads` defaults to **4**, with an inclusive
+allowed range of **1 to 64**. This is an operation count, not a byte limit and
+not `MaxConcurrentJobs`. Like the byte limits, the store validates/captures the
+value at construction; explicit options take precedence, and later changes to
+the caller's options/configuration cannot resize an existing gate. These default
+and hard-maximum values are unmeasured workload policy, not tuned production
+capacity or evidence that a particular memory allocation is safe.
+
+One nonblocking gate per store instance covers these ten public payload routes:
+full/startup snapshot loads, single-job loads (including recent events), full-event
+loads, both event-page overloads, next-job claims, decision intent begin, specific
+decision claims and next-decision claims. They share eight implementation scopes.
+Nested event/claim materialization does not reacquire, so a limit of one does not
+self-deadlock. Other store instances have independent capacity; this is not a
+fleet-wide connection limit or a limit on every SQL command/non-payload write.
+
+Admission occurs after existing argument/read-only validation, before connection
+construction/open and transaction creation. At full capacity it throws exactly
+`InvalidOperationException("SQL job payload read capacity is exhausted.")`;
+there is no waiting queue, timer, cancellation registration, observer callback,
+automatic retry, partial result or invented empty/null success. A cancelled
+admission does not consume capacity and retains the cancellation token. Existing
+API mappings remain unchanged: this is **not** a universal HTTP 503 protocol or
+a claim that mutation retries are always safe.
+
+The exact-once disposable lease is held until the method's nested readers,
+commands, transactions and connection finish disposal, including body failures,
+cancellation and disposal failures. A slow/hung provider disposal retains its
+permit; there is no new end-to-end timeout, drain bound, fairness or priority
+queue. Returned snapshots may outlive permits, so this does not bound retained
+objects, whole-process RSS, CPU or memory used by other code. Real workload
+sizing, worker/read fairness, overload response policy and provider lifecycle
+acceptance remain pending. Existing per-value/aggregate budgets, SQL text,
+transaction/cardinality policy, writer bytes and Replay contracts are unchanged.
 
 ## Aggregate read-operation budget (round531)
 
@@ -182,6 +220,27 @@ passed. Exact production bytes were restored and all640 related cases passed.
 This is post-implementation mutation evidence, not pre-implementation red or
 live SQL/provider/memory acceptance. No inherited tests were edited.
 
+Round532 adds 65 local cases: positive/invalid limits, configuration capture and
+precedence, independent stores, immediate saturation, parallel contention, exact
+release/double disposal, cancellation and controlled asynchronous resource scope
+success/body/disposal failures. All ten public routes reject shared saturation
+before connection construction, preserve cancellation and recover after a local
+connection-string parser failure. Read-only/argument precedence is unchanged.
+The deliberately invalid SqlClient keyword sentinel fails before DNS/socket/SQL
+access, including during mutation; no test opens a real database. Controlled
+async disposal and source scope assertions are supplementary, not live provider
+disposal, transaction, rollback or network evidence.
+
+The first build found the new fixture's incorrect startup method name; only the
+fixture was corrected to the existing LoadStartupAsync API. Verify-only format
+found new snapshot-initializer layout and terminal line-ending issues; those were
+corrected before the initial green freeze. With frozen tests, bypassing all eight
+actual store admission scopes caused 26 new failures and
+39 new controls passed; all640 inherited related cases
+passed. Restoring exact production bytes restored all705 related passes. This is
+post-implementation mutation evidence, not pre-implementation red. No inherited
+test was edited; all failed attempts remain in classified evidence.
+
 Replay tuple remains:
 `openai-transport/v8 | semantic-kernel-json/v10 | bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec`.
 
@@ -199,3 +258,9 @@ Inherited local failures and hosted/live blockers remain; see REPOSITORY_STATUS.
 
 - Temporal server separate per-event blob/history size controls (design analogy only):
   https://github.com/temporalio/temporal/blob/main/common/dynamicconfig/constants.go
+
+- .NET 10 ConcurrencyLimiter (finite permits/immediate admission and lease lifetime;
+  design reference only, no runtime source copied or dependency added):
+  https://github.com/dotnet/runtime/blob/v10.0.0/src/libraries/System.Threading.RateLimiting/src/System/Threading/RateLimiting/ConcurrencyLimiter.cs
+- ASP.NET Core official rate-limiting guide source (concurrency/queue distinction):
+  https://github.com/dotnet/AspNetCore.Docs/blob/main/aspnetcore/performance/rate-limit.md

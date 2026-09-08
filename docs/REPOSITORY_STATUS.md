@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T11:19:21.539777+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T11:42:58.778491+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,66 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round531 — aggregate SQL load payload budget
+## Latest local verification: round532 — SQL payload-read concurrency admission
+
+- Observed 2026-09-08T11:42:58.778491+00:00; baselinef1f17c83 on the existing
+  nondefault branch. Added constructor-captured MaxConcurrentSqlPayloadReads:
+  default4, positive and at most64, independently of job-worker/byte limits.
+  Per-store nonblocking admission covers eight implementation scopes and ten
+  public load/claim routes, including nested recent events without reacquisition.
+  No waiting queue, timer, cancellation registration or observer callbacks.
+- Existing argument/read-only validation precedes admission, which precedes
+  connection construction/open and transaction creation. Full capacity throws
+  the fixed payload-free InvalidOperationException; there is no new automatic
+  retry, silent null/partial result or blanket HTTP503 contract. Mutation retry
+  safety is not asserted. Exact-once disposal retains permits through provider
+  resource disposal, including body/cancellation/disposal failures.
+-65new local cases pass;705related (640 inherited+65new) passed initial,
+  restored and twice in final validation. Frozen after initial green, bypassing
+  all eight actual store admission scopes caused26new failures/39controls;
+  all640 inherited cases still passed. Restoring exact production bytes restored
+  all705passes. This is post-implementation mutation evidence, not executable
+  pre-implementation red. No inherited tests were edited.
+- Public-route tests use an invalid SqlClient connection keyword sentinel that
+  fails locally before DNS/socket/SQL I/O, including in mutation. Controlled
+  async-disposal and source-wiring checks are supplementary, not live SQL/provider
+  evidence. Initial fixture build used an incorrect startup method name; only the
+  new fixture was corrected to existing LoadStartupAsync. Verify-only formatting
+  found new initializer-layout/final-line-ending issues, corrected before freeze.
+  All failures remain recorded rather than rewritten as successful runs.
+- Locked force restore,Release build0warnings/errors and verify-only format
+  passed.23-project direct/transitive NuGet vulnerability audit:zero vulnerable
+  rows;all23locks unchanged.19Gates,Python375=371pass/4skip,54Windows custody,
+  actionlint and offline strict zizmor passed on1325stable source inputs across
+  31final commands. Diagnostic raw hashes/lengths/multiplicity match; parentSHA/
+  532/1coordinates are SYNTHETIC LOCAL, not hosted provenance or acceptance.
+- Full Unit6840=6821pass/14fail/5NotExecuted; selected Integration2280=
+  1753pass/527NotExecuted. Excluding only65proven additive rows, inherited raw
+  names/outcomes/error multiplicities exactly match531. All705target cases are
+  in the unchanged canonical full selection.46inherited SQLLIMIT529_HEALTHY
+  labels/hashes are identical.14protected inherited Unit failures remain.
+- All raw SQL strings, writer bytes, transaction/cardinality policies, inherited
+  source/tests outside the reviewed diff,23locks and protected hashes are unchanged.
+  Replay stays openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+- Capacity is per store instance, not fleet-wide/RSS/object-retention or a limit
+  on all SQL commands. Returned snapshots can outlive permits. Slow/hung provider
+  disposal retains capacity; no drain/completion-time bound is added. Defaults
+  are unmeasured workload policy. Sizing, worker/read fairness and priority,
+  HTTP-specific overload behavior, real SqlClient cancellation/draining/rollback
+  and live production acceptance remain pending.
+- Five post-status checks must complete before source-only publication. No source
+  snapshots, duplicate checkouts, binary/ZIP backups or user-file cleanup. Keep
+  one active checkout plus Git metadata; generated evidence stays under the
+  existing classified archive. Agent continues; only CRM integration is paused.
+  No main merge,force,tags,signing,release,deployment,hosted dispatch/rerun/cancel,
+  permission/billing/credential/TLS change or SQL/container/infrastructure install.
+  Denied410/431/458/480/487/488, parked501 Replay privacy and denied507 Developer
+  search remain unchanged. Hosted/live blockers remain; billing cause unproven.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round531 — aggregate SQL load payload budget
 
 - Observed 2026-09-08T11:19:21.539777+00:00; baseline87e86f52 on the existing
   nondefault branch. Added captured MaxReadPayloadUtf8Bytes:64,000,000 default,

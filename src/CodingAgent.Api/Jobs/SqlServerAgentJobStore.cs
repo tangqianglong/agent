@@ -102,6 +102,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     private readonly int _maxJobPayloadUtf8Bytes;
     private readonly int _maxEventPayloadUtf8Bytes;
     private readonly int _maxReadPayloadUtf8Bytes;
+    private readonly SqlAgentJobReadAdmissionGate _payloadReadAdmission;
     private readonly AgentDeploymentRouteIdentity? _deploymentRoute;
     private readonly bool _readOnly;
     private readonly FileAgentJobStore _legacyStore;
@@ -189,6 +190,10 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             throw new ArgumentOutOfRangeException(nameof(options), "MaxEventPayloadUtf8Bytes is outside the SQL payload safety envelope.");
         if (_maxReadPayloadUtf8Bytes <= 0 || _maxReadPayloadUtf8Bytes > AgentJobOptions.MaximumConfiguredReadPayloadUtf8Bytes)
             throw new ArgumentOutOfRangeException(nameof(options), "MaxReadPayloadUtf8Bytes is outside the SQL read safety envelope.");
+        if (selectedOptions.MaxConcurrentSqlPayloadReads <= 0 ||
+            selectedOptions.MaxConcurrentSqlPayloadReads > AgentJobOptions.MaximumConfiguredConcurrentSqlPayloadReads)
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxConcurrentSqlPayloadReads is outside the SQL read safety envelope.");
+        _payloadReadAdmission = new SqlAgentJobReadAdmissionGate(selectedOptions.MaxConcurrentSqlPayloadReads);
         if (_maxEventsPerJob <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "MaxEventsPerJob must be positive.");
         if (readOnly && _importLegacyJsonOnEmpty)
@@ -249,6 +254,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         bool startupOnly,
         CancellationToken cancellationToken)
     {
+        using var payloadReadLease = _payloadReadAdmission.Acquire(cancellationToken);
         await using var connection = await OpenConnectionAsync(cancellationToken);
         var jobs = new Dictionary<Guid, AgentJobSnapshot>();
         var budget = new SqlAgentJobPayloadReadBudget(_maxReadPayloadUtf8Bytes);
@@ -350,6 +356,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     public async Task<AgentJobSnapshot?> LoadJobAsync(Guid jobId, CancellationToken cancellationToken)
     {
         var budget = new SqlAgentJobPayloadReadBudget(_maxReadPayloadUtf8Bytes);
+        using var payloadReadLease = _payloadReadAdmission.Acquire(cancellationToken);
         await using var connection = await OpenConnectionAsync(cancellationToken);
         AgentRunJob? job = null;
         AgentJobIdempotency? idempotency = null;
@@ -399,6 +406,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         long afterSequence,
         CancellationToken cancellationToken)
     {
+        using var payloadReadLease = _payloadReadAdmission.Acquire(cancellationToken);
         await using var connection = await OpenConnectionAsync(cancellationToken);
         return await LoadEventsAfterAsync(
             connection, jobId, afterSequence, maxCount: null, owner: null, cancellationToken);
@@ -413,6 +421,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         if (maxCount <= 0)
             throw new ArgumentOutOfRangeException(nameof(maxCount), "Event page size must be positive.");
 
+        using var payloadReadLease = _payloadReadAdmission.Acquire(cancellationToken);
         await using var connection = await OpenConnectionAsync(cancellationToken);
         return await LoadEventsAfterAsync(
             connection, jobId, afterSequence, maxCount, owner: null, cancellationToken);
@@ -430,6 +439,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         if (maxCount <= 0)
             throw new ArgumentOutOfRangeException(nameof(maxCount), "Event page size must be positive.");
 
+        using var payloadReadLease = _payloadReadAdmission.Acquire(cancellationToken);
         await using var connection = await OpenConnectionAsync(cancellationToken);
         return await LoadEventsAfterAsync(
             connection,
@@ -959,6 +969,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         ValidateLeaseOwner(leaseOwner);
         var leaseDurationMilliseconds = GetLeaseDurationMilliseconds(leaseDuration);
 
+        using var payloadReadLease = _payloadReadAdmission.Acquire(cancellationToken);
         await using var connection = await OpenConnectionAsync(cancellationToken);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
             IsolationLevel.ReadCommitted,
@@ -1356,6 +1367,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             throw new ArgumentException("A decision intent must use ApprovalIntegrating or Rejecting status.", nameof(snapshot));
         var leaseDurationMilliseconds = GetLeaseDurationMilliseconds(leaseDuration);
 
+        using var payloadReadLease = _payloadReadAdmission.Acquire(cancellationToken);
         await using var connection = await OpenConnectionAsync(cancellationToken);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
             IsolationLevel.ReadCommitted,
@@ -1469,6 +1481,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         EnsureWritable();
         ValidateLeaseOwner(leaseOwner);
         var leaseDurationMilliseconds = GetLeaseDurationMilliseconds(leaseDuration);
+        using var payloadReadLease = _payloadReadAdmission.Acquire(cancellationToken);
         await using var connection = await OpenConnectionAsync(cancellationToken);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
             IsolationLevel.ReadCommitted,
