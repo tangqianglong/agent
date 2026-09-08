@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T07:32:25.980438+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T08:09:03.729056+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,62 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round523 — job-control HTTP error boundary
+## Latest local verification: round524 — source-binding verifier policy lifetime
+
+- Observed 2026-09-08T08:09:03.729056+00:00; source baseline4aa484a on the existing nondefault branch.
+  SourceIdentityBindingVerifier now captures the required-signature flag and
+  header name at construction alongside its already-owned encoded key ring.
+  Mutation of the original options cannot disable that enabled verifier or
+  redirect its accepted signature header. HMAC domain/version/payload bytes,
+  Unicode normalization, key encoding/trimming/deduplication, signature parsing,
+  constant-time comparison and Production startup validation remain unchanged.
+  Explicit unsigned development instances retain their construction policy.
+- This is a reproduced in-process policy-lifetime defect, not an established
+  external mutation route or remote compromise. Policy/header/key changes need
+  a coherently configured new verifier/host restart. No hot reload, atomic
+  concurrent options capture, global source-lock policy snapshot, key zeroization
+  or coordinated live key-rotation acceptance is claimed.
+- Executable red:32new cases=14passed/18failed, including8actual HTTP failures.
+  Final32passed, including14actual TestServer HTTP cases through actual auth,
+  model binding/controllers and the DI singleton verifier. Existing downstream
+  missing-idempotency/disabled-sync-run rejections prove post-binding reachability
+  without authorizing any actual job/run. Fail-fast storage verifies zero job
+  reads/writes. All14red controls remain passed. Related377passed twice:
+  the new32,99inherited HTTP rows exactly matching523and246key-encoding
+  controls. The fixture built on its first attempt. Verify-only format then
+  reported2anonymous-object whitespace separators; only those spaces became
+  line breaks/indentation. Inverse substitutions reconstruct the frozen red hash;
+  no case, assertion, value or executable token changed. Initial formatter exit2
+  and all original red evidence are retained, not overwritten.
+- Full Unit6840=6821passed/14failed/5skipped; selected Integration1655=
+  1128passed/527skipped. Every inherited raw name/outcome/error multiplicity
+  matches523exactly. The377related target rows are outside that unchanged
+  canonical selection and recorded separately, not added to full-suite counts.
+  The full suite STILL FAILS; skipped SQL is not acceptance.
+  Strict --locked-mode --force restore, Release build, verify-only format,
+  19Gates, actionlint and offline strict zizmor passed after the disclosed
+  whitespace correction. NuGet direct/transitive audit:23projects, zero vulnerable
+  rows, all23lockfiles byte unchanged. Python375=371passed/4skipped;
+  Windows-local custody54passed. All1307source inputs match across31final-phase
+  commands. Diagnostic exporter v1is unchanged; raw TRX hashes/lengths/result
+  multiplicities match. parentSHA/524/1are synthetic LOCAL coordinates, not
+  hosted provenance. Status is the sole post-validation source change; five
+  post-status checks are recorded separately.
+- See SOURCE_BINDING_POLICY_SNAPSHOT.md. Microsoft options guidance was retrieved
+  using normal HTTPS verification (HTTP200); the web tool supplied no usable text.
+  Actual code and executable tests establish the defect, not a reference assertion.
+
+No SQL/CRM connection, user-file operation, infrastructure installation, hosted
+inspection/manual workflow action, account/credential/TLS/protocol workaround,
+main merge, force/tags/signing/release or deployment. One active checkout plus
+Git metadata and classified generated outputs; source history on GitHub without
+source snapshots, ZIPs or duplicate checkouts. All14local failures, hosted SQL/
+schema/permission/account blockers and real Docker/GitHub/Azure/Kubernetes/SQL/
+OIDC/Sigstore/GHCR acceptance remain unresolved.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round523 — job-control HTTP error boundary
 
 - Observed 2026-09-08T07:32:25.980438+00:00; source baseline0f1e916 on the existing nondefault branch.
   Approve/reject/retry no longer copy unclassified InvalidOperationException

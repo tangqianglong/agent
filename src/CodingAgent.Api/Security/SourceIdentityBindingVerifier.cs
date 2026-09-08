@@ -13,12 +13,15 @@ public sealed class SourceIdentityBindingVerifier
 {
     private const string SignaturePrefix = "v1=";
     private const string PayloadDomain = "coding-agent-source-binding/v1\n";
-    private readonly SourceMutationLockOptions _options;
+    // Keys are already constructor-bound; keep their required/header policy at the same lifetime.
+    private readonly bool _requireSignedBindings;
+    private readonly string _bindingSignatureHeaderName;
     private readonly byte[][] _signingKeys;
 
     public SourceIdentityBindingVerifier(SourceMutationLockOptions options)
     {
-        _options = options;
+        _requireSignedBindings = options.RequireSignedBindings;
+        _bindingSignatureHeaderName = options.BindingSignatureHeaderName;
         _signingKeys = options.GetConfiguredBindingSigningKeys()
             .Select(EncodeSigningKey)
             .ToArray();
@@ -31,13 +34,13 @@ public sealed class SourceIdentityBindingVerifier
         out string? error)
     {
         error = null;
-        if (!_options.RequireSignedBindings)
+        if (!_requireSignedBindings)
             return true;
 
-        if (request.Headers.TryGetValue(_options.BindingSignatureHeaderName, out var values) is false ||
+        if (request.Headers.TryGetValue(_bindingSignatureHeaderName, out var values) is false ||
             values.Count != 1)
         {
-            error = $"Exactly one {_options.BindingSignatureHeaderName} header is required.";
+            error = $"Exactly one {_bindingSignatureHeaderName} header is required.";
             return false;
         }
 
