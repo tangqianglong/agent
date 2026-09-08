@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T08:31:13.220644+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T08:51:33.687994+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,62 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round525 — file-job snapshot recovery admission
+## Latest local verification: round526 — malformed request-body HTTP error boundary
+
+- Observed 2026-09-08T08:51:33.687994+00:00; source baseline8ae0e51 on the existing nondefault branch.
+  RequestBodyLimitMiddleware now classifies only a pre-read BadHttpRequestException
+  with status400 as a fixed sanitized400 ProblemDetails, not an unhandled500.
+  The pre-read completion marker prevents claiming downstream endpoint exceptions.
+  Existing body/server limits,413/408/415 behavior, original-stream ownership,
+  correlation/security headers and four-reason application metric allowlist remain.
+  No new metric reason/callback, protocol policy or Replay change is introduced.
+- Executable red:20new=6failed/14healthy passed. Three actual local Kestrel HTTP/1.1
+  malformed chunk-size/terminator/trailer cases returned500; three direct pre-read
+  faults escaped. Construction/custody assertions passed first; malformed messages
+  were absent and subsequent healthy requests succeeded in every wire case.
+  Initial build passed; verify-only formatter reported one EOF CRLF, manually
+  corrected before executable freeze. That failed command is retained. Frozen
+  build/format passed on unchanged production before red; no post-freeze test edits.
+  All20new now pass;137related pass twice, including14unchanged healthy controls.
+  Of117inherited rows,116raw names/outcomes/errors match red/final/repeat exactly;
+  one existing CorrelationId MemberData case generates a new Guid each discovery.
+  The initial comparison correctly failed on that raw-name difference and is
+  retained. All three raw random-case rows are retained separately, each Passed
+  with no error, unchanged source/method identity; no test/result renaming or
+  exclusion.136of137final/repeat raw rows match exactly. No claim that all117raw
+  inherited names matched. Memory/spill cleanup, full-rental
+  zeroing after a throwing read, stream restoration, started-response rethrow,
+  unknown/cancellation/downstream exception identity and healthy rewind are covered.
+- Full Unit6840=6821passed/14failed/5skipped; selected Integration1655=
+  1128passed/527skipped. Every inherited raw name/outcome/error multiplicity exactly
+  matches525. New20are outside the unchanged canonical local full selection;
+  of137related target rows,0are already inside and137are separate.
+  No exclusion/renamed failures/double counting. The full suite STILL FAILS;
+  skipped SQL is not acceptance. Production CI already runs unfiltered full tests;
+  no workflow-selection edit. Strict locked/forced restore, Release build,
+  verify-only format,19Gates, actionlint/offline strict zizmor passed. NuGet direct/
+  transitive audit:23projects/zero vulnerable rows/23unchanged locks. Python375=
+  371passed/4skipped; Windows-local custody54passed.1311source inputs match across
+  31final-phase commands. Diagnostic v1 raw hashes/lengths/result multiplicities
+  match; parentSHA/526/1are explicitly synthetic LOCAL coordinates, not hosted
+  provenance. Status is the only post-validation source edit; five post-status
+  checks recorded separately before source publication.
+- See MALFORMED_REQUEST_BODY_BOUNDARY.md. Pinned ASP.NET Core v10.0.0 explanatory
+  source retrieved via normal TLS(HTTP200); web tool returned no usable content.
+  Actual locally installed runtime/wire behavior proves the defect. No claim of
+  prior authorization bypass, request smuggling, global server-log privacy,
+  response after client disconnect, or HTTP2/3/IIS/proxy/live deployment acceptance.
+
+No user-file/source-snapshot operation, SQL/CRM connection, infrastructure install,
+manual hosted action/inspection, account/credential/TLS/protocol workaround,
+main merge, force/tags/signing/release/deployment. One active checkout plus Git
+metadata, source history on GitHub and classified generated evidence.14inherited
+local failures, hosted SQL/schema/permission/account startup blockers and real
+GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR acceptance remain unresolved.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round525 — file-job snapshot recovery admission
 
 - Observed 2026-09-08T08:31:13.220644+00:00; source baselined8bb656 on the existing nondefault branch.
   FileAgentJobStore now uses restore-only duplicate-property admission: document

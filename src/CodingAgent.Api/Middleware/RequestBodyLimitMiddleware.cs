@@ -75,6 +75,7 @@ public sealed class RequestBodyLimitMiddleware
         context.Request.Body = bufferedBody;
 
         byte[]? buffer = null;
+        var bodyReadCompleted = false;
         try
         {
             buffer = _bufferPool.Rent(ReadBufferSize);
@@ -83,7 +84,18 @@ public sealed class RequestBodyLimitMiddleware
             }
 
             bufferedBody.Position = 0;
+            bodyReadCompleted = true;
             await _next(context);
+        }
+        catch (BadHttpRequestException exception) when (
+            !bodyReadCompleted && exception.StatusCode == StatusCodes.Status400BadRequest)
+        {
+            if (context.Response.HasStarted)
+                throw;
+
+            // Classify only the transport pre-read, never a downstream endpoint failure.
+            // Parser messages can contain request data; expose a fixed response instead.
+            await RejectAsync(context, StatusCodes.Status400BadRequest, reason: null);
         }
         catch (RequestBodyTooLargeException)
         {
@@ -162,22 +174,33 @@ public sealed class RequestBodyLimitMiddleware
                !string.Equals(value, "identity", StringComparison.OrdinalIgnoreCase);
     }
 
-    private Task RejectAsync(HttpContext context, int statusCode, string reason) =>
+    private Task RejectAsync(HttpContext context, int statusCode, string? reason) =>
         RejectAsync(context, statusCode, reason, context.RequestAborted);
 
     private async Task RejectAsync(
         HttpContext context,
         int statusCode,
-        string reason,
+        string? reason,
         CancellationToken cancellationToken)
     {
-        _ = AgentDiagnostics.TryRecordHttpRequestBodyRejection(reason);
+        if (reason is not null)
+            _ = AgentDiagnostics.TryRecordHttpRequestBodyRejection(reason);
         context.Response.Clear();
         context.Response.StatusCode = statusCode;
         context.Response.ContentType = "application/problem+json";
 
         var problem = statusCode switch
         {
+            StatusCodes.Status400BadRequest => new ProblemDetails
+            {
+                Status = statusCode,
+                Title = "Malformed request body",
+                Detail = "The request body has invalid HTTP framing.",
+                Extensions =
+                {
+                    ["correlationId"] = CorrelationIdMiddleware.GetCorrelationId(context)
+                }
+            },
             StatusCodes.Status413PayloadTooLarge => new ProblemDetails
             {
                 Status = statusCode,
