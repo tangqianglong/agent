@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T08:51:33.687994+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T09:19:59.760377+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,65 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round526 — malformed request-body HTTP error boundary
+## Latest local verification: round527 — SQL conversation payload admission
+
+- Observed 2026-09-08T09:19:59.760377+00:00; source baseline fe1a8472 on the existing nondefault branch.
+  Three exact substitutions in SqlServerConversationMemory: a private copied
+  read-deserializer option forbids repeated mapped properties; persisted reads
+  use that option; JSON rejection retains the existing identity-only exception
+  message without attaching the private parser exception. Shared writer codec,
+  writer bytes, SQL/schema, relational key and exact timestamp checks, streaming
+  limits, clear-on-return rentals, six-times reservations and FIFO remain unchanged.
+- Scope is mapped properties, including decoded escapes and case aliases, not a
+  new blanket schema policy. Ignored future extensions, including duplicate
+  ignored names and nested values, remain ignored and are explicitly tested.
+  Singular aliases, quoted sequence, null recipient, Unicode and escaped content
+  remain compatible. No extra DOM materialization, new total-memory bound,
+  authenticated-storage or global server/SQL/telemetry log-privacy claim.
+- Executable red: 89 new = 58 failed / 31 healthy passed; all 70 inherited payload
+  limit/snapshot cases passed. Construction, reader disposal and released capacity
+  were checked before new admission assertions. The 54 duplicate-property cases
+  were accepted by unchanged production; four parser exceptions were retained,
+  two exposing the private canary path. Strict restore, build and verify-only
+  format passed before freeze. No executable fixture corrections or post-freeze
+  test edits. All 89 new now pass; all 159 related pass twice, with exact raw
+  names/outcomes/errors across final/repeat and all 70 inherited red/final/repeat
+  rows. IO/cancellation exception identity, reader disposal and relational
+  metadata mismatch rejection remain covered through the existing streaming seam.
+- Full Unit 6840 = 6821 passed / 14 failed / 5 skipped; selected Integration
+  1744 = 1217 passed / 527 skipped. The unchanged canonical selection includes
+  all 89 new cases and all 159 related cases: repeated target runs are not extra
+  unique tests. Removing only the separately verified additive 89 cases, every
+  inherited raw name/outcome/error multiplicity exactly matches round526.
+  No inherited results renamed, excluded or double-counted; no comparison
+  exception. The full suite STILL FAILS; skipped SQL is not acceptance.
+- Strict locked/forced restore, Release build, verify-only format, 19 Gates,
+  actionlint/offline strict zizmor passed. NuGet direct/transitive audit:
+  23 projects, zero vulnerable rows, 23 byte-unchanged lockfiles. Python 375 =
+  371 passed / 4 skipped; Windows-local custody 54 passed. All 1313 source inputs
+  match across 31 final-phase commands. Of 35 pre-status runner records, only
+  executable red and the inherited failing full suite are nonzero. Diagnostic v1
+  raw hashes/lengths/result multiplicities match; parentSHA/527/1 are explicitly
+  synthetic LOCAL coordinates, not hosted provenance. Status is the only
+  post-validation source edit; five post-status checks recorded separately before
+  source publication. Protected files and the Replay tuple remain byte-unchanged.
+- See SQL_CONVERSATION_PAYLOAD_ADMISSION.md. Pinned official .NET Runtime v10.0.0
+  explanatory sources were retrieved using normal TLS (HTTP200), not treated as
+  exact installed-runtime attestation. Executable tests exercise the existing
+  production streaming/encoding/budget/deserialization seam using in-memory
+  records, with SQL connection access asserted absent. This is not live SQL,
+  cross-process persistence or load acceptance.
+
+No user-file/source-snapshot operation, SQL/CRM connection, infrastructure install,
+manual hosted action/inspection, account/credential/TLS/protocol workaround,
+main merge, force/tags/signing/release/deployment. One active checkout plus Git
+metadata, source history on GitHub and classified generated evidence. The 14
+inherited local failures, hosted SQL/schema/permission/account startup blockers
+and real GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR acceptance remain unresolved.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round526 — malformed request-body HTTP error boundary
 
 - Observed 2026-09-08T08:51:33.687994+00:00; source baseline8ae0e51 on the existing nondefault branch.
   RequestBodyLimitMiddleware now classifies only a pre-read BadHttpRequestException

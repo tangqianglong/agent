@@ -16,6 +16,11 @@ namespace CodingAgent.Api.Conversations;
 public sealed class SqlServerConversationMemory : IConversationMemory, IConversationStoreInitializer
 {
     private const int MaximumPageSize = 500;
+    // A read-only boundary: do not change the shared writer codec or persisted bytes.
+    private static readonly JsonSerializerOptions RestoreSerializerOptions = new(SqlConversationPayloadCodec.SerializerOptions)
+    {
+        AllowDuplicateProperties = false
+    };
     private static readonly ColumnSpecification[] RequiredColumns =
     [
         new("TenantIdSha256", "char", 64, 0, false, "Latin1_General_100_BIN2"),
@@ -859,14 +864,14 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
         {
             entry = JsonSerializer.Deserialize<ConversationEntry>(
                     payloadUtf8,
-                    SqlConversationPayloadCodec.SerializerOptions)
+                    RestoreSerializerOptions)
                 ?? throw new JsonException("Conversation payload deserialized to null.");
         }
-        catch (JsonException exception)
+        catch (JsonException)
         {
+            // Parser paths can contain private payload keys; keep only the relational identity.
             throw new InvalidOperationException(
-                $"SQL conversation payload is invalid for {expectedConversationId}/{expectedSequence}.",
-                exception);
+                $"SQL conversation payload is invalid for {expectedConversationId}/{expectedSequence}.");
         }
 
         if (entry.ConversationId != expectedConversationId ||
