@@ -1063,7 +1063,10 @@ public static class SqlServerRuntimePermissionValidator
                                        WHEN N'SERVER' THEN NULL
                                        ELSE checks.SecurableName
                                    END,
-                                   checks.SecurableClass,
+                                   CASE checks.SecurableClass
+                                       WHEN N'SERVER' THEN NULL
+                                       ELSE checks.SecurableClass
+                                   END,
                                    checks.PermissionName
                                )
                        END) AS EffectiveGranted,

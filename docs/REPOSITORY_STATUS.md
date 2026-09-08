@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T01:52:33.571511+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T02:07:05.144574+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,60 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round508
+## Latest local verification: round509
+
+Verification observed 2026-09-08T02:07:05.144574+00:00. This revision corrects only the
+server-level HAS_PERMS_BY_NAME class argument in the runtime, command-approval
+operator, commit-retention recovery and LLM-token recovery permission validators.
+The retained hosted505 true-login positive case reports NULL for CONTROL SERVER,
+ALTER ANY LOGIN and IMPERSONATE ANY LOGIN. The generated queries supplied a NULL
+securable but the logical SERVER class; Microsoft's official server-permission
+example uses NULL for both arguments. The reference was retrieved over verified
+HTTPS and retained with its digest; this is not new hosted execution evidence.
+
+- Only the function's second argument maps SERVER to NULL; nonserver classes are
+  passed through unchanged. Logical SERVER payload/result labels, rule ordinals,
+  forbidden expectations, engine-capability gating, native NULL/0/1 results,
+  USER/LOGIN/column checks and all C# rejection logic remain unchanged. Reversing
+  the one argument change reproduces the original bytes of each production file.
+  No COALESCE-to-zero, NULL bypass, role allowlist relaxation or grant was added.
+- Sixteen additive command contracts were frozen before production changes.
+  Expected red was4failed/12passed/1skipped; all4failures identified the missing
+  NULL class mapping. After implementation, all16contracts passed twice. Command
+  hashes preserve every other SQL expression, and server rules still require all
+  three dangerous permissions to be absent. Existing tests were not edited.
+- Four intended dedicated SQL cases execute the actual validation command's
+  permission projection and compare it to native NULL,NULL results under the
+  isolated administrative fixture, retaining dangerous grants as1rather than
+  manufacturing zero. They are not least-privilege startup acceptance. No local
+  dedicated SQL connection is configured; xUnit records the disabled theory as
+  **one skipped row**, not four executed cases. Existing live positive-login and
+  negative-permission scenarios remain unchanged and unaccepted here.
+- Strict locked --force restore, Release build, verify-only formatting,19Gates,
+  actionlint, offline strict zizmor and23-project direct/transitive NuGet audit
+  passed; zero vulnerable rows were returned. The23lockfiles, protected sources
+  and Replay tuple remain unchanged. Related Python was375=371passed/4skipped;
+  Windows-local custody54passed does not establish Linux custody acceptance.
+- Full Unit remains **5993 =5974passed/14failed/5skipped**. Selected Integration
+  is **1457 =933passed/524skipped**. All preexisting raw test-name/outcome/error
+  multisets match508 exactly; the only additions are16passes and1skip. The full
+  solution command still returns failure. All1285source inputs match across the
+  31final validation commands, without input mutation during execution. The
+  unchanged v1 diagnostic projection matches raw TRX hashes, lengths and result
+  multiplicities; parentSHA/509/1 are synthetic local coordinates, not hosted
+  provenance or authority. The subsequent status-only edit is recorded separately.
+
+The same historical positive-login failure also reports zero database role-token
+rows; that defect is not addressed or accepted by this scope. No new hosted run
+was inspected, manually started or accepted, and the known hosted506 startup
+blocker was not retried or bypassed. Other SQL CHECK/runtime failures, protected
+failures, historical Python/TLS/allocation issues and actual GitHub/Azure/
+Kubernetes/SQL/OIDC/Sigstore/GHCR acceptance remain unresolved. Denied and parked
+scopes stay untouched; only CRM integration is paused. Any reviewed nondefault
+source publication is version storage, not a merge, release or deployment.
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round508
 
 Verification observed 2026-09-08T01:52:33.571511+00:00. This revision changes only the result
 capture of three returning RunAttempts UPDATE statements so they can retain the
