@@ -10,6 +10,17 @@ public sealed class AgentJobOptions
     public const string EventStreamRateLimitPolicyName = "job-events";
     public const int DefaultShutdownFinalizationReserveSeconds = 30;
     public const int DefaultCommandApprovalTtlSeconds = 86_400;
+    public const int DefaultMaxJobPayloadUtf8Bytes = 8_000_000;
+    public const int DefaultMaxEventPayloadUtf8Bytes = 1_000_000;
+    public const int MaximumConfiguredJobPayloadUtf8Bytes = 32_000_000;
+    public const int MaximumConfiguredEventPayloadUtf8Bytes = 8_000_000;
+
+    /// <summary>Maximum serialized UTF-8 bytes for one SQL job, on both read and write. Not a process-memory budget.</summary>
+    public int MaxJobPayloadUtf8Bytes { get; set; } = DefaultMaxJobPayloadUtf8Bytes;
+
+    /// <summary>Maximum serialized UTF-8 bytes for one SQL event, on both read and write. Not a read-batch budget.</summary>
+    public int MaxEventPayloadUtf8Bytes { get; set; } = DefaultMaxEventPayloadUtf8Bytes;
+
 
     /// <summary>Maximum number of agent runs that may execute concurrently in this process.</summary>
     public int MaxConcurrentJobs { get; set; } = 2;

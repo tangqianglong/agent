@@ -99,6 +99,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     private readonly bool _importLegacyJsonOnEmpty;
     private readonly AgentResourceOwner? _legacyJsonImportOwner;
     private readonly int _maxEventsPerJob;
+    private readonly int _maxJobPayloadUtf8Bytes;
+    private readonly int _maxEventPayloadUtf8Bytes;
     private readonly AgentDeploymentRouteIdentity? _deploymentRoute;
     private readonly bool _readOnly;
     private readonly FileAgentJobStore _legacyStore;
@@ -173,8 +175,16 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             configuration["AgentJobs:LegacyJsonImportOwner:TenantIdSha256"],
             configuration["AgentJobs:LegacyJsonImportOwner:PrincipalIdSha256"],
             "AgentJobs:LegacyJsonImportOwner");
-        _maxEventsPerJob = (options ?? configuration.GetSection(AgentJobOptions.SectionName).Get<AgentJobOptions>()
-            ?? new AgentJobOptions()).MaxEventsPerJob;
+        var selectedOptions = options ?? configuration.GetSection(AgentJobOptions.SectionName).Get<AgentJobOptions>()
+            ?? new AgentJobOptions();
+        // Capture values once; subsequent mutation of bound options cannot change active admission.
+        _maxEventsPerJob = selectedOptions.MaxEventsPerJob;
+        _maxJobPayloadUtf8Bytes = selectedOptions.MaxJobPayloadUtf8Bytes;
+        _maxEventPayloadUtf8Bytes = selectedOptions.MaxEventPayloadUtf8Bytes;
+        if (_maxJobPayloadUtf8Bytes <= 0 || _maxJobPayloadUtf8Bytes > AgentJobOptions.MaximumConfiguredJobPayloadUtf8Bytes)
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxJobPayloadUtf8Bytes is outside the SQL payload safety envelope.");
+        if (_maxEventPayloadUtf8Bytes <= 0 || _maxEventPayloadUtf8Bytes > AgentJobOptions.MaximumConfiguredEventPayloadUtf8Bytes)
+            throw new ArgumentOutOfRangeException(nameof(options), "MaxEventPayloadUtf8Bytes is outside the SQL payload safety envelope.");
         if (_maxEventsPerJob <= 0)
             throw new ArgumentOutOfRangeException(nameof(options), "MaxEventsPerJob must be positive.");
         if (readOnly && _importLegacyJsonOnEmpty)
@@ -270,7 +280,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                     jobId,
                     owner,
                     reader.GetByte(3),
-                    reader.GetString(4),
+                    await ReadPayloadAsync(reader, 4, jobId, sequence: null, cancellationToken),
                     reader.GetBoolean(5),
                     reader.IsDBNull(6) ? null : reader.GetDateTimeOffset(6),
                     reader.IsDBNull(7) ? null : reader.GetGuid(7));
@@ -323,7 +333,9 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 var jobId = reader.GetGuid(0);
                 if (!jobs.TryGetValue(jobId, out var snapshot))
                     throw new InvalidOperationException($"SQL job event {jobId}/{reader.GetInt64(1)} has no parent job.");
-                snapshot.Events.Add(DeserializeEvent(jobId, reader.GetInt64(1), reader.GetString(2)));
+                var sequence = reader.GetInt64(1);
+                snapshot.Events.Add(DeserializeEvent(jobId, sequence,
+                    await ReadPayloadAsync(reader, 2, jobId, sequence, cancellationToken)));
             }
         }
 
@@ -357,7 +369,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                     jobId,
                     owner,
                     reader.GetByte(2),
-                    reader.GetString(3),
+                    await ReadPayloadAsync(reader, 3, jobId, sequence: null, cancellationToken),
                     reader.GetBoolean(4),
                     reader.IsDBNull(5) ? null : reader.GetDateTimeOffset(5),
                     reader.IsDBNull(6) ? null : reader.GetGuid(6));
@@ -1020,7 +1032,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 await using var reader = await command.ExecuteReaderAsync(
                     CommandBehavior.Default,
                     cancellationToken);
-                response = await ReadAgentJobLeaseClaimResponseAsync(reader, cancellationToken);
+                response = await ReadAgentJobLeaseClaimResponseAsync(reader, cancellationToken, _maxJobPayloadUtf8Bytes);
             }
 
             if (response is null)
@@ -1118,7 +1130,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 {
                     Value = candidate is null
                         ? DBNull.Value
-                        : JsonSerializer.Serialize(candidate.Job, _jsonOptions)
+                        : SerializeJobPayload(candidate.Job)
                 });
                 command.Parameters.Add(new SqlParameter("@CancellationRequested", SqlDbType.Bit)
                 {
@@ -1399,7 +1411,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 await using var reader = await command.ExecuteReaderAsync(
                     CommandBehavior.Default,
                     cancellationToken);
-                response = await ReadAgentJobLeaseClaimResponseAsync(reader, cancellationToken);
+                response = await ReadAgentJobLeaseClaimResponseAsync(reader, cancellationToken, _maxJobPayloadUtf8Bytes);
             }
 
             if (response is null)
@@ -1515,7 +1527,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 await using var reader = await command.ExecuteReaderAsync(
                     CommandBehavior.Default,
                     cancellationToken);
-                response = await ReadAgentJobLeaseClaimResponseAsync(reader, cancellationToken);
+                response = await ReadAgentJobLeaseClaimResponseAsync(reader, cancellationToken, _maxJobPayloadUtf8Bytes);
             }
 
             if (response is null)
@@ -1977,7 +1989,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 });
                 command.Parameters.Add(new SqlParameter("@Payload", SqlDbType.NVarChar, -1)
                 {
-                    Value = JsonSerializer.Serialize(snapshot.Job, _jsonOptions)
+                    Value = SerializeJobPayload(snapshot.Job)
                 });
                 command.Parameters.Add(new SqlParameter("@CancellationRequested", SqlDbType.Bit)
                 {
@@ -2117,7 +2129,8 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
 
     internal static async Task<AgentJobLeaseClaimResponse?> ReadAgentJobLeaseClaimResponseAsync(
         DbDataReader reader,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        int maximumPayloadUtf8Bytes = AgentJobOptions.DefaultMaxJobPayloadUtf8Bytes)
     {
         const string responseName = "agent job lease claim";
         ArgumentNullException.ThrowIfNull(reader);
@@ -2163,7 +2176,16 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         }
 
         var statusValue = reader.GetByte(3);
-        var payload = reader.GetString(4);
+        string payload;
+        try
+        {
+            using var textReader = reader.GetTextReader(4);
+            payload = await SqlAgentJobPayloadCodec.ReadAsync(textReader, maximumPayloadUtf8Bytes, cancellationToken);
+        }
+        catch (JsonException)
+        {
+            throw InvalidSqlResponse(responseName, "Payload exceeds its UTF-8 byte limit or contains invalid text.");
+        }
         var leaseOwner = reader.GetString(5);
         var previousFencingToken = reader.GetInt64(6);
         var fencingToken = reader.GetInt64(7);
@@ -3789,7 +3811,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         foreach (var jobEvent in newEvents)
         {
             sequenceParameter.Value = jobEvent.Sequence;
-            payloadParameter.Value = JsonSerializer.Serialize(jobEvent, _jsonOptions);
+            payloadParameter.Value = SerializeEventPayload(jobEvent);
             createdAtParameter.Value = jobEvent.Progress.Timestamp;
             await insert.ExecuteNonQueryAsync(cancellationToken);
         }
@@ -3847,7 +3869,11 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             command.Parameters.Add(new SqlParameter("@MaxCount", SqlDbType.Int) { Value = maxCount.Value });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
-            events.Add(DeserializeEvent(jobId, reader.GetInt64(0), reader.GetString(1)));
+        {
+            var sequence = reader.GetInt64(0);
+            events.Add(DeserializeEvent(jobId, sequence,
+                await ReadPayloadAsync(reader, 1, jobId, sequence, cancellationToken)));
+        }
         return events;
     }
 
@@ -3878,7 +3904,11 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         command.Parameters.Add(new SqlParameter("@MaxCount", SqlDbType.Int) { Value = maxCount });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
-            events.Add(DeserializeEvent(jobId, reader.GetInt64(0), reader.GetString(1)));
+        {
+            var sequence = reader.GetInt64(0);
+            events.Add(DeserializeEvent(jobId, sequence,
+                await ReadPayloadAsync(reader, 1, jobId, sequence, cancellationToken)));
+        }
         events.Reverse();
         return events;
     }
@@ -4086,6 +4116,34 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         }
     }
 
+    private string SerializeJobPayload(AgentRunJob job) =>
+        SqlAgentJobPayloadCodec.Serialize(job, _jsonOptions, _maxJobPayloadUtf8Bytes);
+
+    private string SerializeEventPayload(AgentJobEvent jobEvent) =>
+        SqlAgentJobPayloadCodec.Serialize(jobEvent, _jsonOptions, _maxEventPayloadUtf8Bytes);
+
+    private async ValueTask<string> ReadPayloadAsync(
+        DbDataReader reader, int ordinal, Guid jobId, long? sequence, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var textReader = reader.GetTextReader(ordinal);
+            return await SqlAgentJobPayloadCodec.ReadAsync(textReader,
+                sequence.HasValue ? _maxEventPayloadUtf8Bytes : _maxJobPayloadUtf8Bytes, cancellationToken);
+        }
+        catch (JsonException)
+        {
+            if (sequence is { } eventSequence)
+            {
+                _logger.LogError("Invalid SQL agent job event payload for {JobId}/{Sequence}", jobId, eventSequence);
+                throw new InvalidOperationException(
+                    $"SQL agent job event {jobId}/{eventSequence} contains an invalid payload.");
+            }
+            _logger.LogError("Invalid SQL agent job payload for {JobId}", jobId);
+            throw new InvalidOperationException($"SQL agent job {jobId} contains an invalid payload.");
+        }
+    }
+
     private AgentRunJob DeserializeJob(
         Guid jobId,
         AgentResourceOwner owner,
@@ -4100,6 +4158,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
 
         try
         {
+            SqlAgentJobPayloadCodec.Validate(payload, _maxJobPayloadUtf8Bytes);
             var job = DeserializePayload<AgentRunJob>(payload);
             if (job.Request is null)
                 throw new JsonException("Payload request is null.");
@@ -4135,6 +4194,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     {
         try
         {
+            SqlAgentJobPayloadCodec.Validate(payload, _maxEventPayloadUtf8Bytes);
             var jobEvent = DeserializePayload<AgentJobEvent>(payload);
             if (jobEvent.Progress is null)
                 throw new JsonException("Payload progress is null.");
@@ -4603,7 +4663,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         command.Parameters.Add(new SqlParameter("@Status", SqlDbType.TinyInt) { Value = (int)snapshot.Job.Status });
         command.Parameters.Add(new SqlParameter("@Payload", SqlDbType.NVarChar, -1)
         {
-            Value = JsonSerializer.Serialize(snapshot.Job, _jsonOptions)
+            Value = SerializeJobPayload(snapshot.Job)
         });
         if (includeCreatedAt)
             command.Parameters.Add(new SqlParameter("@CreatedAt", SqlDbType.DateTimeOffset)

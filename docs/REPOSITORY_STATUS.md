@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T09:51:17.514526+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T10:26:12.318343+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,72 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round528 — SQL execution-state restore admission
+## Latest local verification: round529 — SQL job/event payload byte admission
+
+- Observed 2026-09-08T10:26:12.318343+00:00; source baseline97a37220 on the existing nondefault branch.
+  Added constructor-captured job/event UTF-8 byte limits (defaults8,000,000 and
+  1,000,000; hard maxima32,000,000 and8,000,000). Invalid configuration rejects
+  construction; later caller option mutation cannot change active admission.
+  All job/event and three lease-claim reads use a bounded application TextReader
+  accumulator; direct restore checks precede JsonDocument parsing. All four SQL
+  serialization sites use a capped output stream. Exact accepted legacy indented
+  writer bytes remain unchanged. Strict stateful encoding handles split Unicode,
+  rejects malformed UTF-16, honors cancellation and clears pooled scratch.
+- Existing fail-closed duplicate/control-state/lineage validation, row authority,
+  shared serializer options, SQL/schema/procedure/transaction policy and Replay
+  are unchanged. Restore errors stay sanitized; lease protocol retains its
+  InvalidDataException. No payload is truncated, skipped or normalized. See
+  [SQL job payload limits](SQL_JOB_PAYLOAD_LIMITS.md) for rollout and recovery.
+- This is per-value wire-byte admission, NOT a full SQL memory-budget solution.
+  No SequentialAccess change: SqlClient can still buffer LOBs. Single-token
+  serializer scratch, final strings/object graphs, all-job exports, event batches,
+  concurrency and RSS are not bounded. No live SQL performed. Historical rows
+  require approved inventory, compatible configuration and explicit repair;
+  defaults are not measured compatibility/capacity acceptance for a real database.
+- Frozen existing-entry-point suite:34 cases, corrected red21 missing-limit
+  failures/13healthy passes;438 inherited related passes. Initial red24 failures
+  included3 wrong compact-writer fixture expectations. Only independent writer
+  byte expectations were corrected to existing WriteIndented=true before
+  refreezing; no production or inherited test changed through corrected red.
+  Supplemental tests initially produced55rows/4failures: discovery normalized
+  malformed UTF-16 and collapsed a high/low identity, while one lease expectation
+  used the wrong exception type. ASCII labels now construct/independently verify
+  four malformed strings at runtime; the test expects existing InvalidDataException.
+  Supplemental56 tests froze after these corrections, not before implementation.
+  No production relaxation or inherited test edits. All failed attempts retained.
+- Final90new=34frozen+56supplemental and528related pass twice. All33 common red
+  healthy projection labels/hashes remain exact; final46 projections include13
+  new recovery checks and match repeat. All438 inherited target raw names/outcomes/
+  error multiplicities exactly match corrected red. All528 target cases appear
+  in the unchanged canonical full selection, with no extra counting of repeats.
+- Unit6840=6821passed/14failed/5skipped; selected Integration2103=1576passed/
+  527skipped. Subtract only90 separately verified additive rows: every inherited
+  raw name/outcome/error multiplicity exactly matches528. No exclusions, renaming
+  or comparison exceptions. Full suite STILL FAILS; SQL skips are not acceptance.
+- Strict locked/forced restore, Release build, verify-only format,19Gates,
+  actionlint/offline strict zizmor pass. NuGet direct/transitive audit23projects:
+  zero vulnerable rows;23unchanged locks. Python375=371passed/4skipped and local
+  custody54passed. All1319 source inputs match across31 final-phase commands.
+  The42 pre-status command records retain initial/corrected red, failed initial
+  supplemental target and the known full-suite failure as the only nonzero exits.
+  Diagnostic v1 raw hashes/lengths/result multiplicities match; parentSHA/529/1
+  remain SYNTHETIC LOCAL, not hosted provenance. Source-review helper corrected
+  an original-blank-line reconstruction assumption; read-only inspection errors
+  were retained without source changes. Status is the sole post-validation source
+  edit; five post-status checks are required before publication.
+- Protected hashes, denied410/431/458/480/487/488, parked501 Replay privacy and
+  denied507 Developer search are preserved.14inherited Unit failures, hosted505
+  SQL OS31/schema/permission/cleanup/collation and hosted506 account-start blockers
+  remain. Billing cause is not established. No hosted dispatch/rerun/cancel, main
+  change, force/tags/signing/release/deployment, CRM/user SQL, installation,
+  account/permission/billing or TLS/credential/protocol workaround. Only CRM
+  integration is paused; Agent goal remains active/incomplete. One active checkout;
+  generated evidence stays classified in the existing archive, without source
+  snapshots, ZIPs, duplicate checkouts, binary backups or user-file cleanup.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round528 — SQL execution-state restore admission
 
 - Observed 2026-09-08T09:51:17.514526+00:00; source baseline110d67d9 on the existing nondefault branch.
   Three exact insertions (27 added production lines) in SqlServerAgentJobStore:
