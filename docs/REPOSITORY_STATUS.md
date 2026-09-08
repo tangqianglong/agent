@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T04:51:02.038975+00:00).
+Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T05:12:06.286391+00:00).
 
 ## Version storage policy
 
@@ -38,7 +38,70 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round516
+## Latest local verification: round517
+
+Verification observed 2026-09-08T05:12:06.286391+00:00. This revision rejects incomplete and malformed
+Docker inspect observations in the live durable-command capture reconciliation
+and external-cleanup paths. Previously, omitted critical booleans and ExitCode
+could become CLR false/zero defaults and authorize recovery or cleanup rather
+than fail closed. Null inspect/mount/tmpfs shapes could escape typed conflicts;
+nonobject network attachments could pass the name-only check.
+
+- Require explicit HostConfig.Privileged/AutoRemove/ReadonlyRootfs/PublishAllPorts
+  and State.Running/ExitCode observations. JsonRequired enforces presence;
+  existing nonnullable bool/int conversion rejects null and wrong-type values.
+  Correct false/zero values and optional nullable OomKillDisable/Init semantics
+  are preserved. Duplicate-property rejection remains unchanged.
+- Reject null container/volume inspect elements, null mounts/tmpfs options and
+  nonobject network attachments using existing conflict categories. No blanket
+  exception catch, success fallback, identity weakening or cleanup bypass.
+  The unused legacy FindManagedContainerAsync is unchanged and is not counted
+  as production progress. Only DockerCommandCaptureBackend.cs changes behavior.
+- Seventy-five additive cases: executable red75=38passed/37failed against
+  unchanged production; final75passed. Combined targeted163passed twice,
+  including existing execution/capture/runtime-admission contracts. Coverage
+  includes missing/null/miscased/wrong-type fields, malformed shapes, duplicate
+  fields, dangerous flags, valid running/exit0/exit23 and optional-null controls.
+  Rejection checks exact typed outcomes and absence of later run/rm/logs or
+  volume removal. Dispatch-volume rejection happens AFTER result-volume creation
+  and BEFORE container run; it is not a claim of zero prior side effects.
+- The first test build failed with five CS0246 diagnostics due to a missing
+  ActionJournal import. Only that import was added; tests were refrozen before
+  executable red. This compile-only failure is retained, not called a red test
+  run. Existing fixture changes only from sealed to sealed partial; all existing
+  test bodies/assertions are byte-unchanged, and new assertions were not weakened.
+- Full Unit6068=6049passed/14failed/5skipped; selected Integration1532=
+  1005passed/527skipped. Every inherited raw name/outcome/error multiplicity
+  matches round516 exactly; only the75additive rows are separated and verified.
+  No inherited exclusions or remappings. The full suite STILL FAILS.
+  Python375=371passed/4skipped; Windows-local artifact custody54passed.
+- Strict --locked-mode --force restore, Release build, verify-only format,
+  19Gates, actionlint and offline strict zizmor pass. Direct/transitive NuGet
+  audit covers23projects with zero vulnerable rows; all23lockfiles unchanged.
+  All1295source inputs match across31final-phase commands. Replay, protected
+  scopes and diagnostic exporter v1 remain unchanged. Raw TRX hashes, lengths
+  and result multiplicity match the diagnostic projection. parentSHA/517/1 are
+  synthetic local coordinates, NOT hosted provenance. Status-only change and
+  five post-status checks are recorded separately.
+
+Original HTTPS retrieval of dotnet/runtime JsonRequiredAttribute, Docker inspect
+reference and Moby HostConfig succeeded; response hashes/lengths are retained.
+These current upstream sources are not pinned installed-runtime provenance.
+Tests inject fake CLI observations into actual backend entry points: no live
+Docker daemon, sandbox or deployment acceptance was performed. Only the six
+selected scalar observations become required; other native optional semantics
+remain unchanged.
+
+No SQL/live acceptance, infrastructure installation, hosted run inspection/manual
+start/rerun, account-blocker workaround, CRM integration, main merge or deployment.
+No source snapshots, duplicate checkout, backups or user-file cleanup. Reviewed
+nondefault source publication stores progress, not production acceptance.
+Inherited14local failures, hosted SQL CREATE OS31, CHECK/permission failures,
+account startup blocker and all external acceptance remain unresolved.
+
+Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Earlier local verification: round516
 
 Verification observed 2026-09-08T04:51:02.038975+00:00. This revision isolates the bounded Worker
 admission wrapper's own diagnostics. Previously, synchronous logging could

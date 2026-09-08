@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using CodingAgent.Application.Abstractions;
 using CodingAgent.Application.ActionJournal;
@@ -488,7 +489,7 @@ public sealed partial class DockerCommandExecutionBackend
         {
             return CaptureContainerLookup.Conflict("container-inspect-invalid-json");
         }
-        if (inspections is not { Length: 1 })
+        if (inspections is not { Length: 1 } || inspections[0] is null)
             return CaptureContainerLookup.Conflict("container-inspect-cardinality-invalid");
 
         var inspect = inspections[0];
@@ -610,7 +611,7 @@ public sealed partial class DockerCommandExecutionBackend
         var byDestination = new Dictionary<string, DockerCaptureMount>(StringComparer.Ordinal);
         foreach (var mount in mounts)
         {
-            if (string.IsNullOrEmpty(mount.Destination) || !byDestination.TryAdd(mount.Destination, mount))
+            if (mount is null || string.IsNullOrEmpty(mount.Destination) || !byDestination.TryAdd(mount.Destination, mount))
                 return false;
         }
         if (byDestination.Keys.Any(destination =>
@@ -645,7 +646,8 @@ public sealed partial class DockerCommandExecutionBackend
 
     private bool HasExpectedCaptureTmpfs(IReadOnlyDictionary<string, string>? tmpfs)
     {
-        if (tmpfs is null || tmpfs.Count != 1 || !tmpfs.TryGetValue("/tmp", out var options))
+        if (tmpfs is null || tmpfs.Count != 1 || !tmpfs.TryGetValue("/tmp", out var options) ||
+            string.IsNullOrEmpty(options))
             return false;
         var actual = options.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         return ExactSet(
@@ -674,7 +676,8 @@ public sealed partial class DockerCommandExecutionBackend
     private static bool HasExpectedNetworkAttachments(
         DockerCaptureNetworkSettings? settings,
         string expectedNetwork) =>
-        settings?.Networks is { Count: 1 } networks && networks.ContainsKey(expectedNetwork);
+        settings?.Networks is { Count: 1 } networks &&
+        networks.TryGetValue(expectedNetwork, out var endpoint) && endpoint.ValueKind == JsonValueKind.Object;
 
     private static bool IsNullOrEmpty<T>(IReadOnlyCollection<T>? values) => values is null || values.Count == 0;
 
@@ -821,7 +824,7 @@ public sealed partial class DockerCommandExecutionBackend
         {
             return CaptureVolumeLookup.Conflict("result-volume-inspect-invalid-json");
         }
-        if (inspections is not { Length: 1 })
+        if (inspections is not { Length: 1 } || inspections[0] is null)
             return CaptureVolumeLookup.Conflict("result-volume-inspect-cardinality-invalid");
         var inspect = inspections[0];
         if (!string.Equals(inspect.Name, resultVolume, StringComparison.Ordinal) ||
@@ -1193,9 +1196,14 @@ public sealed partial class DockerCommandExecutionBackend
     private sealed record DockerCaptureHostConfig
     {
         public DockerContainerLogConfig? LogConfig { get; init; }
+        // Absence is not evidence of a safe false value; require the native inspect observation.
+        [JsonRequired]
         public bool Privileged { get; init; }
+        [JsonRequired]
         public bool AutoRemove { get; init; }
+        [JsonRequired]
         public bool ReadonlyRootfs { get; init; }
+        [JsonRequired]
         public bool PublishAllPorts { get; init; }
         public bool? OomKillDisable { get; init; }
         public bool? Init { get; init; }
@@ -1236,7 +1244,10 @@ public sealed partial class DockerCommandExecutionBackend
     private sealed record DockerCaptureState
     {
         public string? Status { get; init; }
+        // Do not infer stopped/success from missing runtime observations.
+        [JsonRequired]
         public bool Running { get; init; }
+        [JsonRequired]
         public int ExitCode { get; init; }
         public string? Error { get; init; }
         public string? StartedAt { get; init; }

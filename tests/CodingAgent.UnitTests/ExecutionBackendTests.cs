@@ -10,7 +10,7 @@ using CodingAgent.Infrastructure.Tools;
 
 namespace CodingAgent.UnitTests;
 
-public sealed class ExecutionBackendTests : IDisposable
+public sealed partial class ExecutionBackendTests : IDisposable
 {
     private const string DockerInstanceId = "unit-test-primary";
     private const string DockerContract = "command-execution/docker/v5";
