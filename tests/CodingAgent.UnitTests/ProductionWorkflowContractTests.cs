@@ -2271,6 +2271,7 @@ public sealed class ProductionWorkflowContractTests
             "ci",
             "kubernetes_cluster_admission_artifact_contract.py");
         var boundedProcessRunner = ReadRepositoryFile("tools", "ci", "run_bounded_process.py");
+        var boundedProcessCapture = ReadRepositoryFile("tools", "ci", "bounded_verifier_process.py");
         var staticContract = ReadRepositoryFile("tools", "ci", "validate_kubernetes_production_contract.py");
         var shellLint = ReadRepositoryFile("tools", "ci", "lint_shell_scripts.sh");
         var operatorTlsMaterializer = ReadRepositoryFile("tools", "runtime", "materialize-operator-tls.sh");
@@ -2547,11 +2548,28 @@ public sealed class ProductionWorkflowContractTests
         Assert.Contains("kubernetes_cluster_admission_artifact_contract.py\" fail", clusterGate, StringComparison.Ordinal);
         Assert.Contains("MAX_TIMEOUT_SECONDS = 3600.0", boundedProcessRunner, StringComparison.Ordinal);
         Assert.Contains("TIMEOUT_EXIT_CODE = 124", boundedProcessRunner, StringComparison.Ordinal);
-        Assert.Contains("subprocess.Popen(", boundedProcessRunner, StringComparison.Ordinal);
-        Assert.Contains("stdin=subprocess.DEVNULL", boundedProcessRunner, StringComparison.Ordinal);
-        Assert.Contains("shell=False", boundedProcessRunner, StringComparison.Ordinal);
-        Assert.Contains("process.communicate(timeout=timeout_seconds)", boundedProcessRunner, StringComparison.Ordinal);
-        Assert.Contains("process.kill()", boundedProcessRunner, StringComparison.Ordinal);
+        Assert.Contains("MAX_OUTPUT_BYTES = 4 * 1024 * 1024", boundedProcessRunner, StringComparison.Ordinal);
+        Assert.Contains("CAPTURE_FAILURE_EXIT_CODE = 125", boundedProcessRunner, StringComparison.Ordinal);
+        Assert.Contains("completed = run_bounded(", boundedProcessRunner, StringComparison.Ordinal);
+        Assert.Contains("executable=resolve_native_executable(command[0])", boundedProcessRunner, StringComparison.Ordinal);
+        Assert.Contains("timeout=timeout_seconds", boundedProcessRunner, StringComparison.Ordinal);
+        Assert.Contains("maximum=MAX_OUTPUT_BYTES", boundedProcessRunner, StringComparison.Ordinal);
+        Assert.Contains("return CAPTURE_FAILURE_EXIT_CODE", boundedProcessRunner, StringComparison.Ordinal);
+        Assert.Contains("write_captured(completed.stdout, completed.stderr)", boundedProcessRunner, StringComparison.Ordinal);
+        Assert.Contains("CLEANUP_TIMEOUT_SECONDS = 5.0", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("await asyncio.wait_for(loop.subprocess_exec(", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("stdin=subprocess.DEVNULL", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("shell=False, executable=executable", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("len(data) > self.maximum - len(self.buffers[fd])", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("buffer.clear()", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("self.exited.done() and not self.open_pipes and not self.done.done()", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("deadline = loop.time() + timeout", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("max(0, deadline - loop.time())", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("transport.close()", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("await asyncio.wait_for(asyncio.shield(capture.exited), CLEANUP_TIMEOUT_SECONDS)", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("raise BoundedProcessError(FailureReason.CLEANUP) from None", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("validate_bounded_native_process_contract(", staticContract, StringComparison.Ordinal);
+        Assert.Contains("sources[\"bounded_process_runner\"], sources[\"bounded_process_capture\"]", staticContract, StringComparison.Ordinal);
         Assert.Contains("KUBERNETES_VERSION = \"1.36.0\"", staticContract, StringComparison.Ordinal);
         Assert.Contains("tools/ci/validate_kubernetes_manifests.sh", shellLint, StringComparison.Ordinal);
 

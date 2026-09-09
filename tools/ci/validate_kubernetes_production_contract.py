@@ -52,6 +52,7 @@ KUBERNETES_ARTIFACT_CONTRACT_TEST = "tools/ci/tests/test_kubernetes_artifact_con
 KUBERNETES_CLUSTER_ARTIFACT_CONTRACT = "tools/ci/kubernetes_cluster_admission_artifact_contract.py"
 KUBERNETES_CLUSTER_ARTIFACT_CONTRACT_TEST = "tools/ci/tests/test_kubernetes_cluster_admission_artifact_contract.py"
 BOUNDED_PROCESS_RUNNER = "tools/ci/run_bounded_process.py"
+BOUNDED_PROCESS_CAPTURE = "tools/ci/bounded_verifier_process.py"
 KUBERNETES_CLUSTER_GATE = "tools/ci/validate_kubernetes_cluster_admission.sh"
 KUBERNETES_TARGET_ACCEPTANCE_RUNNER = "tools/ci/run_kubernetes_target_acceptance.py"
 KUBERNETES_TARGET_ACCEPTANCE_REAPER = "tools/ci/reap_kubernetes_target_acceptance_runtimes.py"
@@ -3832,6 +3833,66 @@ def validate_azure_key_vault_overlay_source(root: Path, validator_path: Path) ->
         fail("Azure Key Vault overlay source validator returned an invalid contract result.")
 
 
+def validate_bounded_native_process_contract(runner: str, capture: str) -> None:
+    """Bind the native admission adapter to the real bounded transport boundary.
+
+    Source guards supplement (not replace) real subprocess and mutation tests.
+    Preserve the owned-child/pipe close guarantee, not process-tree containment.
+    """
+    for fragment in (
+        "MAX_TIMEOUT_SECONDS = 3600.0",
+        "MAX_OUTPUT_BYTES = 4 * 1024 * 1024",
+        "CAPTURE_FAILURE_EXIT_CODE = 125",
+        "TIMEOUT_EXIT_CODE = 124",
+        "NOT_FOUND_EXIT_CODE = 127",
+        "UNSAFE_EXECUTABLE_EXIT_CODE = 126",
+        "from .bounded_verifier_process import BoundedProcessError, FailureReason, run_bounded",
+        "from bounded_verifier_process import BoundedProcessError, FailureReason, run_bounded",
+        "if not 0 < timeout_seconds <= MAX_TIMEOUT_SECONDS:",
+        "resolved = shutil.which(command)",
+        "executable = Path(resolved).resolve(strict=True)",
+        'if executable.suffix.casefold() not in (".exe", ".com"):',
+        "raise UnsafeNativeExecutableError",
+        "completed = run_bounded(\n            command,\n            cwd=Path.cwd(),\n            env=dict(os.environ),\n            executable=resolve_native_executable(command[0]),\n            timeout=timeout_seconds,\n            maximum=MAX_OUTPUT_BYTES,\n        )",
+        "except BoundedProcessError as exc:",
+        "if exc.reason is FailureReason.TIMEOUT:",
+        "return TIMEOUT_EXIT_CODE",
+        "return CAPTURE_FAILURE_EXIT_CODE",
+        "return UNSAFE_EXECUTABLE_EXIT_CODE",
+        "return NOT_FOUND_EXIT_CODE",
+        "write_captured(completed.stdout, completed.stderr)",
+        "return completed.returncode if completed.returncode >= 0 else 128 + abs(completed.returncode)",
+    ):
+        require(runner, fragment, "bounded native process adapter")
+    for fragment in (
+        "CLEANUP_TIMEOUT_SECONDS = 5.0",
+        "self.buffers = {1: bytearray(), 2: bytearray()}",
+        "self.open_pipes = {1, 2}",
+        "self.failed = True\n        self.reason = reason\n        for buffer in self.buffers.values():\n            buffer.clear()",
+        "if self.failed:\n            return",
+        "if len(data) > self.maximum - len(self.buffers[fd]):\n            self.reject(FailureReason.OUTPUT_LIMIT)\n            return\n        self.buffers[fd].extend(data)",
+        "if self.exited.done() and not self.open_pipes and not self.done.done():",
+        "deadline = loop.time() + timeout",
+        "await asyncio.wait_for(loop.subprocess_exec(",
+        "lambda: capture, *command, cwd=cwd, env=env,",
+        "stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,",
+        "close_fds=True, creationflags=flags, shell=False, executable=executable), timeout)",
+        "await asyncio.wait_for(asyncio.shield(capture.done), max(0, deadline - loop.time()))",
+        "if capture.failed or capture.transport.get_returncode() is None:\n            raise BoundedProcessError(capture.reason) from None",
+        "bytes(capture.buffers[1]), bytes(capture.buffers[2])",
+        "raise BoundedProcessError(FailureReason.TIMEOUT) from None",
+        "try:\n                    transport.close()\n                finally:\n                    await asyncio.wait_for(asyncio.shield(capture.exited), CLEANUP_TIMEOUT_SECONDS)",
+        "raise BoundedProcessError(FailureReason.CLEANUP) from None",
+        "asyncio.ProactorEventLoop if os.name == \"nt\" else asyncio.new_event_loop",
+        "return runner.run(_run(command, cwd=cwd, env=env, timeout=timeout, maximum=maximum, executable=executable))",
+        "except BoundedProcessError:\n        raise",
+    ):
+        require(capture, fragment, "bounded native process capture")
+    for source in (runner, capture):
+        if "communicate(" in source or "subprocess.Popen(" in source:
+            raise ValueError("bounded native process must not bypass bounded transport capture")
+
+
 def validate(root: Path) -> None:
     deployment_root = root / "deploy/kubernetes"
     paths = {
@@ -3872,6 +3933,7 @@ def validate(root: Path) -> None:
         "cluster_artifact_contract": root / KUBERNETES_CLUSTER_ARTIFACT_CONTRACT,
         "cluster_artifact_contract_test": root / KUBERNETES_CLUSTER_ARTIFACT_CONTRACT_TEST,
         "bounded_process_runner": root / BOUNDED_PROCESS_RUNNER,
+        "bounded_process_capture": root / BOUNDED_PROCESS_CAPTURE,
         "cluster_gate": root / KUBERNETES_CLUSTER_GATE,
         "target_acceptance_runner": root / KUBERNETES_TARGET_ACCEPTANCE_RUNNER,
         "target_acceptance_reaper": root / KUBERNETES_TARGET_ACCEPTANCE_REAPER,
@@ -4562,17 +4624,9 @@ def validate(root: Path) -> None:
             "Kubernetes cluster-admission artifact lifecycle negative tests",
         )
 
-    bounded_process_runner = sources["bounded_process_runner"]
-    for fragment in (
-        "MAX_TIMEOUT_SECONDS = 3600.0",
-        "TIMEOUT_EXIT_CODE = 124",
-        "subprocess.Popen(",
-        "stdin=subprocess.DEVNULL",
-        "shell=False",
-        "process.communicate(timeout=timeout_seconds)",
-        "process.kill()",
-    ):
-        require(bounded_process_runner, fragment, "bounded native process runner")
+    validate_bounded_native_process_contract(
+        sources["bounded_process_runner"], sources["bounded_process_capture"]
+    )
 
     cluster_gate = sources["cluster_gate"]
     cluster_constants = {

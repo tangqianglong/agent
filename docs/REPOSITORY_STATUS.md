@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-09 UTC (round542 comparison observed 2026-09-09T09:32:47.301367+00:00).
+Updated: 2026-09-09 UTC (round543 comparison observed 2026-09-09T10:09:45.603969+00:00).
 
 ## Version storage policy
 
@@ -42,7 +42,77 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round542 - detach catalog cancellation context boundaries
+## Latest local verification: round543 - bound native Gate diagnostics and cleanup
+
+- Baseline aab32e213e8cee6bb3695924dd8b3b2d514afa00 on the existing nondefault
+  codex/sql-fixture-cleanup-reliability branch. The native Kubernetes schema runner
+  used unbounded communicate output and an unbounded second communicate after kill.
+  It now reuses the existing bounded verifier transport rather than a second collector.
+- Stdout and stderr each have a fixed4MiB budget; overflow rejects instead of
+  truncating into success. Partial bytes are never forwarded after a failed run.
+  The deadline covers launch, owned-child exit and both pipe EOFs, with a separate
+  maximum5-second cleanup wait. Parent pipe endpoints close without waiting for
+  descendant EOF. Descendants are not discovered/killed: this is not process-tree
+  containment or a wall-clock guarantee for synchronous OS launch/output consumers.
+- Fixed redacted errors gain typed reasons: timeout remains124, unsafe Windows
+  executable126, missing/start failure127, capture/cleanup failure125. Cleanup
+  failure dominates even prior success/timeout. Exact resolved native executable
+  pinning, original argv, no shell, closed stdin and complete binary output/nonzero
+  exit behavior are preserved. Admission, argument parsing and forwarding function
+  ASTs are unchanged; the shared verifier exception class and fixed message remain.
+- Added30 tests:14 actual capture/reason/pinning/cleanup cases and16 source mutation
+  and full-Gate wiring cases. Both existing workflows discover these test files.
+  The original5 CLI and29 shared engine cases remain byte-identical. Existing11
+  admission cases retain their matrix; only6 mocked cases move to the real adapter
+  boundary and assert its timeout/capacity/pinning inputs. All5 actual Windows cases
+  are unchanged. The old process.kill mutation and C# source assertions are replaced
+  by stronger owned-transport close, total deadline, output bounds and cleanup checks,
+  not removed without equivalents. No test names, exclusions or fail-closed policy
+  are removed. The full repository Gate requires both real implementation sources.
+- Red records are retained: initial13 tests produced6 failure and7 error entries;
+ 16 source cases produced4 failure and12 error entries; the additional cleanup
+  case separately failed. A later actual test exposed WinError32 in its own fixture:
+  the completion marker could appear before the descendant released its Windows cwd.
+  Only that new fixture changed to release cwd before atomic marker publication;
+  every assertion AST is unchanged. The amended fixture still fails against the
+  committed unbounded runner executed in memory, without an extra source copy.
+  Final30/30 pass; the14 behavior cases also pass three further repeated runs.
+- Final full Unit:6848 =6843 Passed/0 Failed/5 NotExecuted. Identical selected
+  Integration filter:2412 =1885 Passed/0 Failed/527 NotExecuted. All9260 raw
+  name/outcome/error multiset rows exactly match round542; no new skips/exclusions.
+  The first broad attempt did have3 failures: one SQL lease cleanup deadline and
+  two canonical JSON allocation assertions. Three isolated repeats of the SQL case
+  and all16 allocation cases pass, as does the final broad run, with those runtime
+  and test files unchanged. Their causes remain unresolved, not fixed or waived.
+- All38 final-plan/supplement commands pass on identical repository inputs: forced
+  locked restore, solution Release build (zero warnings/errors), format verification,
+  broad tests, inherited static Gates, actionlint and strict offline zizmor.
+  Python workflow375 =371 pass/4 skip; native runner/admission16/16; shared engine29/29;
+  Node verifier consumers213/213; full Kubernetes contract/companion matrix544 =543
+  pass/1 unavailable unprivileged-symlink skip. Actual Windows native manifest Gate
+  passes56 strict-schema resources and7 verified payload hashes using the explicit
+  native interpreter and existing checksum-verified tool cache. This is local render,
+  schema and lint evidence, not live cluster admission or acceptance.
+- Fresh NuGet audit covers exactly23 solution projects, direct and transitive, with
+  zero vulnerable rows and no audit errors; all23 dependency locks remain unchanged.
+  Replay stays openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+  All production C# runtime files, including catalog, transport/JSON and formatter,
+  retain their round542 bytes. Upstream documentation retrieval returned no usable
+  content; implementation claims rely on the actual local tests, not presumed docs.
+- Scope limits remain:532 C# NotExecuted rows, the3 initial broad failures requiring
+  diagnosis, other prior platform failures, and all hosted/live production acceptance.
+  No GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR live acceptance, signing, release
+  or deployment occurred. Existing temporary checkout only; no extra source snapshot,
+  version/binary backup, unrelated-user-file deletion or CRM changes. Generated
+  evidence stays in the existing classified archive (round543-bounded-native-capture;
+  final TRX is in the sibling round543-final-native-capture evidence directory as
+  recorded by its actual command). The attempted evidence relocation was denied and
+  not retried. No-local-source migration and the overall production goal remain open.
+
+repository/local contract NOT passed; live production acceptance pending
+
+## Prior local verification: round542 - detach catalog cancellation context boundaries
 
 - Baseline 8bb399e3294fc74c34f72fa4b53bbf6e5b0ba8ba on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. Actual round539 failure messages

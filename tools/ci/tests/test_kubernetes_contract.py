@@ -88,6 +88,7 @@ class KubernetesProductionContractTests(unittest.TestCase):
         "tools/ci/kubernetes-json-schema/v1.36.0-standalone-strict/service-v1.json",
         "tools/ci/kubernetes-json-schema/v1.36.0-standalone-strict/serviceaccount-v1.json",
         "tools/ci/run_bounded_process.py",
+        "tools/ci/bounded_verifier_process.py",
         "tools/ci/validate_kubernetes_cluster_admission.sh",
         "tools/ci/run_kubernetes_target_acceptance.py",
         "tools/ci/run_kubernetes_workspace_csi_lifecycle_acceptance.py",
@@ -5145,11 +5146,11 @@ class KubernetesProductionContractTests(unittest.TestCase):
         self.validate_mutation(
             lambda root: self.replace_once(
                 root,
-                "tools/ci/run_bounded_process.py",
-                "        process.kill()\n",
-                "        pass\n",
+                "tools/ci/bounded_verifier_process.py",
+                "                    transport.close()\n",
+                "                    pass\n",
             ),
-            r"process\.kill",
+            r"transport\.close",
         )
 
     def test_rejects_missing_bounded_schema_timeout_documentation(self) -> None:

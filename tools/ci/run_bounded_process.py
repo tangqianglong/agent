@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
-"""Run one native process without a shell and bound its initial wait."""
+"""Run one native process with bounded binary capture, deadline and cleanup."""
 
 from __future__ import annotations
 
 import argparse
+import os
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
+if __package__:
+    from .bounded_verifier_process import BoundedProcessError, FailureReason, run_bounded
+else:
+    from bounded_verifier_process import BoundedProcessError, FailureReason, run_bounded
+
 MAX_TIMEOUT_SECONDS = 3600.0
+MAX_OUTPUT_BYTES = 4 * 1024 * 1024
+CAPTURE_FAILURE_EXIT_CODE = 125
 TIMEOUT_EXIT_CODE = 124
 NOT_FOUND_EXIT_CODE = 127
 UNSAFE_EXECUTABLE_EXIT_CODE = 126
@@ -72,14 +79,30 @@ def write_captured(stdout: bytes, stderr: bytes) -> None:
 def run(timeout_seconds: float, command: list[str]) -> int:
     executable_name = Path(command[0]).name or "native-process"
     try:
-        process = subprocess.Popen(
+        completed = run_bounded(
             command,
+            cwd=Path.cwd(),
+            env=dict(os.environ),
             executable=resolve_native_executable(command[0]),
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            shell=False,
+            timeout=timeout_seconds,
+            maximum=MAX_OUTPUT_BYTES,
         )
+    except BoundedProcessError as exc:
+        # Never forward partial bytes after timeout, overflow or cleanup failure.
+        if exc.reason is FailureReason.TIMEOUT:
+            print(
+                f"Bounded process timed out after {timeout_seconds:g} seconds: {executable_name}",
+                file=sys.stderr,
+            )
+            return TIMEOUT_EXIT_CODE
+        if exc.reason is FailureReason.NOT_FOUND:
+            print(f"Bounded process executable was not found: {executable_name}", file=sys.stderr)
+            return NOT_FOUND_EXIT_CODE
+        if exc.reason is FailureReason.START:
+            print(f"Bounded process could not start {executable_name}: native launch failure", file=sys.stderr)
+            return NOT_FOUND_EXIT_CODE
+        print("Bounded process failed its bounded capture or cleanup contract.", file=sys.stderr)
+        return CAPTURE_FAILURE_EXIT_CODE
     except UnsafeNativeExecutableError:
         print("Bounded process requires a native Windows executable (.exe or .com).", file=sys.stderr)
         return UNSAFE_EXECUTABLE_EXIT_CODE
@@ -93,20 +116,8 @@ def run(timeout_seconds: float, command: list[str]) -> int:
         )
         return NOT_FOUND_EXIT_CODE
 
-    try:
-        stdout, stderr = process.communicate(timeout=timeout_seconds)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        stdout, stderr = process.communicate()
-        write_captured(stdout, stderr)
-        print(
-            f"Bounded process timed out after {timeout_seconds:g} seconds: {executable_name}",
-            file=sys.stderr,
-        )
-        return TIMEOUT_EXIT_CODE
-
-    write_captured(stdout, stderr)
-    return process.returncode if process.returncode >= 0 else 128 + abs(process.returncode)
+    write_captured(completed.stdout, completed.stderr)
+    return completed.returncode if completed.returncode >= 0 else 128 + abs(completed.returncode)
 
 
 def main(argv: list[str] | None = None) -> int:

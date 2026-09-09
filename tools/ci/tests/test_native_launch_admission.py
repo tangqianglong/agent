@@ -16,14 +16,13 @@ from tools.ci import run_bounded_process as runner
 
 class NativeLaunchAdmissionTests(unittest.TestCase):
     def invoke_mocked(self, resolved: str | None, command: list[str]):
-        process = mock.Mock(returncode=0)
-        process.communicate.return_value = (b"", b"")
+        process = subprocess.CompletedProcess([], 0, b"", b"")
         errors = io.StringIO()
         with (
             mock.patch.object(sys, "platform", "win32"),
             mock.patch.object(shutil, "which", return_value=resolved) as lookup,
             mock.patch.object(Path, "resolve", autospec=True, side_effect=lambda path, **_: path),
-            mock.patch.object(subprocess, "Popen", return_value=process) as launch,
+            mock.patch.object(runner, "run_bounded", return_value=process) as launch,
             contextlib.redirect_stderr(errors),
         ):
             code = runner.run(2, command)
@@ -58,18 +57,19 @@ class NativeLaunchAdmissionTests(unittest.TestCase):
                 lookup.assert_called_once_with("tool")
                 self.assertEqual(resolved, launch.call_args.kwargs["executable"])
                 self.assertIs(command, launch.call_args.args[0])
-                self.assertFalse(launch.call_args.kwargs["shell"])
-                self.assertEqual(subprocess.DEVNULL, launch.call_args.kwargs["stdin"])
-                process.communicate.assert_called_once_with(timeout=2)
+                self.assertEqual(2, launch.call_args.kwargs["timeout"])
+                self.assertEqual(4 * 1024 * 1024, launch.call_args.kwargs["maximum"])
+                self.assertEqual(Path.cwd(), launch.call_args.kwargs["cwd"])
+                self.assertEqual(dict(os.environ), launch.call_args.kwargs["env"])
+                launch.assert_called_once()
 
     def test_checks_canonical_target_not_symlink_suffix(self) -> None:
-        process = mock.Mock(returncode=0)
-        process.communicate.return_value = (b"", b"")
+        process = subprocess.CompletedProcess([], 0, b"", b"")
         with (
             mock.patch.object(sys, "platform", "win32"),
             mock.patch.object(shutil, "which", return_value="apparent-native.exe"),
             mock.patch.object(Path, "resolve", return_value=Path("real-target.cmd")) as canonical,
-            mock.patch.object(subprocess, "Popen", return_value=process) as launch,
+            mock.patch.object(runner, "run_bounded", return_value=process) as launch,
             contextlib.redirect_stderr(io.StringIO()),
         ):
             self.assertEqual(126, runner.run(2, ["apparent-native.exe"]))
@@ -77,15 +77,14 @@ class NativeLaunchAdmissionTests(unittest.TestCase):
         launch.assert_not_called()
 
     def test_resolution_error_fails_closed_without_private_path(self) -> None:
-        process = mock.Mock(returncode=0)
-        process.communicate.return_value = (b"", b"")
+        process = subprocess.CompletedProcess([], 0, b"", b"")
         for error in (PermissionError("private-path"), OSError("private-path"), RuntimeError("private-path")):
             with (
                 self.subTest(error=type(error).__name__),
                 mock.patch.object(sys, "platform", "win32"),
                 mock.patch.object(shutil, "which", return_value="native.exe"),
                 mock.patch.object(Path, "resolve", side_effect=error),
-                mock.patch.object(subprocess, "Popen", return_value=process) as launch,
+                mock.patch.object(runner, "run_bounded", return_value=process) as launch,
                 contextlib.redirect_stderr(io.StringIO()) as output,
             ):
                 self.assertEqual(127, runner.run(2, ["tool", "private-argument"]))
@@ -94,17 +93,18 @@ class NativeLaunchAdmissionTests(unittest.TestCase):
                 self.assertNotIn("private-argument", output.getvalue())
 
     def test_posix_search_and_script_behavior_are_not_rewritten(self) -> None:
-        process = mock.Mock(returncode=0)
-        process.communicate.return_value = (b"", b"")
+        process = subprocess.CompletedProcess([], 0, b"", b"")
         with (
             mock.patch.object(sys, "platform", "linux"),
             mock.patch.object(shutil, "which") as lookup,
-            mock.patch.object(subprocess, "Popen", return_value=process) as launch,
+            mock.patch.object(runner, "run_bounded", return_value=process) as launch,
         ):
             self.assertEqual(0, runner.run(2, ["script-without-extension", "literal&argument"]))
         lookup.assert_not_called()
         self.assertIsNone(launch.call_args.kwargs.get("executable"))
-        process.communicate.assert_called_once_with(timeout=2)
+        self.assertEqual(2, launch.call_args.kwargs["timeout"])
+        self.assertEqual(4 * 1024 * 1024, launch.call_args.kwargs["maximum"])
+        launch.assert_called_once()
 
 
 @unittest.skipUnless(sys.platform == "win32", "Windows batch dispatch boundary")
