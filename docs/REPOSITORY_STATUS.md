@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-09 UTC (round539 comparison observed 2026-09-09T08:10:14.148665+00:00).
+Updated: 2026-09-09 UTC (round540 comparison observed 2026-09-09T08:35:03.371203+00:00).
 
 ## Version storage policy
 
@@ -42,7 +42,57 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round539 - Windows native launch admission
+## Latest local verification: round540 - restore Kubernetes ordering-mutation coverage
+
+- Baseline ba0e727c363a7065ff9ced549b16bd845a7517c4 on the existing nondefault
+  codex/sql-fixture-cleanup-reliability branch. Fixed the round539 Kubernetes test
+  failure: its hard-coded mandatory-SQL step omitted the current step id, TRX logger
+  and diagnostic results directory, so mutation construction failed before validation.
+- The test now swaps complete steps selected by unique names inside the unique
+  test-build-scan job. All step arguments, environment, ids and intervening steps are
+  retained. Missing/duplicate mappings, jobs or steps and reversed/cross-job matches
+  fail before writing. The helper supports the repository's LF, unquoted-name fixture
+  convention; it is test-only, not a general YAML parser or production admission policy.
+- All 528 inherited test names remain. The ordering test's expected rejection is
+  unchanged; only its mutation construction changed. Every other inherited method
+  has an identical AST. Production validator, workflows, C# source, dependencies and
+  protected Replay files are unchanged. No inherited assertion, exclusion or Gate
+  condition was removed or relaxed to obtain green results.
+- 7 additive tests cover complete-block argument drift, job/top-level boundaries,
+  ambiguity/reversal/cross-job rejection, actual validator reachability and false-pass
+  controls. Bypassing only the real manifest-before-SQL comparison is detected by the
+  inherited assertion; an unrelated ValueError cannot satisfy the expected message.
+  Helper-scaffold red kept the old inherited test unchanged: 8 tests, 4 pass/4 fail,
+  including 3 new checks proving the validator was never reached. The frozen helper
+  and additive tests are identical in final green; targeted 8/8 and discovery 7/7 pass.
+- Full Kubernetes source suite: 535/535 pass (528 inherited + 7 additive). All 30
+  final-plan commands pass on identical repository inputs: locked forced restore,
+  52 C# production-workflow tests, 19 inherited static Gates plus Kubernetes static
+  Gate, actionlint, offline strict zizmor, Python workflow contracts 375=371pass/4skip,
+  native runner tests 16/16 and separate verifier tests 29/29. Fresh 23-project NuGet
+  direct/transitive vulnerability audit has zero vulnerable rows; all 23 locks match.
+- The 52 C# result name/outcome/error multisets exactly match round539. The full C#
+  suite was NOT rerun for this test-only repair. Latest full evidence remains round539:
+  Unit 6840=6821pass/14fail/5NotExecuted; selected Integration 2412=1885pass/527NotExecuted.
+  The 14 failures are not fixed or waived by this green targeted validation.
+- The separate Windows native manifest Gate failure from round539 remains unresolved:
+  PowerShell artifact preparation reports a StandardOutputEncoding launch/capture
+  error before the native runner. It was not retried or reclassified as a pass here.
+  Captured-output/post-kill wait bounds, prior native-resource failure causation and
+  actual GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR acceptance also remain open.
+- Delivery is limited to two test files and this status. Source versions belong in
+  GitHub; only the explicitly authorized existing checkout is used temporarily, with
+  evidence/build output classified in the existing archive. No additional source
+  copies/version backups, user-file deletion, Git-metadata deletion retry, CRM work,
+  main/force/tags/signing/release/deployment/manual hosted rerun or environment security
+  setting changes. The zero-local-source migration and overall production goal remain
+  incomplete. Replay remains:
+  openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+
+**repository/local contract NOT passed; live production acceptance pending**
+
+## Previous local verification: round539 - Windows native launch admission
 
 - Baseline ef123897a0249130c730ded8c8c5b12b3fe7a8ee on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. This is an independent launch-admission

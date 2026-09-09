@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import shutil
 import tempfile
 import unittest
@@ -176,6 +177,59 @@ class KubernetesProductionContractTests(unittest.TestCase):
             raise AssertionError(f"Mutation precondition failed for {relative}: sentinel collision")
         text = text.replace(first, sentinel, 1).replace(second, first, 1).replace(sentinel, second, 1)
         path.write_text(text, encoding="utf-8", newline="\n")
+
+    @staticmethod
+    def swap_workflow_steps_once(
+        root: Path, relative: str, job_name: str, first_name: str, second_name: str
+    ) -> None:
+        path = root / relative
+        lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+
+        def reject_precondition(detail: str) -> None:
+            raise AssertionError(f"Mutation precondition failed for {relative}: {detail}")
+
+        jobs_headers = [i for i, line in enumerate(lines) if line == "jobs:\n"]
+        if len(jobs_headers) != 1:
+            reject_precondition("expected exactly one jobs mapping")
+        jobs_start = jobs_headers[0] + 1
+        jobs_end = next(
+            (i for i in range(jobs_start, len(lines)) if re.match(r"[A-Za-z_][\w-]*:", lines[i])),
+            len(lines),
+        )
+        job_headers = [
+            i for i in range(jobs_start, jobs_end)
+            if re.fullmatch(r"  [A-Za-z_][A-Za-z0-9_-]*:\n", lines[i])
+        ]
+        matches = [i for i in job_headers if lines[i] == f"  {job_name}:\n"]
+        if len(matches) != 1:
+            reject_precondition(f"expected exactly one {job_name!r} job")
+        job_start = matches[0]
+        job_end = next((i for i in job_headers if i > job_start), jobs_end)
+
+        def step_span(name: str) -> tuple[int, int]:
+            matches = [
+                i for i in range(job_start + 1, job_end)
+                if lines[i] == f"      - name: {name}\n"
+            ]
+            if len(matches) != 1:
+                reject_precondition(f"expected exactly one {name!r} step in {job_name!r}")
+            start = matches[0]
+            end = next(
+                (i for i in range(start + 1, job_end) if lines[i].startswith("      - ")),
+                job_end,
+            )
+            return start, end
+
+        first_start, first_end = step_span(first_name)
+        second_start, second_end = step_span(second_name)
+        if first_start >= second_start:
+            reject_precondition("steps must be distinct and in the expected initial order")
+        # Swap complete blocks, independent of production validator parsing and step arguments.
+        mutated = (
+            lines[:first_start] + lines[second_start:second_end]
+            + lines[first_end:second_start] + lines[first_start:first_end] + lines[second_end:]
+        )
+        path.write_text("".join(mutated), encoding="utf-8", newline="\n")
 
     def validate_mutation(self, mutation, message: str) -> None:
         with tempfile.TemporaryDirectory() as raw_directory:
@@ -5110,28 +5164,13 @@ class KubernetesProductionContractTests(unittest.TestCase):
         )
 
     def test_rejects_production_manifest_gate_after_full_dotnet_test(self) -> None:
-        manifest_gate = """      - name: Validate Kubernetes v1.36 production manifest contract
-        env:
-          CODING_AGENT_KUBERNETES_TOOL_CACHE: ${{ runner.temp }}/coding-agent-kubernetes-tool-cache
-          CODING_AGENT_KUBERNETES_ARTIFACT_ATTEMPT_ID: ${{ github.run_id }}-${{ github.run_attempt }}-${{ github.job }}
-        run: bash tools/ci/validate_kubernetes_manifests.sh .
-
-"""
-        full_test = """      - name: Run all tests with mandatory SQL integration
-        env:
-          CODING_AGENT_REQUIRE_SQL_TESTS: "true"
-          CODING_AGENT_SQL_TEST_MASTER_CONNECTION: "Server=127.0.0.1,1433;Database=master;User Id=sa;Password=${{ env.SQL_SA_PASSWORD }};Encrypt=false;TrustServerCertificate=true;Connect Timeout=30"
-        run: >-
-          dotnet test CodingAgent.slnx --configuration Release --no-build --no-restore --nologo
-          --logger "console;verbosity=minimal"
-
-"""
         self.validate_mutation(
-            lambda root: self.swap_once(
+            lambda root: self.swap_workflow_steps_once(
                 root,
                 ".github/workflows/production-ci.yml",
-                manifest_gate,
-                full_test,
+                "test-build-scan",
+                "Validate Kubernetes v1.36 production manifest contract",
+                "Run all tests with mandatory SQL integration",
             ),
             "must place.*validate_kubernetes_manifests.*before.*Run all tests with mandatory SQL integration",
         )
