@@ -24,7 +24,7 @@ Successful loading itself does not introduce a new post-load deadline probe.
 
 Retirement uses the existing synchronization, abort and lease cleanup paths: new
 leases are rejected, registered connections are aborted, and held material is not
-disposed until its leases are released. Readiness observes the same provider status.
+disposed until its connection leases and in-flight certificate validations have settled. Readiness observes the same provider status.
 A successfully revalidated bundle can recover admission through the existing reload
 flow; rolling UTC backward alone cannot recover a retired generation.
 
@@ -50,3 +50,29 @@ connection contexts are not live sockets or TLS wire-acceptance evidence.
 
 Main Windows TLS failures and live production acceptance remain separate blockers.
 Repository/local contract NOT passed; live production acceptance pending.
+
+## Leased callback authority (round552)
+
+A lease keeps its certificates alive; it does not preserve authentication authority
+once its generation is superseded, the provider is disposed, or the lease is released.
+The actual leased client-certificate callback now checks current-generation identity,
+lease ownership, provider state and the existing UTC/monotonic acceptance window
+before native chain validation and again before admitting its successful result.
+Delayed reload/readiness polling cannot authorize an expired callback. Same-identity
+successful reload and last-known-good inside the remaining window retain their
+existing behavior. Trust roots, EKU/key-usage/strength checks and chain policy are
+unchanged; retaining an old root never authorizes a new peer after rotation.
+
+Native validation runs outside the provider state lock. A private per-generation
+validation count protects certificates until every admitted validation exits, including
+rejection and exceptions. Rotation, provider disposal and lease release may revoke
+authority while validation is pending; they must not dispose its native certificates.
+A retired generation is disposed only after both its connection leases and validations
+settle. Existing active-lease metrics still count connections, not native validation
+operations. This is not a new native-validation deadline or hard abort guarantee.
+
+The new tests use real locally generated client certificates and the actual leased
+callback, with deterministic completion-clock barriers for retirement/release races.
+Recording Abort calls do not prove a completed wire handshake, socket teardown or
+live acceptance. Keep all existing TLS wire and roots-only tests mandatory. The
+Windows OTLP presentation/roots-only failures are not repaired by this change.

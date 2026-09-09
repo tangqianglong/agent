@@ -247,7 +247,7 @@ internal sealed class AgentOperatorTlsMaterialProvider : IDisposable
             foreach (var generation in _retiredGenerations.ToArray())
             {
                 connections.AddRange(generation.Connections);
-                if (generation.ActiveLeases == 0)
+                if (!generation.HasCustody)
                 {
                     _retiredGenerations.Remove(generation);
                     materialsToDispose.Add(generation.Material);
@@ -354,7 +354,21 @@ internal sealed class AgentOperatorTlsMaterialProvider : IDisposable
         if (_currentGeneration is null)
             return [];
 
-        var expiry = _currentGeneration.Material.EarliestNotAfterUtc;
+        if (IsWithinAcceptanceWindowLocked(_currentGeneration, now))
+            return [];
+
+        _failureReason = now >= _currentGeneration.Material.EarliestNotAfterUtc
+            ? AgentOperatorTlsMaterialFailureReason.Expired
+            : AgentOperatorTlsMaterialFailureReason.Stale;
+        _lastReloadSucceeded = false;
+        var expired = _currentGeneration;
+        _currentGeneration = null;
+        return RetireGenerationLocked(expired);
+    }
+
+    private bool IsWithinAcceptanceWindowLocked(MaterialGeneration generation, DateTimeOffset now)
+    {
+        var expiry = generation.Material.EarliestNotAfterUtc;
         var staleDeadline = _lastSuccessfulValidationUtc is null
             ? DateTimeOffset.MinValue
             : _lastSuccessfulValidationUtc.Value.AddSeconds(_options.MaximumStaleDurationSeconds);
@@ -362,18 +376,67 @@ internal sealed class AgentOperatorTlsMaterialProvider : IDisposable
             ? TimeSpan.MaxValue
             : _timeProvider.GetElapsedTime(_lastSuccessfulValidationTimestamp.Value);
         // UTC deadlines remain authoritative; elapsed time also bounds rollback/freeze.
-        if (now < expiry && now < staleDeadline &&
+        return now < expiry && now < staleDeadline &&
             elapsedSinceValidation >= TimeSpan.Zero &&
-            elapsedSinceValidation < TimeSpan.FromSeconds(_options.MaximumStaleDurationSeconds))
-            return [];
+            elapsedSinceValidation < TimeSpan.FromSeconds(_options.MaximumStaleDurationSeconds);
+    }
 
-        _failureReason = now >= expiry
-            ? AgentOperatorTlsMaterialFailureReason.Expired
-            : AgentOperatorTlsMaterialFailureReason.Stale;
-        _lastReloadSucceeded = false;
-        var expired = _currentGeneration;
-        _currentGeneration = null;
-        return RetireGenerationLocked(expired);
+    private bool IsValidationAuthorizedLocked(
+        AgentOperatorTlsMaterialLease lease,
+        MaterialGeneration generation,
+        ConnectionContext connection,
+        DateTimeOffset now) =>
+        !_disposed && lease.IsOwnedBy(this) &&
+        ReferenceEquals(_currentGeneration, generation) && !generation.Retired &&
+        generation.Connections.Contains(connection) && IsWithinAcceptanceWindowLocked(generation, now);
+
+    private bool ValidateClientCertificate(
+        AgentOperatorTlsMaterialLease lease,
+        MaterialGeneration generation,
+        ConnectionContext connection,
+        X509Certificate2? certificate,
+        X509Chain? peerChain,
+        SslPolicyErrors policyErrors)
+    {
+        var now = _timeProvider.GetUtcNow();
+        lock (_stateSync)
+        {
+            if (!IsValidationAuthorizedLocked(lease, generation, connection, now))
+                return false;
+            // Custody only: a concurrent retirement/release revokes authentication authority
+            // immediately, but must not dispose certificates while native validation uses them.
+            generation.ActiveValidations++;
+        }
+
+        try
+        {
+            // Never hold the provider state lock across native chain construction/validation.
+            if (!generation.Material.ValidateClientCertificate(certificate, peerChain, policyErrors, now))
+                return false;
+
+            var completedNow = _timeProvider.GetUtcNow();
+            lock (_stateSync)
+                return IsValidationAuthorizedLocked(lease, generation, connection, completedNow);
+        }
+        finally
+        {
+            ReleaseValidation(generation);
+        }
+    }
+
+    private void ReleaseValidation(MaterialGeneration generation)
+    {
+        AgentOperatorTlsMaterial? material = null;
+        lock (_stateSync)
+        {
+            generation.ActiveValidations--;
+            if (generation.ActiveValidations < 0)
+                throw new InvalidOperationException("Operator TLS validation custody accounting underflowed.");
+            if (generation.Retired && !generation.HasCustody && _retiredGenerations.Remove(generation))
+                material = generation.Material;
+        }
+
+        material?.Dispose();
     }
 
     private IReadOnlyList<ConnectionContext> RetireGenerationLocked(MaterialGeneration generation)
@@ -388,7 +451,7 @@ internal sealed class AgentOperatorTlsMaterialProvider : IDisposable
     }
 
     private MaterialGeneration? FindUnusedRetiredGenerationLocked() =>
-        _retiredGenerations.FirstOrDefault(static generation => generation.ActiveLeases == 0);
+        _retiredGenerations.FirstOrDefault(static generation => !generation.HasCustody);
 
     private void DisposeUnusedRetiredGenerations()
     {
@@ -397,7 +460,7 @@ internal sealed class AgentOperatorTlsMaterialProvider : IDisposable
         {
             foreach (var generation in _retiredGenerations.ToArray())
             {
-                if (generation.ActiveLeases == 0 && _retiredGenerations.Remove(generation))
+                if (!generation.HasCustody && _retiredGenerations.Remove(generation))
                     materials.Add(generation.Material);
             }
         }
@@ -414,7 +477,7 @@ internal sealed class AgentOperatorTlsMaterialProvider : IDisposable
         AgentOperatorTlsMaterial? material = null;
         lock (_stateSync)
         {
-            if (generation.Retired && generation.ActiveLeases == 0 &&
+            if (generation.Retired && !generation.HasCustody &&
                 _retiredGenerations.Remove(generation))
             {
                 material = generation.Material;
@@ -437,7 +500,7 @@ internal sealed class AgentOperatorTlsMaterialProvider : IDisposable
             if (generation.ActiveLeases < 0 || _activeMaterialLeases < 0)
                 throw new InvalidOperationException("Operator TLS material lease accounting underflowed.");
 
-            if (generation.Retired && generation.ActiveLeases == 0 &&
+            if (generation.Retired && !generation.HasCustody &&
                 _retiredGenerations.Remove(generation))
             {
                 material = generation.Material;
@@ -518,6 +581,8 @@ internal sealed class AgentOperatorTlsMaterialProvider : IDisposable
         public HashSet<ConnectionContext> Connections { get; } =
             new(ReferenceEqualityComparer.Instance);
         public int ActiveLeases { get; set; }
+        public int ActiveValidations { get; set; }
+        public bool HasCustody => ActiveLeases != 0 || ActiveValidations != 0;
         public bool Retired { get; set; }
     }
 
@@ -545,12 +610,12 @@ internal sealed class AgentOperatorTlsMaterialProvider : IDisposable
             SslPolicyErrors policyErrors)
         {
             var owner = Volatile.Read(ref _owner);
-            return owner is not null && _generation.Material.ValidateClientCertificate(
-                certificate,
-                peerChain,
-                policyErrors,
-                owner._timeProvider.GetUtcNow());
+            return owner is not null && owner.ValidateClientCertificate(
+                this, _generation, _connection, certificate, peerChain, policyErrors);
         }
+
+        internal bool IsOwnedBy(AgentOperatorTlsMaterialProvider owner) =>
+            ReferenceEquals(Volatile.Read(ref _owner), owner);
 
         public void Dispose() =>
             Interlocked.Exchange(ref _owner, null)?.Release(_generation, _connection);

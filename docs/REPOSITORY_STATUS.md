@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-09 UTC (round551 expanded comparison observed 2026-09-09T14:57:24.107806+00:00).
+Updated: 2026-09-09 UTC (round552 final comparison observed 2026-09-09T15:57:58.478280+00:00).
 
 ## Version storage policy
 
@@ -42,7 +42,65 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round551 - conservative SQL mixed-error retry admission
+## Latest local verification: round552 - operator TLS leased callback authority
+
+- Baseline50a164fde6c39f9700ac8fc470acb1741cd0f323 on the existing nondefault
+  codex/sql-fixture-cleanup-reliability branch. A retained lease previously called
+  material validation directly even after generation retirement/provider disposal
+  or expiry of the UTC/monotonic stale budget while background polling was delayed.
+  Keeping certificates alive and initiating connection Abort are not authentication
+  authority. Require a live owned lease on the current non-retired generation,
+  non-disposed provider and the existing acceptance window before native validation
+  and again before accepting its successful result.
+- Native chain work remains outside the provider state lock. Each admitted validation
+  holds private per-generation custody until its finally block settles; every retired
+  disposal path now waits for both connection leases and active validations. Multiple
+  validations cannot share one release. These private counts grant no authority and
+  do not change the existing connection lease metric. Trust roots, chain/EKU/key-usage/
+  strength policy, reason precedence, deadlines, reload diagnostics and Abort behavior
+  are unchanged. No new native-validation timeout or physical Abort guarantee is added.
+- New30 authority cases were frozen before implementation: compiled baseline10 Passed/
+  20 Failed. New6 custody cases were separately frozen: baseline3 Passed/3 Failed.
+  Final36 passed; both files and all existing tests/assertions/deadlines remain byte-
+  unchanged. Real generated X509 certificates exercise the actual leased callback.
+  Clock barriers pause at the successful completion boundary; recording Abort contexts
+  and managed callbacks are not live handshake, revocation or exploitability evidence.
+- Five compiled runtime mutants were caught with11/5/6/4/2 failures: removed completion
+  check, retired/disposed authority, missing deadline check, early certificate disposal
+  and coalesced custody release. Preflight retained a71-case Gate run with70 pass/1 fail:
+  extraction had removed the existing test_stale_not_relaxed mutation target. Restore
+  the semantically equivalent single-read expiry local, not the test. Exact inverse
+  replacement reproduces the prior provider hash. Rerun all71 Gate tests and all five
+  compiled mutants on corrected source; final71 pass, mutants again11/5/6/4/2 failures,
+  restored36 pass. All initial receipts are retained; no source/binary backups.
+- Final35-command matrix on one source inventory has34 successes and1 failure, NOT
+  35/35: selected .NET9704 =9152 Passed/532 NotExecuted/20 Failed. Exact raw test-name,
+  outcome, error-message and stack rows equal the union of prior9456 and expanded248
+  TLS/wire rows. Original HEAD's212 existing TLS rows (192 Passed/20 Failed) are
+  unchanged, plus36 new Passed. All20 mandatory Windows OTLP failures remain visible:
+  16 ActualTls12ClientCertificateMessageContainsEverySuppliedIssuer cases and4
+  ActualFactoryAuthenticatesToIndependentRootsOnlyPeer cases. This change neither
+  causes nor repairs those reproduced baseline results; do not suppress them or
+  call the selected solution test command successful.
+- Operator-focused144 passed. Each fixed SQL repeat has161 =157 Passed/4 NotExecuted.
+  Workflow375 =371 passed/4 skipped; operator TLS Gate tests71 passed. Locked restore,
+  Release build, format, direct/transitive NuGet audit, relevant policy Gates and
+  actionlint/zizmor passed. NuGet23 projects report zero vulnerable rows; all23 locks
+  unchanged. Skips and unchanged failures are not acceptance evidence.
+- Replay remains openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+  Classified evidence: gate-and-test-evidence/round552-operator-tls-validation-authority-20260909.
+  FINAL-RESULT-COMPARISON-UNSEALED.json qualifies the final corrected source. Microsoft
+  callback documentation and dotnet/aspnetcore Kestrel source were fetched read-only
+  with HTTP200 and retained hashes; they provide API/design context, not live acceptance.
+- Historical round543 one-second release-phase timeout is NOT causally repaired.
+  No new hosted CI conclusion or live GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR
+  acceptance. Existing temporary checkout and Git metadata remain; no-local-source
+  migration is incomplete. No main update, signing, release, image publication,
+  deployment, installs, additional source copies, deletions or CRM changes.
+  Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round551 - conservative SQL mixed-error retry admission
 
 - Baseline5824fb84dc700663d0df714c5f94ee224f755eea on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. The default SQL deadlock detector

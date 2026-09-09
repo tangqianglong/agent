@@ -9,7 +9,9 @@ from pathlib import Path
 from validate_cold_telemetry_process_policy import read
 from validate_telemetry_pipeline_health_policy import _shutdown_tokens
 
-REVIEWED = {'src/CodingAgent.Api/Security/AgentOperatorTlsMaterialProvider.cs': '01d40e34d39f176f1a7abc47c003e74fcef5cf4b032f1c6bfdc40463ca304bbd', 'src/CodingAgent.Api/Observability/AgentOperatorTlsRotationMetrics.cs': '42414eec938c0dc7ade3493d6d54a07b2e17243d8c22c0e0ac1ec36d01c69f38', 'tests/CodingAgent.IntegrationTests/OperatorTlsDiagnosticFaultTests.cs': 'fa4d0665f068d95e4ac77b0a7a6707b4d4d931873bad1401250ee47bf60293d3', 'tests/CodingAgent.IntegrationTests/AgentOperatorTlsRotationTests.cs': '4191a724b4278005c2adae0ff2d9eb1a7031f24595bde40645e886540eeebee4', 'tests/CodingAgent.IntegrationTests/OperatorTlsMetricIsolationTests.cs': 'f700030677491dde8e00d786fd3f629d781af7da9c0281ad9f11219935b046f4', 'src/CodingAgent.Api/Observability/AgentOperatorTlsLogDispatcher.cs': '158fb0c51d231058273056bccc716459df04826677f32b7479761d8c09b04a93', 'tests/CodingAgent.IntegrationTests/OperatorTlsLogIsolationTests.cs': '8d5ca98fb0f79addcf4dd23296a198c436b25dddda8b1870f8058689173e6a10'}
+REVIEWED = {'src/CodingAgent.Api/Security/AgentOperatorTlsMaterialProvider.cs': 'd575da7e9ccff3bded2708e2207938529c2dc28062093caeaae24449d853ad16', 'src/CodingAgent.Api/Observability/AgentOperatorTlsRotationMetrics.cs': '42414eec938c0dc7ade3493d6d54a07b2e17243d8c22c0e0ac1ec36d01c69f38', 'tests/CodingAgent.IntegrationTests/OperatorTlsDiagnosticFaultTests.cs': 'fa4d0665f068d95e4ac77b0a7a6707b4d4d931873bad1401250ee47bf60293d3', 'tests/CodingAgent.IntegrationTests/AgentOperatorTlsRotationTests.cs': '4191a724b4278005c2adae0ff2d9eb1a7031f24595bde40645e886540eeebee4', 'tests/CodingAgent.IntegrationTests/OperatorTlsMetricIsolationTests.cs': 'f700030677491dde8e00d786fd3f629d781af7da9c0281ad9f11219935b046f4', 'src/CodingAgent.Api/Observability/AgentOperatorTlsLogDispatcher.cs': '158fb0c51d231058273056bccc716459df04826677f32b7479761d8c09b04a93', 'tests/CodingAgent.IntegrationTests/OperatorTlsLogIsolationTests.cs': '8d5ca98fb0f79addcf4dd23296a198c436b25dddda8b1870f8058689173e6a10'}
+REVIEWED.update({'tests/CodingAgent.IntegrationTests/OperatorTlsValidationAuthorityTests.cs': '161f7a9d2720337fd102ba27d87a299909a0ea62c76dd0427e33167322ae098c', 'tests/CodingAgent.IntegrationTests/OperatorTlsValidationCustodyTests.cs': '9632eeeb3addd6d80038cd92830f8983b5b91b38626830cb952af949ba8d7b60'})
+
 DOC = "docs/operations-runbook.md"
 REQUIRED = (
     "Operator TLS diagnostic fault containment",
@@ -35,6 +37,11 @@ REQUIRED = (
     "this bounds item count, not exception-object byte size",
     "coding_agent.operator_tls.log.dropped",
     "coding_agent.operator_tls.log.faulted",
+    "Operator TLS leased callback authority",
+    "Retained certificates are custody, not authentication authority",
+    "UTC and monotonic deadline checks run at validation admission and completion",
+    "The state lock is not held across native chain validation",
+    "Connection lease counts do not include private validation custody",
 )
 
 

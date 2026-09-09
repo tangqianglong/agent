@@ -5296,3 +5296,30 @@ Both Windows PowerShell and Bash gate entrypoints use this environment root. The
 The test reader still validates the repository source root, requires the selected artifact and gate-status files, checks the schema and passed state, exactly one matching record, positive length and SHA-256, and rereads gate status to detect a changing publication. For a configured external root it additionally requires the producing attempt ID and rejects directory/file reparse points; missing evidence or a wrong attempt cannot select stale repository output. Existing workflow defaults and mandatory artifact contracts remain intact. Logical `artifacts/kubernetes/...` labels in toolchain evidence name artifact roles; the physical location is the explicitly configured parent, and gate-status binds the actual child files.
 
 A successful local render/schema/lint gate is not live Kubernetes admission, CSI, network-policy, SQL, or production rollout acceptance. Current stage: repository/local contract NOT passed; live production acceptance pending.
+
+
+### Operator TLS leased callback authority
+
+Retained certificates are custody, not authentication authority. The leased
+client-certificate callback requires a live, unreleased lease on the current
+non-retired generation and a non-disposed provider. UTC and monotonic deadline checks run at validation admission and completion.
+A delayed reload loop cannot grant a stale callback; rotation or disposal racing a
+successful native chain result must reject it. Same-identity successful revalidation
+and last-known-good within the existing budget remain supported. Trust roots and
+certificate validation policy are unchanged.
+
+The state lock is not held across native chain validation. Each admitted validation
+retains its own private material custody until its finally block settles. Retiring or
+releasing a connection does not dispose certificates still in use by any validation.
+Connection lease counts do not include private validation custody; zero connection
+leases alone therefore does not prove physical native validation settlement. No new
+queue, retry, native validation timeout or connection-abort completion guarantee is
+introduced. Existing retirement/cleanup failures remain authoritative.
+
+Run the existing operator TLS lifecycle/wire controls plus
+OperatorTlsValidationAuthorityTests and OperatorTlsValidationCustodyTests. Managed
+callback and deterministic race tests are not live handshake or revocation receipts.
+Keep the 16 raw TLS1.2 presentation tests and four independent roots-only peer tests
+mandatory even when Windows failures are reproduced on the unchanged baseline.
+Do not suppress them or reclassify failures as acceptance. Repository/local contract
+NOT passed; live production acceptance pending.
