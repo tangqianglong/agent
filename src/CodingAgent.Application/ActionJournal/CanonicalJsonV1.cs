@@ -49,7 +49,7 @@ public static class CanonicalJsonV1
 
     /// <summary>
     /// Counts exact canonical UTF16 characters before allocating the final canonical output.
-    /// The typed value is serialized once; the intermediate JsonElement is not memory-bounded.
+    /// The typed value is serialized at most once; the general intermediate JsonElement is not memory-bounded.
     /// Oversized values still undergo full canonical validation, preserving rejection errors.
     /// </summary>
     public static bool TrySerializeWithinCharacterLimit<T>(
@@ -59,6 +59,24 @@ public static class CanonicalJsonV1
         out long characterCount)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(maximumCharacters);
+        // Only these static types use the built-in scalar string converter. A string
+        // passed as IEnumerable<char>, for example, must retain its array semantics.
+        // Malformed UTF16 must pass through the serializer's replacement behavior first.
+        if ((typeof(T) == typeof(string) || typeof(T) == typeof(object)) &&
+            value is string text && text.Length > maximumCharacters && IsWellFormedUtf16(text))
+        {
+            var scalarCounter = new CanonicalCharacterCounter();
+            scalarCounter.AddString(NormalizeString(text));
+            if (scalarCounter.Count > maximumCharacters)
+            {
+                // Reject without renting UTF8 serialization/unescaping buffers or decoding
+                // a second copy of the immutable input. Normalization still allocates as needed.
+                characterCount = scalarCounter.Count;
+                canonical = null;
+                return false;
+            }
+        }
+
         using var document = JsonSerializer.SerializeToDocument(value, SerializerOptions);
         var element = document.RootElement;
         var counter = new CanonicalCharacterCounter();
@@ -72,6 +90,18 @@ public static class CanonicalJsonV1
         if (output.Length != characterCount)
             throw new JsonException("Canonical character count does not match canonical output.");
         canonical = output;
+        return true;
+    }
+
+    private static bool IsWellFormedUtf16(ReadOnlySpan<char> value)
+    {
+        for (var index = 0; index < value.Length; index++)
+        {
+            if (!char.IsSurrogate(value[index])) continue;
+            if (!char.IsHighSurrogate(value[index]) || index + 1 >= value.Length ||
+                !char.IsLowSurrogate(value[index + 1])) return false;
+            index++;
+        }
         return true;
     }
 
@@ -114,9 +144,38 @@ public static class CanonicalJsonV1
     }
 
     internal static string NormalizeString(string value) =>
-        value.Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Replace('\r', '\n')
-            .Normalize(NormalizationForm.FormC);
+        NormalizeLineEndings(value).Normalize(NormalizationForm.FormC);
+
+    private static string NormalizeLineEndings(string value)
+    {
+        var firstCarriageReturn = value.IndexOf('\r');
+        if (firstCarriageReturn < 0) return value;
+
+        var length = value.Length;
+        for (var index = firstCarriageReturn; index + 1 < value.Length; index++)
+        {
+            if (value[index] != '\r' || value[index + 1] != '\n') continue;
+            length--;
+            index++;
+        }
+
+        // Allocate only the replacement text, not a growing pooled index array for
+        // every CRLF match. Preserve v1's CRLF/CR-only rules, not Unicode line breaks.
+        return string.Create(length, value, static (destination, source) =>
+        {
+            var written = 0;
+            for (var index = 0; index < source.Length; index++)
+            {
+                var character = source[index];
+                if (character == '\r')
+                {
+                    character = '\n';
+                    if (index + 1 < source.Length && source[index + 1] == '\n') index++;
+                }
+                destination[written++] = character;
+            }
+        });
+    }
 
     private static JsonSerializerOptions CreateSerializerOptions()
     {

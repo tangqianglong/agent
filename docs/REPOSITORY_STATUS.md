@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-09 UTC (round545 comparison observed 2026-09-09T11:44:49.827559+00:00).
+Updated: 2026-09-09 UTC (round546 comparison observed 2026-09-09T12:08:50.152423+00:00).
 
 ## Version storage policy
 
@@ -42,7 +42,73 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round545 - inherited-pipe fixture launch cwd ownership
+## Latest local verification: round546 - rejected canonical string allocation
+
+- Baseline c2acfa17e98e8b0ca5b24a4e9b338abaa44aaa53 on the existing nondefault
+  codex/sql-fixture-cleanup-reliability branch. The unchanged-source focused90
+  tests passed; this did not erase round543's newlines/nfc300000 allocation failures.
+  Isolated-process warm/held-pool comparisons reproduce a mechanism for both:
+  warm allocation about1800000 bytes versus9157248 (newlines) and4963016 (nfc)
+  under retained UTF8 buffers, exceeding unchanged4290296/3120358 ceilings.
+  Separate fresh stage-only probes attribute the extra allocations to serialization
+  and JSON unescaping. The historical round543 per-rent traces were not captured;
+  these controlled reproductions are not a reconstruction of those exact executions.
+- Rejection of well-formed, statically string/object scalar inputs can now count
+  normalized text without serializing/decoding an intermediate UTF8 DOM. Other
+  static types (including string-as-enumerable), malformed UTF16, admitted values,
+  DTOs and caller-owned documents retain the original frozen-document pipeline.
+  Negative limits, exact escaped UTF16 counts and full validation remain intact.
+- A deliberately stronger byte/char/int pool contrast exposed an incomplete first
+  fix: newlines still allocated4793616 >4290296 because CRLF replacement rented
+  growing match-index arrays. This failure is retained. CRLF/CR-only normalization
+  now calculates exact replacement length and fills one string before unchanged
+  NFC normalization; Unicode line separators are not broadened into line breaks.
+  This also removes those index rentals from nested strings/property names/paths.
+-34 frozen-before-fix regression tests passed. The first27 on the original code
+  produced18 failures/9 passes (all16 UTF8-rent guards and both300000 allocation
+  guards failed); the subsequent7 on the incomplete first fix produced2 failures/
+  5 passes. Real-rent positive controls prevent a disabled observer passing silently.
+  Coverage includes all UTF16 code units, sampled surrogate pairs, all short CR/LF
+  combinations with Unicode/error contrasts, static interfaces, exact boundaries,
+  normalization shortening, retained pools and nested getter-once semantics.
+  Three separate source mutants (static-type guard, UTF16 guard, NFC omission) were
+  rejected by the tests; source was restored without source/binary backups.
+  Every pre-existing test source file and both new tests' frozen hashes are unchanged.
+- Final plain byte-pool-pressure probes allocate600048 bytes for newlines and600144
+  for nfc. With all three relevant pool types retained, allocation is600048 and
+  2697320 respectively, still below the same4290296 and3120358 reference ceilings.
+  All eight final plain/instrumented probes preserve count, rejection and null output.
+  These are synchronous managed-allocation observations, not a bound on arbitrary
+  DTOs, general DOMs, input normalization, process memory or concurrent RSS. Diagnostic
+  post-admission stage fields measure the retained reference pipeline, not the new
+  production newline helper; the bounded field invokes actual production code.
+- The final frozen37-command matrix passed37/37 on one unchanged source inventory:
+  locked restore, Release build, format verification, full selected .NET tests,
+  direct/transitive audit, workflow contracts and relevant CI/Replay/admission Gates,
+  actionlint/zizmor, two fixed canonical repeats and eight allocation probes.
+  A preparatory wildcard-import alias error occurred before matrix creation/run;
+  its FileNotFoundError record is retained. It changed no source and no prior result
+  was overwritten. Expected red/mutation failures and the incomplete first fix are
+  not represented as an all-green development history.
+- Selected .NET:9294 results =8762 Passed/532 NotExecuted. Unit6882 =6877 Passed/
+  5 NotExecuted; Integration2412 =1885 Passed/527 NotExecuted. All9260 original
+  raw name/outcome/error rows match round545 exactly, plus34 new Passed rows.
+  Complete canonical scope273/273 passed, and both fixed repeats passed273/273.
+  Workflow375 =371 passed/4 skipped. NuGet23 projects have zero reported vulnerable
+  direct/transitive rows; all23 lockfiles and audit fail-closed settings are unchanged.
+- Replay is unchanged: openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+  No SQL, workflow, dependency, permission or deployment configuration was changed.
+  The round543 SQL lease-cleanup timeout still lacks a causal repair; later passing
+  runs do not close it. Real GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR acceptance
+  and the no-local-source migration remain incomplete. Existing checkout/.git remain;
+  no CRM/unproven user files, new checkouts, source ZIPs, version or binary backups.
+- Evidence is classified under
+  F:\kakou-agent-generated-archive-20260902\gate-and-test-evidence\round546-canonical-root-string-admission-20260909;
+  ordinary work notes remain in the matching organization-reports directory.
+- Overall status: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Prior local verification: round545 - inherited-pipe fixture launch cwd ownership
 
 - Baseline 6f0ac8304eb361227b27287b04da77b1bc002e58 on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. The two Windows inherited-pipe
