@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-09 UTC (round540 comparison observed 2026-09-09T08:35:03.371203+00:00).
+Updated: 2026-09-09 UTC (round541 comparison observed 2026-09-09T09:10:25.880149+00:00).
 
 ## Version storage policy
 
@@ -42,7 +42,64 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round540 - restore Kubernetes ordering-mutation coverage
+## Latest local verification: round541 - explicit Windows Gate interpreter selection
+
+- Baseline 1ff9bdeced163cc5e6cf42d269cd0e131e200ec8 on the existing nondefault
+  codex/sql-fixture-cleanup-reliability branch. Local isolation exposed Win32 error8
+  behind round539's PowerShell StandardOutputEncoding startup failure. Of six prior
+  environment overrides, only PATH reproduced it. Parent PATH inputs32000/32434
+  produced successful native capture, while32564 produced the failure; effective
+  child PowerShell PATH lengths were32090/32524/32654 respectively. This is local
+  causal evidence, not a universal OS limit or proof about all earlier native errors.
+- The Windows manifest Gate accepts optional -PythonExecutable with a fully qualified
+  native .exe file. It pins the canonical file/final symlink target, rejects missing,
+  non-native or relative explicit targets without fallback, and never changes PATH.
+  Omit the option to retain the original python.exe lookup. Explicit interpreter
+  selection avoids prepending a venv to an already oversized inherited PATH.
+- The production change is exactly one parameter, one resolver and one assignment.
+  Reversing those edits reproduces the committed script byte-for-byte. Every existing
+  validator, workflow, inherited Python/C# test, tool/schema hash and dependency lock
+  is unchanged; no Gate/assertion was removed or relaxed.
+- 9 frozen additive Windows tests cover binding/callsite, actual native invocation
+  with literal metacharacters, no-PATH-lookup/no-mutation explicit selection, default
+  lookup, invalid/missing/directory/script rejection and path canonicalization.
+  Baseline tests rejected the missing resolver. Final: 8 pass/1 skip; real symlink
+  creation is unavailable without extra privileges, so that test remains skipped.
+  No permission change or claim that real symlink behavior was exercised.
+- The actual Windows Gate passed using the explicit interpreter and unchanged
+  inherited PATH, verified cached tool hashes, both deployment renders, security lint
+  and strict schema validation: 56 valid/0 invalid/0 errors/0 skipped. All7 artifact
+  payload hashes/lengths and the passed attempt were verified. A separate invocation
+  with a .cmd target failed before interpreter fallback or artifact preparation;
+  its marker was absent and the previous artifact files remained unchanged.
+- Retained setup failure: the first explicit-interpreter Gate reached the real
+  artifact validator but rejected a missing external output-root directory. Only
+  after creating that verified archive child was a distinct attempt run successfully.
+  A negative-control review initially mismatched PowerShell display line wrapping;
+  the same raw rejection was then verified without a Gate rerun or source change.
+- Full Kubernetes source suite: 544 total = 543 pass/1 skip (all535 inherited pass).
+  Targeted C# ProductionWorkflowContractTests: 52/52 pass; raw name/outcome/error rows
+  exactly match round540. All31 final-plan commands pass on identical source inputs.
+  Python workflow contracts: 375 = 371 pass/4 skip; native runner/admission16/16 and
+  separate bounded-verifier29/29 pass. Existing static Gates, actionlint and strict
+  offline zizmor pass. Fresh forced locked restore and23-project direct/transitive
+  NuGet vulnerability audit pass with zero vulnerable rows; all23 locks unchanged.
+- Scope limits: full C# suites were not rerun. Latest full round539 evidence remains
+  Unit6840 = 6821 Passed/14 Failed/5 NotExecuted and selected Integration2412 =
+  1885 Passed/527 NotExecuted. The14 failures are not fixed or waived. This round
+  addresses the supported explicit-interpreter invocation, not every possible
+  environmental launch failure; earlier native-resource failure causes remain open.
+  Native capture buffers and the post-kill wait also remain unbounded.
+- Replay remains openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+  Protected model-catalog/formatter source hashes are unchanged. No signing, release,
+  deployment, hosted rerun or live GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR
+  production acceptance was performed. The temporary-checkout migration limitation
+  above remains; no extra local source copy or user-file deletion was made.
+
+repository/local contract NOT passed; live production acceptance pending
+
+## Prior local verification: round540 - restore Kubernetes ordering-mutation coverage
 
 - Baseline ba0e727c363a7065ff9ced549b16bd845a7517c4 on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. Fixed the round539 Kubernetes test

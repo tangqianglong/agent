@@ -3,7 +3,9 @@ param(
     [Parameter(Position = 0)]
     [string]$RepositoryRoot = ".",
     [string]$ToolCacheDirectory = $env:CODING_AGENT_KUBERNETES_TOOL_CACHE,
-    [string]$ArtifactAttemptId = $env:CODING_AGENT_KUBERNETES_ARTIFACT_ATTEMPT_ID
+    [string]$ArtifactAttemptId = $env:CODING_AGENT_KUBERNETES_ARTIFACT_ATTEMPT_ID,
+    # Select a venv/toolchain without prepending or otherwise mutating PATH.
+    [string]$PythonExecutable = ""
 )
 
 Set-StrictMode -Version Latest
@@ -23,6 +25,37 @@ $KUBE_LINTER_WINDOWS_AMD64_SHA256 = "8b0ccf51f18ab786fdcdede55046afc701a75c75122
 
 function Fail([string]$Message) {
     throw "Kubernetes production manifest gate failed: $Message"
+}
+
+function Resolve-PythonExecutable {
+    param([string]$RequestedPath)
+
+    if ([string]::IsNullOrEmpty($RequestedPath)) {
+        return (Get-Command python.exe -ErrorAction Stop).Source
+    }
+    if (-not [System.IO.Path]::IsPathFullyQualified($RequestedPath)) {
+        Fail "explicit Python executable must be a fully qualified path"
+    }
+
+    # Resolve the supplied file itself, never fall back to a PATH candidate.
+    # Validate the final symlink target, not just an apparent .exe suffix.
+    try {
+        $target = Get-Item -LiteralPath $RequestedPath -ErrorAction Stop
+        if ($target -is [System.IO.FileInfo]) {
+            $linkTarget = $target.ResolveLinkTarget($true)
+            if ($null -ne $linkTarget) {
+                $target = $linkTarget
+            }
+        }
+    }
+    catch {
+        Fail "explicit Python executable must identify an accessible native .exe file"
+    }
+    if ($target -isnot [System.IO.FileInfo] -or -not $target.Exists -or
+        -not $target.Extension.Equals(".exe", [System.StringComparison]::OrdinalIgnoreCase)) {
+        Fail "explicit Python executable must identify an accessible native .exe file"
+    }
+    return $target.FullName
 }
 
 function Invoke-CheckedNative {
@@ -226,7 +259,7 @@ try {
     New-Item -ItemType Directory -Path $toolsDirectory | Out-Null
 
     $curl = (Get-Command curl.exe -ErrorAction Stop).Source
-    $python = (Get-Command python.exe -ErrorAction Stop).Source
+    $python = Resolve-PythonExecutable -RequestedPath $PythonExecutable
 
     $artifactPrepareArguments = @(
         (Join-Path $repositoryRootPath "tools/ci/kubernetes_artifact_contract.py"),
