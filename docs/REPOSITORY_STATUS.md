@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T14:29:07.174189+00:00).
+Updated: 2026-09-09 UTC (round539 comparison observed 2026-09-09T08:10:14.148665+00:00).
 
 ## Version storage policy
 
@@ -8,7 +8,10 @@ Updated: 2026-09-08 UTC (latest local verification observed 2026-09-08T14:29:07.
 - The requested end state is no local source copies. It is NOT achieved: one
   active checkout and Git metadata currently remain. This is an explicitly
   incomplete migration, not permission to keep local versions indefinitely.
-  Do not create per-round source snapshots, duplicate version directories,
+  On 2026-09-09 the user explicitly authorized temporary editing/testing in the
+  existing checkout and GitHub synchronization. This does not authorize additional
+  source copies or indefinite retention. Do not retry the policy-denied Git-metadata
+  deletion. Do not create per-round source snapshots, duplicate version directories,
   source ZIPs, or binary backups. Do not delete unproven user-owned files.
 - Keep generated build output, caches, test evidence, and ordinary work notes
   classified in the existing generated-output archive, not in source commits.
@@ -39,7 +42,63 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round538 — candidate rejected and withdrawn
+## Latest local verification: round539 - Windows native launch admission
+
+- Baseline ef123897a0249130c730ded8c8c5b12b3fe7a8ee on the existing nondefault
+  codex/sql-fixture-cleanup-reliability branch. This is an independent launch-admission
+  fix, not a reintroduction of round538's rejected bounded-output implementation.
+- Windows command lookup now resolves the existing canonical target, admits only
+  case-insensitive .exe/.com paths, and pins that exact path in the actual Popen
+  executable parameter. Batch/script targets return126 before launch with a fixed
+  redacted diagnostic. Missing/OS errors retain127; initial timeout retains124.
+  Original argv, shell=False, DEVNULL, and actual Popen/communicate/kill contracts
+  remain; POSIX search behavior is not rewritten. This is not a process sandbox,
+  executable trust verification, filesystem-race closure or interpreter prohibition.
+- 11 additive tests plus 5 inherited runner tests pass 16/16. Actual workflow-style
+  discovery passes11/11 without workflow edits. Native Windows fixtures cover real
+  batch rejection, PATH selection, native launches and literal shell metacharacters;
+  symlink/COM and POSIX behavior have mock coverage only, not live platform acceptance.
+  Corrected-fixture baseline red, implemented green, two independent allowlist/pinning
+  mutations and restored green use frozen test assertions. Earlier red mock-setup
+  errors are retained, not counted as enforcement proof. Separate verifier tests29pass.
+- All32final-plan commands completed:30exit0 and2exit1. Locked forced restore,
+  Release build (0warnings/errors), verify-only format,19inherited static Gates,
+  Kubernetes static Gate, actionlint and offline strict zizmor pass. Python workflow
+  contracts375=371pass/4skip; Windows custody54pass.23-project direct/transitive NuGet
+  vulnerability audit has zero vulnerable rows; all23lockfiles are unchanged.
+- Full Unit6840=6821pass/14fail/5NotExecuted; selected Integration2412=
+  1885pass/527NotExecuted. All9252raw name/outcome/error multiset rows exactly match536.
+  The14existing Unit failures remain blockers. This comparison does not establish
+  the cause or permanent resolution of538's4native process/resource failures.
+- Kubernetes source-contract suite528=527pass/1fail. The failing inherited test is
+  test_rejects_production_manifest_gate_after_full_dotnet_test: its full-test swap
+  fragment occurs0times, so fixture setup rejects the mutation before validator
+  execution. The manifest fragment occurs1time. Both inherited test and workflow
+  bytes exactly match baseline HEAD; neither was changed to pass this feature.
+  Preserve the failure and repair this coverage gap separately; the suite is NOT green.
+- Separate Windows native manifest Gate exits1 during artifact preparation at
+  validate_kubernetes_manifests.ps1:239, before the changed runner or validators.
+  PowerShell reports StandardOutputEncoding is only supported when standard output
+  is redirected. A no-repository Python-launch/capture control reproduces the same
+  error; direct Python artifact-CLI help passes. Exact root cause is NOT established.
+  No successful native-manifest, hosted-workflow or live-cluster acceptance is claimed.
+- Captured output and post-kill second communicate remain unbounded. The docstring
+  now accurately promises only an initial wait bound; round538's substantive timeout
+  and cleanup gaps are still open. No inherited test assertions, exclusions, release
+  requirements, SQL policies, protected files, dependency locks or Replay were changed:
+  openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+- Delivery scope is the runner, additive tests, launch-admission documentation and
+  this status only. Source versions go to the explicit nondefault GitHub branch;
+  local evidence/build output stays classified in the existing generated archive.
+  The one authorized active checkout/Git metadata remain temporarily. No additional
+  version backups, user-file deletion, main/force/tags/signing/release/deployment,
+  manual hosted rerun, credentials/permissions/TLS/protocol/billing changes or
+  SQL/container installation. Only CRM was paused; the Agent goal remains incomplete.
+
+**repository/local contract NOT passed; live production acceptance pending**
+
+## Previous local verification: round538 — candidate rejected and withdrawn
 
 - Observed 2026-09-08T14:29:07.174189+00:00. No native-validator feature is delivered. The candidate's
   bounded asyncio capture/cleanup implementation conflicted with an inherited C#

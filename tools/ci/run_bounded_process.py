@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Run one native process without a shell and enforce a hard wall-clock timeout."""
+"""Run one native process without a shell and bound its initial wait."""
 
 from __future__ import annotations
 
 import argparse
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -11,6 +12,31 @@ from pathlib import Path
 MAX_TIMEOUT_SECONDS = 3600.0
 TIMEOUT_EXIT_CODE = 124
 NOT_FOUND_EXIT_CODE = 127
+UNSAFE_EXECUTABLE_EXIT_CODE = 126
+
+
+class UnsafeNativeExecutableError(ValueError):
+    """A resolved Windows target could cause implicit script dispatch."""
+
+
+def resolve_native_executable(command: str) -> str | None:
+    if sys.platform != "win32":
+        # Preserve POSIX exec/search semantics, including explicit shebang scripts.
+        return None
+
+    resolved = shutil.which(command)
+    if resolved is None:
+        raise FileNotFoundError
+    try:
+        executable = Path(resolved).resolve(strict=True)
+    except RuntimeError:
+        # Python 3.12 reports symlink loops as RuntimeError rather than OSError.
+        raise OSError from None
+    if executable.suffix.casefold() not in (".exe", ".com"):
+        # Windows can route .cmd/.bat through a shell even with shell=False.
+        # Check the resolved target, not argv[0] or its apparent extension.
+        raise UnsafeNativeExecutableError
+    return str(executable)
 
 
 def parse_args(argv: list[str]) -> tuple[float, list[str]]:
@@ -48,11 +74,15 @@ def run(timeout_seconds: float, command: list[str]) -> int:
     try:
         process = subprocess.Popen(
             command,
+            executable=resolve_native_executable(command[0]),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             shell=False,
         )
+    except UnsafeNativeExecutableError:
+        print("Bounded process requires a native Windows executable (.exe or .com).", file=sys.stderr)
+        return UNSAFE_EXECUTABLE_EXIT_CODE
     except FileNotFoundError:
         print(f"Bounded process executable was not found: {executable_name}", file=sys.stderr)
         return NOT_FOUND_EXIT_CODE
