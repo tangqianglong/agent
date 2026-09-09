@@ -1007,6 +1007,9 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
             if (_disposeTask is null)
             {
                 owner = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                // Revoke admission before publishing the shared disposal task. The cleanup
+                // worker may not run immediately; physical custody/cancellation stay there.
+                Interlocked.Exchange(ref _state, Disposing);
                 _disposeTask = owner.Task;
             }
 
@@ -1185,7 +1188,6 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
                 failures);
         }
 
-        Interlocked.Exchange(ref _state, Disposing);
         CancelWithoutThrowing(_operationalLifetime);
         _leaseLossNotification.Signal();
         _session.ConnectionLost -= OnConnectionLost;

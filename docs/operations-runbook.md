@@ -4477,6 +4477,14 @@ Round339 的 `releaseEntered` 观测超时只保留了测试等待失败，没�
 
 阶段结论仍为 `repository/local contract passed; live production acceptance pending`；真实 GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR 尚未全部验收。
 
+### SQL disposal admission must close before cleanup scheduling (Round555)
+
+The first `SqlServerProjectLockLease.DisposeAsync` call now publishes `Disposing` under the existing single-owner disposal lock, before publishing its shared completion task. New `EnsureActiveAsync` calls therefore cannot start command-gate or provider work while the dedicated cleanup worker has not started yet. An ownership check already waiting inside its probe must still pass the existing post-probe lifecycle check; a monitor already waiting for the command gate must not start a new probe after disposal admission closes. Repeated disposal callers continue to await the same task and terminal outcome.
+
+Only logical admission moves to the caller. Physical monitor settlement, cancellation notification, command-gate custody, SQL release/dispose, terminal abort, and the existing total cleanup clock remain on the asynchronous cleanup path. This does not make cleanup complete when `DisposeAsync` returns, reset or extend any deadline, detach provider cleanup, or promise scheduler/driver hard-real-time behavior. An admission rejection is not a SQL release receipt. The historical Round543 combined monitor-probe/gate-release final-disposal timeout remains without a demonstrated causal repair.
+
+Six deterministic regressions pause the first cleanup-worker timestamp rather than relying on a probabilistic scheduling race. Original source and the compiled late-state negative control fail all six; the candidate passes all 82 SQL lease tests. Those are local contracts, not live SQL/HA/DR acceptance. The 20 previously observed Windows OTLP issuer-delivery failures remain mandatory and unresolved: **repository/local contract NOT passed; live production acceptance pending**. NuGet direct/transitive vulnerability audit, all lockfiles, fail-closed behavior, and the Replay tuple remain required.
+
 ## 12.86 SQL cleanup rejection 的采集隔离（Round343）
 
 `coding_agent.sql_project_lock.cleanup_dispatch.rejections` 改为 `ObservableCounter<long>`：cleanup 饱和路径仅对两个固定 phase 的进程累计计数执行原子递增，不调用 `Counter.Add`、observer、exporter 或后台工作队列。collection callback 读取累计值，不清零、不按 scrape 重置。meter/name/unit 与 `phase=release|session-dispose`、Cumulative temporality、120 秒 increase 告警和 180 秒 silence 失败策略均不变；部署策略中的 instrument kind 必须为 `observable-counter`。

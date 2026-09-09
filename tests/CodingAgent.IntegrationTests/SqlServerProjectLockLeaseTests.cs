@@ -13,6 +13,176 @@ public sealed class SqlServerProjectLockLeaseTests
 {
     private static readonly TimeSpan LongProbeInterval = TimeSpan.FromHours(1);
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task DisposalAdmission_FirstCallClosesBeforeCleanupWorkerStarts(bool alreadyLost, bool cancelledCaller)
+    {
+        using var time = new PausedCleanupStartTimeProvider();
+        var session = new FakeSession();
+        var gate = new FakeCommandGate();
+        var lease = new SqlServerProjectLockLease(
+            session, "coding-agent:test:disposal-admission", LongProbeInterval,
+            TimeSpan.FromSeconds(1), gate, InlineCleanupDispatcher.Instance, time);
+        if (alreadyLost)
+            session.RaiseConnectionLost();
+
+        var disposal = lease.DisposeAsync().AsTask();
+        try
+        {
+            await time.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            // The background coordinator has not changed lifecycle state or begun cleanup.
+            // Disposal callers must nevertheless share one task and already have no authority.
+            var concurrent = await Task.WhenAll(Enumerable.Range(0, 16)
+                .Select(_ => Task.Run(() => new[] { lease.DisposeAsync().AsTask() })));
+            Assert.All(concurrent, item => Assert.Same(disposal, Assert.Single(item)));
+            Assert.False(disposal.IsCompleted);
+            using var caller = new CancellationTokenSource();
+            if (cancelledCaller)
+                caller.Cancel();
+            var exception = await Assert.ThrowsAsync<ProjectLockLeaseLostException>(
+                () => lease.EnsureActiveAsync(caller.Token).AsTask());
+            Assert.Contains("being released", exception.Message, StringComparison.Ordinal);
+            Assert.Equal(0, gate.WaitCount);
+            Assert.Equal(0, session.ProbeCount);
+            Assert.Equal(0, session.ReleaseCount);
+            Assert.Equal(0, session.DisposeCount);
+        }
+        finally
+        {
+            time.Release();
+            await disposal.WaitAsync(TimeSpan.FromSeconds(2));
+        }
+
+        Assert.Equal(1, gate.WaitCount);
+        Assert.Equal(1, gate.ReleaseCount);
+        Assert.Equal(1, session.ReleaseCount);
+        Assert.Equal(1, session.DisposeCount);
+        Assert.Equal(0, session.AbortCount);
+        Assert.Same(disposal, lease.DisposeAsync().AsTask());
+        var retired = await Assert.ThrowsAsync<ProjectLockLeaseLostException>(
+            () => lease.EnsureActiveAsync(CancellationToken.None).AsTask());
+        Assert.Contains("already been released", retired.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task DisposalAdmission_AdmittedProbeCannotReturnAuthorityAfterFirstDisposeCall()
+    {
+        using var time = new PausedCleanupStartTimeProvider();
+        var probeEntered = NewCompletion();
+        var finishProbe = NewCompletion();
+        var session = new FakeSession
+        {
+            Probe = async _ =>
+            {
+                probeEntered.TrySetResult();
+                await finishProbe.Task;
+            }
+        };
+        var gate = new FakeCommandGate();
+        var lease = new SqlServerProjectLockLease(
+            session, "coding-agent:test:disposal-pending-probe", LongProbeInterval,
+            TimeSpan.FromSeconds(1), gate, InlineCleanupDispatcher.Instance, time);
+        var probe = lease.EnsureActiveAsync(CancellationToken.None).AsTask();
+        Task? disposal = null;
+        try
+        {
+            await probeEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            disposal = lease.DisposeAsync().AsTask();
+            await time.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.False(probe.IsCompleted);
+            Assert.False(disposal.IsCompleted);
+            Assert.Equal(0, session.ReleaseCount);
+            Assert.Equal(0, session.DisposeCount);
+            finishProbe.TrySetResult();
+            var exception = await Assert.ThrowsAsync<ProjectLockLeaseLostException>(
+                () => probe.WaitAsync(TimeSpan.FromSeconds(2)));
+            Assert.Contains("being released", exception.Message, StringComparison.Ordinal);
+            Assert.Equal(1, session.ProbeCount);
+            Assert.Equal(1, gate.ReleaseCount);
+        }
+        finally
+        {
+            finishProbe.TrySetResult();
+            time.Release();
+            _ = await Record.ExceptionAsync(() => probe.WaitAsync(TimeSpan.FromSeconds(2)));
+            await (disposal ?? lease.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        Assert.Equal(1, session.ReleaseCount);
+        Assert.Equal(1, session.DisposeCount);
+        Assert.Equal(0, session.AbortCount);
+    }
+
+    [Fact]
+    public async Task DisposalAdmission_MonitorWaitingForGateCannotStartProbeAfterFirstDisposeCall()
+    {
+        using var time = new PausedCleanupStartTimeProvider();
+        var gateEntered = NewCompletion();
+        var allowGate = NewCompletion();
+        var gateReleased = NewCompletion();
+        var gate = new FakeCommandGate
+        {
+            WaitOperation = async token =>
+            {
+                gateEntered.TrySetResult();
+                await allowGate.Task.WaitAsync(token);
+            },
+            ReleaseOperation = () => gateReleased.TrySetResult()
+        };
+        var session = new FakeSession();
+        var lease = new SqlServerProjectLockLease(
+            session, "coding-agent:test:disposal-pending-monitor", TimeSpan.FromMilliseconds(10),
+            TimeSpan.FromSeconds(1), gate, InlineCleanupDispatcher.Instance, time);
+        Task? disposal = null;
+        try
+        {
+            await gateEntered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            disposal = lease.DisposeAsync().AsTask();
+            await time.Entered.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            allowGate.TrySetResult();
+            await gateReleased.Task.WaitAsync(TimeSpan.FromSeconds(2));
+            Assert.Equal(0, session.ProbeCount);
+            Assert.Equal(0, session.ReleaseCount);
+            Assert.Equal(0, session.DisposeCount);
+            Assert.False(disposal.IsCompleted);
+        }
+        finally
+        {
+            allowGate.TrySetResult();
+            time.Release();
+            await (disposal ?? lease.DisposeAsync().AsTask()).WaitAsync(TimeSpan.FromSeconds(2));
+        }
+        Assert.Equal(2, gate.WaitCount);
+        Assert.Equal(2, gate.ReleaseCount);
+        Assert.Equal(1, session.ReleaseCount);
+        Assert.Equal(1, session.DisposeCount);
+        Assert.Equal(0, session.AbortCount);
+    }
+
+    // Pause only the first timestamp on the dedicated cleanup worker. This exposes the
+    // scheduling boundary deterministically without widening any custody/test deadlines.
+    private sealed class PausedCleanupStartTimeProvider : TimeProvider, IDisposable
+    {
+        private readonly ManualResetEventSlim _resume = new();
+        private int _calls;
+        public TaskCompletionSource Entered { get; } = NewCompletion();
+        public override long TimestampFrequency => TimeProvider.System.TimestampFrequency;
+        public override long GetTimestamp()
+        {
+            if (Interlocked.Increment(ref _calls) == 1)
+            {
+                Entered.TrySetResult();
+                if (!_resume.Wait(TimeSpan.FromSeconds(5)))
+                    throw new TimeoutException("The test did not release the cleanup start barrier.");
+            }
+            return TimeProvider.System.GetTimestamp();
+        }
+        public void Release() => _resume.Set();
+        public void Dispose() => _resume.Dispose();
+    }
+
     [Fact]
     public async Task DisposeAsync_CancelsLifetimeBeforeWaitingForInFlightProbe()
     {
