@@ -113,9 +113,15 @@ async def _run(command: list[str], *, cwd: Path, env: dict[str, str],
         await asyncio.wait_for(asyncio.shield(capture.done), max(0, deadline - loop.time()))
         if capture.failed or capture.transport.get_returncode() is None:
             raise BoundedProcessError(capture.reason) from None
-        return subprocess.CompletedProcess(
+        completed = subprocess.CompletedProcess(
             command, capture.transport.get_returncode(),
             bytes(capture.buffers[1]), bytes(capture.buffers[2]))
+        # wait_for can accept an already-completed future even at zero remaining
+        # time. Delayed timer delivery must not authorize a late result; include
+        # materialization of the bounded bytes in the same monotonic deadline.
+        if loop.time() >= deadline:
+            raise BoundedProcessError(FailureReason.TIMEOUT) from None
+        return completed
     except TimeoutError:
         raise BoundedProcessError(FailureReason.TIMEOUT) from None
     finally:

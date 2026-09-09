@@ -3880,6 +3880,8 @@ def validate_bounded_native_process_contract(runner: str, capture: str) -> None:
         "await asyncio.wait_for(asyncio.shield(capture.done), max(0, deadline - loop.time()))",
         "if capture.failed or capture.transport.get_returncode() is None:\n            raise BoundedProcessError(capture.reason) from None",
         "bytes(capture.buffers[1]), bytes(capture.buffers[2])",
+        "completed = subprocess.CompletedProcess(",
+        "if loop.time() >= deadline:\n            raise BoundedProcessError(FailureReason.TIMEOUT) from None\n        return completed",
         "raise BoundedProcessError(FailureReason.TIMEOUT) from None",
         "try:\n                    transport.close()\n                finally:\n                    await asyncio.wait_for(asyncio.shield(capture.exited), CLEANUP_TIMEOUT_SECONDS)",
         "raise BoundedProcessError(FailureReason.CLEANUP) from None",

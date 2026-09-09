@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-09 UTC (round543 comparison observed 2026-09-09T10:09:45.603969+00:00).
+Updated: 2026-09-09 UTC (round544 comparison observed 2026-09-09T10:51:40.358789+00:00).
 
 ## Version storage policy
 
@@ -42,7 +42,72 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round543 - bound native Gate diagnostics and cleanup
+## Latest local verification: round544 - reject late native verifier completion
+
+- Baseline 7b7b35ee47aea3e45910a138ec3ea8f78ce0a56b on the existing nondefault
+  codex/sql-fixture-cleanup-reliability branch. An already-completed future could
+  bypass asyncio wait_for with no remaining time. The shared bounded verifier now
+  materializes complete bounded output, then checks the original monotonic deadline
+  immediately before result admission. Observed time at or after the deadline rejects;
+  delayed timer/EOF delivery and nonzero child exit cannot authorize late output.
+  The native CLI retains timeout124 and forwards no partial/private captured bytes.
+- Earlier capture failure reasons remain unchanged; cleanup failure still dominates.
+  No timeout, output cap, child argv, executable pinning, stdin policy or cleanup
+  budget changes. All engine definitions outside _run are AST-identical. This is a
+  fail-closed result admission rule, not synchronous hard-real-time isolation or
+  process-tree containment. Full Kubernetes source Gate and two additive C# source
+  assertions protect the new boundary; all prior assertions remain.
+- Added17 deterministic tests (12 behavior,5 source contracts), using a manual engine
+  clock while exercising the actual coroutine and asyncio wait_for. Frozen baseline
+  V2 has6 behavior and4 missing-source-guard failures,7 passes,0 errors. V1 had a
+  StringIO test fixture lacking the binary output adapter; V2 mocks that adapter and
+  adds assert_not_called without dropping prior assertions. All17 now pass, including
+  three further fixed repeats. Four in-memory runtime mutants are detected: deletion,
+  relaxed equality, deadline rebasing and checking before result materialization.
+- Initial42-command validation is preserved with12 failed commands. Editing
+  accidentally introduced CRLF into five LF source files, causing formatter/text
+  and source-contract failures, including the existing C# raw-string workflow regex.
+  After all first-run receipts completed, only CRLF bytes were restored to LF.
+  Python ASTs and all assertions were preserved (freeze V3); no regex, deadline,
+  ceiling or exclusion was relaxed. All42 commands then ran on identical corrected
+  repository inputs with unique receipts:40 pass,2 fail. Do not call this a green Gate.
+- The two remaining failures are WinError32 TemporaryDirectory cleanup errors in
+  the unchanged shared and native inherited-descendant-pipe fixtures: shared engine
+  scope29 =28 pass/1 error; native capture scope30 =29 pass/1 error. A fixed five-run
+  in-memory committed-baseline shared fixture matrix reproduced2 WinError32 errors
+  and3 passes. The analogous native fixture baseline matrix passed5/5 with only its
+  outer CLI launcher bootstrapped; it did NOT reproduce that error or establish its
+  cause. The native14-case behavior scope passed three corrected-run repeats, but
+  neither fixture failure is fixed or waived. Prior round543 SQL cleanup deadline
+  and two canonical allocation failures also remain unresolved; their runtime and
+  tests are untouched. Passing repeats are evidence, not a causal repair.
+- Corrected full Unit:6848 =6843 Passed/0 Failed/5 NotExecuted. Identical selected
+  Integration filter:2412 =1885 Passed/0 Failed/527 NotExecuted. All9260 raw
+  name/outcome/error multiset rows exactly match round543, with no new exclusions.
+  Forced locked restore, Release build (zero warnings/errors), format, inherited
+  static Gates, actionlint and strict offline zizmor pass. Python workflow375
+  =371 pass/4 skip; native launch/admission16/16; shared Node consumers213/213;
+  full Kubernetes contract528/528; companion16 =15 pass/1 unavailable symlink skip.
+  Actual Windows native manifest Gate passes56 strict-schema resources with7 payload
+  hashes verified. This is local render/schema/lint evidence, not cluster acceptance.
+- Fresh direct/transitive NuGet vulnerability audit covers exactly23 solution
+  projects with zero vulnerable rows and no audit errors; all23 locks are unchanged.
+  Production C# runtime and all existing runtime tests retain baseline bytes.
+  Replay remains openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+- Scope remains incomplete: the two Windows fixture failures, three unresolved
+  round543 broad-run failures,532 C# NotExecuted rows, other platform coverage and
+  all GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR live production acceptance.
+  No signing, release, deployment or manual hosted rerun occurred. Evidence and
+  notes stay classified in the existing generated-output archive under
+  round544-native-monotonic-deadline-20260909; first-run failures are retained.
+  Existing temporary checkout only, no extra source/version/binary snapshots or
+  CRM/user-file changes. No-local-source migration and the production goal remain
+  active/incomplete; storing this revision on the work branch is not acceptance.
+
+repository/local contract NOT passed; live production acceptance pending
+
+## Prior local verification: round543 - bound native Gate diagnostics and cleanup
 
 - Baseline aab32e213e8cee6bb3695924dd8b3b2d514afa00 on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. The native Kubernetes schema runner

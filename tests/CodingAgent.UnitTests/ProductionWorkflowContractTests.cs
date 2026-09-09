@@ -2565,6 +2565,8 @@ public sealed class ProductionWorkflowContractTests
         Assert.Contains("self.exited.done() and not self.open_pipes and not self.done.done()", boundedProcessCapture, StringComparison.Ordinal);
         Assert.Contains("deadline = loop.time() + timeout", boundedProcessCapture, StringComparison.Ordinal);
         Assert.Contains("max(0, deadline - loop.time())", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("completed = subprocess.CompletedProcess(", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("if loop.time() >= deadline:\n            raise BoundedProcessError(FailureReason.TIMEOUT) from None\n        return completed", boundedProcessCapture.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
         Assert.Contains("transport.close()", boundedProcessCapture, StringComparison.Ordinal);
         Assert.Contains("await asyncio.wait_for(asyncio.shield(capture.exited), CLEANUP_TIMEOUT_SECONDS)", boundedProcessCapture, StringComparison.Ordinal);
         Assert.Contains("raise BoundedProcessError(FailureReason.CLEANUP) from None", boundedProcessCapture, StringComparison.Ordinal);
