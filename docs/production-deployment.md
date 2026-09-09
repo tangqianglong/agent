@@ -3390,6 +3390,35 @@ Deploy both API and Worker with the reviewed backend-neutral policy in `deploy/o
 
 The runtime retries only SQL Server deadlock victim 1205 around a caller-owned database-only unit that creates and disposes a fresh connection/transaction per invocation. It does not authorize retry of connection failures, command timeout, cancellation, or an unknown commit outcome. Telemetry is failure-isolated: an in-process listener/exporter failure cannot interrupt the retry or replace the authoritative terminal deadlock exception. No metric is a commit, rollback, lock-release, durable-settlement, or safe-replay receipt; an unknown commit outcome requires authoritative reconciliation and must never be automatically replayed. Live signoff still requires target SQL contention/failover exercises plus verified backend alert and notification receipts. **repository/local contract passed; live production acceptance pending**.
 
+### Mixed-error retry admission (Round 551, 2026-09-09)
+
+The default deadlock detector requires the **first** `SqlError` to be `1205`, as
+before, and now checks the entire error collection. Only further `1205` errors or
+`3621` (statement terminated) companions are admitted. A later timeout, connection
+failure, constraint error, or any other number stops automatic retry and preserves
+the exact original `SqlException`. A `1205` later in the collection does not grant
+retry authority; neither does `3621` alone, a wrapped exception, or message text.
+The same classifier also applies inside the already-authorized immediate
+`CommandApprovalExpiryUnavailableException` and
+`RetainedGitReferenceStoreUnavailableException` adapters. Each adapter still
+requires its own exact domain wrapper with an immediate `SqlException`; no nested,
+aggregate, raw SQL, other-domain or message-based exception gains new authority.
+The existing database-only fresh-connection/transaction boundary, delay, attempt
+limit, cancellation, total operation deadlines, physical cleanup custody and
+telemetry contracts remain unchanged. Rejected bundles do not emit deadlock-retry
+or deadlock-exhaustion metrics. Retention registration/CAS rules are unchanged.
+
+This is a deliberately conservative restriction, not a general transient-failure
+classifier or proof of rollback. Mixed server diagnostics that previously retried
+may now require operator inspection and authoritative outcome reconciliation. Do
+not respond by adding SQL error numbers to the allowlist without a new safety
+review. Managed SqlClient error-collection tests are synthetic and do not prove a
+particular bundle occurs on the target server; live SQL fault/commit-outcome
+acceptance remains pending. Microsoft documents that `SqlException.Number` wraps
+the first error and that `3621` only reports statement termination. EF Core's
+broader transient detector was reviewed as a contrast, not imported as this
+Agent's replay authority.
+
 ## Authoritative reaper outcome telemetry acceptance
 
 Deploy the backend adapter for `deploy/observability/reaper-outcome-alert-policy.json` only after reviewing exact OTLP name translation, cumulative temporality, the fixed outcome sets, the command-approval SQL error allowlist `51220..51227`, 180-second stale-series behavior, alert-engine self-monitoring, and an independent notification route. The application isolates synchronous listener failures, so observability cannot terminate a reaper batch or replace the authoritative durable result. No environment may add approval, retention, job, repository, branch, tenant, SQL text, exception message, or free-form labels.

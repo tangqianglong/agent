@@ -156,8 +156,22 @@ public sealed class SqlServerDeadlockRetryPolicy
             Math.Min(_maximumDelay.TotalMilliseconds, exponentialMilliseconds + jitter.TotalMilliseconds));
     }
 
-    private static bool IsDeadlock(Exception exception) =>
-        exception is SqlException sqlException && IsDeadlockNumber(sqlException.Number);
+    internal static bool IsDeadlock(Exception exception)
+    {
+        if (exception is not SqlException sqlException || !IsDeadlockNumber(sqlException.Number))
+            return false;
+
+        // Number exposes only the first SqlError. Do not let a leading deadlock mask
+        // a later connection, timeout, or other failure with an ambiguous outcome.
+        // 3621 only reports statement termination; it cannot authorize retry on its own.
+        foreach (SqlError error in sqlException.Errors)
+        {
+            if (!IsDeadlockNumber(error.Number) && error.Number != 3621)
+                return false;
+        }
+
+        return true;
+    }
 
     private static TimeSpan CreateRandomJitter(TimeSpan maximumJitter) =>
         maximumJitter == TimeSpan.Zero

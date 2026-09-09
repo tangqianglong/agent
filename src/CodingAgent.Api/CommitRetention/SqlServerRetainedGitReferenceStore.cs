@@ -17,13 +17,13 @@ public sealed class SqlServerRetainedGitReferenceStore : IRetainedGitReferenceSt
     private const string ManualProcedure = "agent.MarkRetainedGitReferenceManualRecovery";
     private const string HealthProcedure = "agent.GetRetainedGitReferenceHealth";
 
-    // Core SQL failures use this domain wrapper. Retry only its immediate 1205;
+    // Core SQL failures use this exact immediate domain wrapper and the shared SQL classifier;
     // immutable registration or the same revision CAS remains the retry authority.
     private static readonly SqlServerDeadlockRetryPolicy RetentionDeadlockRetryPolicy = new(
         deadlockDetector: exception => exception is RetainedGitReferenceStoreUnavailableException
         {
-            InnerException: SqlException { Number: 1205 }
-        });
+            InnerException: SqlException sqlException
+        } && SqlServerDeadlockRetryPolicy.IsDeadlock(sqlException));
 
     private static readonly string[] SnapshotColumns =
     [

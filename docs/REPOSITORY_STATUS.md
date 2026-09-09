@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-09 UTC (round550 comparison observed 2026-09-09T14:21:06.196470+00:00).
+Updated: 2026-09-09 UTC (round551 expanded comparison observed 2026-09-09T14:57:24.107806+00:00).
 
 ## Version storage policy
 
@@ -42,7 +42,56 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round550 - terminal SQL abort telemetry
+## Latest local verification: round551 - conservative SQL mixed-error retry admission
+
+- Baseline5824fb84dc700663d0df714c5f94ee224f755eea on the existing nondefault
+  codex/sql-fixture-cleanup-reliability branch. The default SQL deadlock detector
+  previously admitted a whole SqlException using only its first Number1205, silently
+  ignoring later timeout, connection, constraint or other errors. Keep leading1205
+  mandatory and inspect every error: only1205 and3621 (statement terminated) are
+  admitted. No broader transient list, nonleading1205, message or nested search.
+- A callsite audit found the same first-error-only gap inside the existing immediate
+  command-approval-expiry and retained-Git-reference unavailable wrappers. Both now
+  reuse the shared classifier while keeping their exact immediate domain shapes.
+  No new wrapper/raw/aggregate authority is added. Retry loops, total deadlines,
+  caller cancellation, physical cleanup custody, CAS/immutable registration rules,
+  attempts, delays, exception preservation and metric identities remain unchanged.
+  Rejected mixed bundles are not counted as retried/exhausted deadlocks. Availability
+  may decrease for ambiguous bundles; authoritative reconciliation takes priority.
+- 100 new tests in two files were frozen before their respective production changes;
+  both files stayed byte-identical after freezing. The default baseline compiled with
+  24 Passed/34 Failed; the wrapper baseline compiled with30 Passed/12 Failed. Final
+  new100 passed. Default focused86 passed, wrapper plus existing recovery156 passed,
+  and restored combined deadlock128 passed. All original test bytes/assertions/
+  deadlines remain unchanged. Five compilable runtime mutants were caught with
+  8/40/10/6/6 failures (truncated scan, any1205 widening,3621 rejection and each caller
+  bypass). Source restored in memory; no source snapshots or binary backups.
+- An intermediate default-only31/31 matrix passed and is retained. Its9414 raw
+  name/outcome/error rows remain unchanged in the expanded final32/32 matrix on one
+  source inventory. Final selected .NET9456 =8924 Passed/532 NotExecuted; all9356
+  pre-round raw rows unchanged plus100 Passed. Two fixed SQL repeats each have
+  161 =157 Passed/4 NotExecuted. Workflow375 =371 passed/4 skipped; deadlock-policy
+  Gate tests9/9. Locked restore, Release build, format, direct/transitive NuGet audit,
+  relevant Gates and workflow lints passed. NuGet23 projects report zero vulnerable
+  rows and23 dependency locks are unchanged. No skipped test is acceptance evidence.
+- Replay remains openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+  Classified evidence: gate-and-test-evidence/round551-sql-mixed-error-retry-admission-20260909.
+  EXPANDED-FINAL-RESULT-COMPARISON-UNSEALED.json is authoritative for final source;
+  FINAL-RESULT-COMPARISON-UNSEALED.json describes only the retained intermediate state.
+  Microsoft first-error/1205/3621 references and EF Core's broader classifier were
+  fetched read-only with HTTP200/hash receipts; the EF Core policy was not imported.
+  Managed SqlException bundles are synthetic, not evidence a live server emitted
+  them or proof of rollback. Pre-existing recovery fixtures use local fault peers.
+- Historical round543 one-second release timeout is NOT causally repaired; original
+  scheduling traces remain unavailable. No new hosted CI conclusion, SQL rollback
+  receipt, or GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR acceptance is claimed.
+  No-local-source migration remains incomplete: the authorized temporary checkout
+  and Git metadata remain. No new checkout, source/binary backup, installation,
+  deletion, CRM change, main update, signing, release, deployment or manual hosted run.
+  Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round550 - terminal SQL abort telemetry
 
 - Baseline 3de51be6b0cee9020c5d36be331f0d2d50b8b325 on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. Review rejected the proposed inline

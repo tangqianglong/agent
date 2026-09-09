@@ -18,12 +18,12 @@ public sealed class SqlServerCommandApprovalExpiryStore : ICommandApprovalExpiry
     private const string ExpireProcedure = "agent.ExpireAgentCommandApprovalAndRequeueJob";
 
     // The core deliberately preserves SQL failures inside its domain-unavailable wrapper.
-    // Recognize only that exact 1205 shape; never retry a timeout or unknown outcome.
+    // Keep the exact immediate wrapper and the shared whole-error-collection retry boundary.
     private static readonly SqlServerDeadlockRetryPolicy ExpiryDeadlockRetryPolicy = new(
         deadlockDetector: exception => exception is CommandApprovalExpiryUnavailableException
         {
-            InnerException: SqlException { Number: 1205 }
-        });
+            InnerException: SqlException sqlException
+        } && SqlServerDeadlockRetryPolicy.IsDeadlock(sqlException));
 
     private static readonly string[] ListColumns =
     [
