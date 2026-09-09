@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-09 UTC (round549 comparison observed 2026-09-09T13:49:49.630925+00:00).
+Updated: 2026-09-09 UTC (round550 comparison observed 2026-09-09T14:21:06.196470+00:00).
 
 ## Version storage policy
 
@@ -42,7 +42,62 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round549 - SQL cleanup timeout diagnostics
+## Latest local verification: round550 - terminal SQL abort telemetry
+
+- Baseline 3de51be6b0cee9020c5d36be331f0d2d50b8b325 on the existing nondefault
+  codex/sql-fixture-cleanup-reliability branch. Review rejected the proposed inline
+  Abort driver-blocking hypothesis: the concrete SQL session already queues
+  Close/finally-Dispose with Task.Run and contracts Abort as nonblocking initiation.
+  A deliberately blocking fake Abort would not establish a concrete production bug.
+- Actual background terminal aborts previously had no pending/completion metrics.
+  Add independent primitive-only accounting: pending includes queued/running work
+  until the entire Close/finally-Dispose settles, and cumulative completed/failed
+  outcomes are fixed and payload-free. Recording does not initialize AgentDiagnostics
+  or invoke even cold instrument-publication or measurement observers. Export uses
+  one zero-tag ObservableGauge<long> and two fixed-outcome ObservableCounter<long>
+  series. Completed means local provider calls returned, NOT confirmed SQL release.
+  Close/finally-Dispose ordering, original exception precedence, concrete Abort
+  idempotence, background fault observation, original Task.Run scheduling and all
+  deadlines remain unchanged. No bounded-queue or ThreadPool-starvation fix claimed.
+- Fourteen new tests were frozen before production edits. Original production failed
+  all14 because the diagnostics/helper did not exist; implementation passed14/14.
+  Coverage includes real unopened SqlConnection Abort wiring/idempotence (no live
+  SQL server), blocked Close and Dispose, pending retention while another operation
+  settles, late faults, throw combinations, hostile cold publication in child processes,
+  hostile warm collection and actual OpenTelemetry typed cumulative/gauge export.
+  Existing test source only gains a three-line route for the new test-only child probe;
+  all other existing test bytes, assertions and deadlines remain identical.
+- Four compilable mutants were rejected: premature accounting settlement (4/4 failed),
+  inverted outcome (4/4), cold Meter initialization on recording (2/2), and missing
+  concrete SQL wrapper wiring (1/1). Source restored in memory; no source snapshots
+  or binary backups. The first29-command matrix had28 pass and one whitespace-only
+  format failure; all9356 selected .NET tests had passing/nonexecuted outcomes.
+  The only correction expands one new ProcessStartInfo initializer across lines;
+  exact reverse replacement reproduces the initial frozen test hash. No assertion or
+  runtime semantics changed. Both freezes and the failed formatter receipt are retained.
+- A distinct final formatted29/29 matrix passed on one unchanged source inventory:
+  locked restore, Release build, format, selected solution tests, direct/transitive
+  NuGet audit, workflow contracts, relevant Gates, actionlint/zizmor and two fixed SQL
+  repeats. .NET9356 =8824 Passed/532 NotExecuted; all9342 prior raw name/outcome/error
+  rows unchanged plus14 Passed. Each fixed SQL repeat has161 =157 Passed/4 NotExecuted.
+  Workflow375 =371 passed/4 skipped. NuGet23 projects report zero vulnerable rows;
+  all23 dependency locks unchanged. No failures/skips are reclassified as acceptance.
+- Replay remains openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+  Classified evidence: gate-and-test-evidence/round550-sql-terminal-abort-telemetry-20260909.
+  FORMATTED-FINAL-RESULT-COMPARISON-UNSEALED.json is authoritative final qualification;
+  first-matrix receipts remain historical. Microsoft metrics-instrumentation guidance
+  was fetched read-only with HTTP200 and a retained content hash after an empty
+  web-tool result; it is API guidance, not historical failure-cause evidence.
+- Historical round543 one-second release-phase timeout is NOT causally repaired;
+  original scheduling traces are unavailable. No new hosted CI conclusion, live SQL
+  release proof or SQL/GitHub/Azure/Kubernetes/OIDC/Sigstore/GHCR acceptance is claimed.
+  Monitoring backend collection/alert behavior still requires live acceptance. Existing
+  temporary checkout and Git metadata remain, so no-local-source migration is incomplete.
+  No main update, signing, release, image publication, deployment, installs or CRM changes.
+  Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round549 - SQL cleanup timeout diagnostics
 
 - Baseline bb9ae6a44d2b5b185e3dbf879fce3accfabe59a5 on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. Timeout classification previously
@@ -115,7 +170,7 @@ attestation/release requires a separately reviewed approval configuration.
   is incomplete. No main update, signing, release, image publication or deployment.
   Overall: **repository/local contract NOT passed; live production acceptance pending**.
 
-## Previous local verification: round548 - SQL operational cancellation isolation
+## Prior local verification: round548 - SQL operational cancellation isolation
 
 - Baseline7107a0dd6a0df0303648bbe3f0195e48704eb512 on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. A distinct reproducible defect let

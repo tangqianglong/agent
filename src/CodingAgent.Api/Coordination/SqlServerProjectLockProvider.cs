@@ -451,19 +451,51 @@ internal sealed class SqlServerProjectLockSession : ISqlServerProjectLockSession
     }
 
     private static void BeginTerminalConnectionAbort(SqlConnection connection) =>
-        ObserveInBackground(Task.Run(
-            () =>
-            {
-                try
+        _ = BeginTerminalConnectionAbort(connection.Close, connection.Dispose);
+
+    internal static Task BeginTerminalConnectionAbort(Action close, Action dispose)
+    {
+        ArgumentNullException.ThrowIfNull(close);
+        ArgumentNullException.ThrowIfNull(dispose);
+
+        // Include queued work, and retain ownership until the entire Close/finally-Dispose settles.
+        // Primitive accounting cannot invoke even cold instrument-publication callbacks here.
+        AgentSqlTerminalAbortDiagnostics.Begin();
+        Task task;
+        try
+        {
+            task = Task.Run(
+                () =>
                 {
-                    connection.Close();
-                }
-                finally
-                {
-                    connection.Dispose();
-                }
-            },
-            CancellationToken.None));
+                    var failed = true;
+                    try
+                    {
+                        try
+                        {
+                            close();
+                        }
+                        finally
+                        {
+                            dispose();
+                        }
+                        failed = false;
+                    }
+                    finally
+                    {
+                        AgentSqlTerminalAbortDiagnostics.Settle(failed);
+                    }
+                },
+                CancellationToken.None);
+        }
+        catch
+        {
+            AgentSqlTerminalAbortDiagnostics.Settle(failed: true);
+            throw;
+        }
+
+        ObserveInBackground(task);
+        return task;
+    }
 
 
     private static void ObserveInBackground(Task task) =>

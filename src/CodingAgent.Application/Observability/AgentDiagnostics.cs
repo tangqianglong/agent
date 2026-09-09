@@ -126,6 +126,10 @@ public static class AgentDiagnostics
         "coding_agent.sql_project_lock.cleanup_dispatch.in_use";
     public const string SqlProjectLockCleanupDispatchRejectionMetricName =
         "coding_agent.sql_project_lock.cleanup_dispatch.rejections";
+    public const string SqlProjectLockTerminalAbortPendingMetricName =
+        "coding_agent.sql_project_lock.terminal_abort.pending";
+    public const string SqlProjectLockTerminalAbortCompletionMetricName =
+        "coding_agent.sql_project_lock.terminal_abort.completions";
     public const string SqlDeadlockRetryMetricName =
         "coding_agent.sql.deadlock.retries";
     public const string SqlDeadlockRetryDelayMetricName =
@@ -760,6 +764,19 @@ public static class AgentDiagnostics
             ObserveSqlProjectLockCleanupDispatchInUse,
             "{operation}",
             "Current process-wide SQL project-lock cleanup provider operations holding bounded dispatcher admission.");
+
+    public static readonly ObservableGauge<long> SqlProjectLockTerminalAbortPending =
+        Meter.CreateObservableGauge<long>(
+            SqlProjectLockTerminalAbortPendingMetricName,
+            static () => AgentSqlTerminalAbortDiagnostics.Read().Pending,
+            "{operation}",
+            "Process-wide terminal SQL aborts queued or running until Close/finally-Dispose settles; not confirmed server release.");
+    public static readonly ObservableCounter<long> SqlProjectLockTerminalAbortCompletions =
+        Meter.CreateObservableCounter<long>(
+            SqlProjectLockTerminalAbortCompletionMetricName,
+            ObserveSqlProjectLockTerminalAbortCompletions,
+            "{operation}",
+            "Process-lifetime terminal SQL abort completions by fixed completed/failed outcome; completed is not a SQL release receipt.");
 
     // Keep this completion receipt after every static instrument/field initializer.
     public static readonly bool InstrumentsInitialized = true;
@@ -1825,6 +1842,16 @@ public static class AgentDiagnostics
 
     private static Measurement<long> ObserveDeveloperReceiptSigningProviderSlotsInUse() =>
         new(Volatile.Read(ref _developerReceiptSigningProviderSlotsInUse));
+
+    private static Measurement<long>[] ObserveSqlProjectLockTerminalAbortCompletions()
+    {
+        var snapshot = AgentSqlTerminalAbortDiagnostics.Read();
+        return
+        [
+            new(snapshot.Completed, new KeyValuePair<string, object?>("outcome", "completed")),
+            new(snapshot.Failed, new KeyValuePair<string, object?>("outcome", "failed"))
+        ];
+    }
 
     private static Measurement<long>[] ObserveSqlProjectLockCleanupDispatchRejections() =>
     [
