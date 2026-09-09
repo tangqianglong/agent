@@ -14,6 +14,7 @@ from unittest import mock
 
 from tools.ci import bounded_verifier_process as engine
 from tools.ci import run_bounded_process as runner
+from tools.ci.tests import inherited_pipe_fixture
 
 LIMIT = 4 * 1024 * 1024
 
@@ -73,17 +74,7 @@ class ActualNativeCaptureTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="native-capture-") as directory:
             root = Path(directory)
             marker = root / "descendant-finished"
-            # Windows keeps the child's working directory open until process exit.
-            # Release that directory before atomically publishing the completion marker;
-            # observing a marker is not evidence that the self-terminating child exited.
-            descendant = (
-                "import os,time; from pathlib import Path; time.sleep(2); "
-                + "os.chdir(" + repr(str(root.parent)) + "); "
-                + "marker=Path(" + repr(str(marker)) + "); "
-                + "stage=marker.with_suffix('.ready'); stage.write_bytes(b'done'); stage.replace(marker)"
-            )
-            code = ("import subprocess,sys; subprocess.Popen([sys.executable,'-B','-c'," + repr(descendant)
-                    + "],stdout=sys.stdout,stderr=sys.stderr)")
+            code = inherited_pipe_fixture.command(root)
             try:
                 result = self.invoke(code, timeout=0.5, cwd=root)
                 self.assertEqual(result.returncode, 124)

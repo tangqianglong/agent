@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-09 UTC (round544 comparison observed 2026-09-09T10:51:40.358789+00:00).
+Updated: 2026-09-09 UTC (round545 comparison observed 2026-09-09T11:44:49.827559+00:00).
 
 ## Version storage policy
 
@@ -42,7 +42,84 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round544 - reject late native verifier completion
+## Latest local verification: round545 - inherited-pipe fixture launch cwd ownership
+
+- Baseline 6f0ac8304eb361227b27287b04da77b1bc002e58 on the existing nondefault
+  codex/sql-fixture-cleanup-reliability branch. The two Windows inherited-pipe
+  fixtures could fail TemporaryDirectory cleanup with WinError32. A completion
+  marker did not prove process exit or release of a separate venv launcher's cwd.
+- Six controlled owned-process cases (three fixed contrasts, twice each) establish
+  the local cause: venv launcher and interpreter have distinct PIDs/images and are
+  both live; in-interpreter chdir still leaves the launch directory locked twice.
+  The existing base interpreter with chdir, and venv launch with an explicit outside
+  cwd, each allow removal while alive twice. All owned processes were explicitly
+  released and bounded-waited, exiting zero with empty stderr. No process scanning,
+  unrelated process termination, installations or permission changes occurred.
+- A shared test-only fixture builder sets the descendant cwd at Popen launch to the
+  resolved fixture parent and publishes an absolute, complete atomic marker. It
+  retains sys.executable, -B/-c, the original two-second sleep and inherited stdout
+  and stderr. All115 assertion-call ASTs in the two original test modules remain
+  unchanged; their flows match after removing only the helper import and fixture
+  command construction. Original0.5-second deadlines and6-second marker waits remain.
+  Production/runtime code, verifier policy, limits and C# tests are unchanged.
+- Eight new regression tests cover exact argv/pipe/delay, launch cwd, atomic marker,
+  removal while a deliberately held descendant is still alive, Unicode/space/shell
+  metacharacter paths, Windows negative controls and a direct-interpreter contrast.
+  V1's path-inequality guard could falsely infer a separate launcher. An archive-only
+  existing-base-interpreter contrast demonstrated this failure before publication;
+  V2 atomically reports the actual interpreter PID and only applies the redirector
+  assertion when a distinct launcher PID is observed. All30 V1 assertion calls remain.
+  The existing venv passes8/8; the existing base interpreter passes7/8 with exactly
+  one observed-same-PID redirector-only skip, still releasing/reaping in finally.
+- Exact committed fixture construction statements were compiled in memory without
+  changing their ASTs. The five positive regressions reject the shared baseline
+  with4 failures and the native baseline with3 failures, each including two held-live
+  WinError32 failures. V2 retains these exact red outcomes. Four in-memory mutants
+  (missing cwd, inside cwd, relative marker, non-atomic marker) are all detected.
+  No committed test assertion, deadline, allocation ceiling or exclusion is relaxed.
+- Initial fixed48-command matrix is retained:47 pass and1 failure. Its native Windows
+  manifest command accidentally retained round544's external artifact root/attempt ID;
+  the existing fail-closed Gate correctly refused reuse. No new native validation
+  occurred in that attempt and all seven prior payload hashes remain intact. The
+  final plan uses a fresh round545 root/attempt ID; no old evidence was moved/deleted
+  and no Gate code was altered to bypass this refusal. All first-matrix source inputs
+  were identical; the portability amendment occurred only after all48 completed.
+- Final frozen49-command matrix on V2 inputs has48 passes and1 caller-preparation
+  failure: the dedicated external artifact parent had not been created. The Gate
+  correctly refused to create arbitrary configured ancestors. After reading that
+  contract, one explicit supplemental native command used a newly created, verified
+  physical parent and passed on identical source. Both preparation failures remain
+  recorded; this is not an all-green49-command matrix or a waiver of the failed runs.
+  All expected current scopes have passing receipts, including the existing base
+  interpreter suite. Five fixed repeats of the original
+  inherited-pipe test pair all pass; these are a declared matrix, not retry-until-pass.
+  Shared engine29/29, native capture30/30, deadline17/17 and its three fixed repeats,
+  Node consumers213/213, native launch16/16, Kubernetes528/528 and companion16
+  (15 pass/1 unavailable symlink skip) pass. Workflow375 =371 pass/4 skip.
+- Full Unit6848 =6843 Passed/5 NotExecuted; identical selected Integration filter2412
+  =1885 Passed/527 NotExecuted. All9260 raw name/outcome/error multiset rows exactly
+  match round544. Locked restore, Release build, format, static Gates, actionlint
+  and strict offline zizmor pass. The actual Windows native manifest Gate validates
+  56 strict-schema resources and seven payload hashes; this is local render/schema/
+  lint evidence, not cluster or production process-tree containment acceptance.
+- Fresh NuGet direct/transitive vulnerability audit covers exactly23 solution projects
+  with zero vulnerable rows and no audit errors; all23 lockfiles are unchanged.
+  Replay remains openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+- Only the observed inherited-pipe fixture cwd ownership failure is causally addressed.
+  Round543 SQL lease release-deadline failure and two canonical allocation failures
+  remain unresolved: later green runs do not establish their causes or repairs.
+  The532 C# NotExecuted rows, other platforms and GitHub/Azure/Kubernetes/SQL/OIDC/
+  Sigstore/GHCR live acceptance remain open. No signing, release, deployment or manual
+  hosted rerun occurred. Evidence/notes remain classified under
+  round545-descendant-fixture-launch-cwd-20260909 in the existing generated archive.
+  No new source/version/binary snapshots or CRM/user-file changes. Temporary checkout
+  and Git metadata still exist; no-local-source migration and the production objective
+  remain active/incomplete. Work-branch source storage is not production acceptance.
+
+repository/local contract NOT passed; live production acceptance pending
+
+## Prior local verification: round544 - reject late native verifier completion
 
 - Baseline 7b7b35ee47aea3e45910a138ec3ea8f78ce0a56b on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. An already-completed future could

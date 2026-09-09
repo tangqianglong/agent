@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from tools.ci import bounded_verifier_process as gate
 from tools.ci import validate_node_release_distribution as release
+from tools.ci.tests import inherited_pipe_fixture
 
 
 class CaptureTests(unittest.TestCase):
@@ -232,10 +233,7 @@ class RealOwnedProcessTests(unittest.TestCase):
     def test_inherited_descendant_pipe_does_not_extend_deadline(self):
         # The fixture descendant is self-terminating. No PID discovery/termination
         # is used; production containment of descendants is explicitly not claimed.
-        descendant = ("import time; from pathlib import Path; time.sleep(2); "
-                      "Path('descendant-finished').write_bytes(b'done')")
-        code = ("import subprocess,sys; subprocess.Popen([sys.executable,'-B','-c',"
-                + repr(descendant) + "],stdout=sys.stdout,stderr=sys.stderr)")
+        code = inherited_pipe_fixture.command(self.root)
         with self.assertRaises(gate.BoundedProcessError):
             self.run_child(code, timeout=0.5)
         self.assert_reaped()
