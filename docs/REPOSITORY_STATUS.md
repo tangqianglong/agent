@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-09 UTC (round541 comparison observed 2026-09-09T09:10:25.880149+00:00).
+Updated: 2026-09-09 UTC (round542 comparison observed 2026-09-09T09:32:47.301367+00:00).
 
 ## Version storage policy
 
@@ -42,7 +42,63 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round541 - explicit Windows Gate interpreter selection
+## Latest local verification: round542 - detach catalog cancellation context boundaries
+
+- Baseline 8bb399e3294fc74c34f72fa4b53bbf6e5b0ba8ba on the existing nondefault
+  codex/sql-fixture-cleanup-reliability branch. Actual round539 failure messages
+  were reproduced: all14 model-catalog soft-deadline/fault-observer context failures.
+- The soft-deadline coroutine now starts on a detached Task.Run under synchronous
+  ExecutionContext-flow suppression, including already-completed deadlines. Its
+  async body never holds AsyncFlowControl across await. The cancellation fault
+  observer separately suppresses capture and disallows inline execution; a pending
+  or already-failed antecedent cannot run a logger in its registering/completing
+  caller's context. TaskScheduler.Default and OnlyOnFaulted remain explicit.
+- Changes are confined to these two scheduling boundaries. Request/cache logic,
+  physical single-flight ownership, callback lifetime, cancellation source disposal,
+  validation/transport limits and existing fault/cancellation outcomes are retained.
+  All inherited test files and every production validator/workflow are unchanged.
+  No inherited assertion, test exclusion or fail-closed Gate was relaxed.
+- Added8 frozen cases:4 prove a blocking/throwing log provider cannot block either
+  registering or completing caller;4 prove ordinary CancellationToken.Register
+  callbacks keep their own AsyncLocal/Activity/logging scope rather than the
+  deadline callers' state. These supplement the existing unsafe-registration and
+  actual private-coroutine/observer tests, not a replacement cancellation algorithm.
+- Red: catalog67 =49 pass/18 fail (14 inherited plus4 new blocking-log failures).
+  Green:67/67, then three further67/67 runs. Frozen tests are byte-identical between
+  red and green. The first read-only comparison incorrectly assumed globally unique
+  TRX display names; it was corrected to multisets without modifying test results.
+- Fresh full Unit:6848 =6843 Passed/0 Failed/5 NotExecuted. Same selected Integration
+  filter as round539:2412 =1885 Passed/0 Failed/527 NotExecuted. All9260 raw
+  name/outcome/error rows match the previous9252 except the14 expected fixes and
+  the8 added passes. No new skips/exclusions. Integration is selected, not full/live.
+- All33 final-plan commands pass on identical repository inputs: forced locked
+  restore, solution Release build and format verification, broad and repeated tests,
+  inherited static Gates, actionlint, strict offline zizmor, Python workflow375
+  (371 pass/4 skip), native runner/admission16/16 and bounded verifier29/29.
+  Fresh NuGet audit covers exactly23 solution projects, direct and transitive, with
+  zero vulnerable rows and no audit errors; all23 dependency locks remain unchanged.
+- Replay remains openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+  Reviewed manifest, transport/JSON handler and formatter bytes are unchanged.
+  Model-catalog source deliberately changes from34d442dc0fc16407e88ea89d880ff5990bfa47968c6d25385e6fd46d41b34c4e
+  to12350193e53d69579199c0bc6b3aab700f601ce9fc3ad7426c2bc3189d69bacb;
+  that source-file hash is not the Replay manifest SHA. Discovery is not a durable
+  replay operation. Do not describe all previously recorded source hashes as unchanged.
+- Scope limits:532 C# NotExecuted rows remain. Native Kubernetes manifest and its
+  unchanged mutation matrix were not rerun; round541 evidence is historical here.
+  Other prior native-resource failures and bounded native capture/post-kill cleanup
+  remain open. Documentation retrieval supplied no usable upstream content; causal
+  claims here rest on actual local tests, not presumed upstream implementation.
+  No hosted/live GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR acceptance, signing,
+  release or deployment occurred. Overall production goal remains incomplete.
+- Existing temporary checkout only; no extra local source copy, version snapshot,
+  binary backup, unrelated-file deletion or CRM changes. Classified evidence is in
+  the existing archive's round542-catalog-cancellation-context-20260909 directory.
+  Requested no-local-source end state remains an incomplete migration as above.
+
+repository/local contract NOT passed; live production acceptance pending
+
+## Prior local verification: round541 - explicit Windows Gate interpreter selection
 
 - Baseline 1ff9bdeced163cc5e6cf42d269cd0e131e200ec8 on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. Local isolation exposed Win32 error8

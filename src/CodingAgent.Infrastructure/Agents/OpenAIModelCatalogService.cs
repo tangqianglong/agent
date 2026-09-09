@@ -320,22 +320,25 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
         }
     }
 
-    private static async Task SignalSoftCancellationAsync(
+    private static Task SignalSoftCancellationAsync(
         Task softDeadlineTask,
         Task requestTask,
-        RefreshCancellationController refreshCancellation)
-    {
-        try
+        RefreshCancellationController refreshCancellation) =>
+        // Suppression prevents capture, not synchronous execution in the caller's context.
+        // Start detached even when the deadline is already complete; never suppress across await.
+        ScheduleWithoutExecutionContextFlow(() => Task.Run(async () =>
         {
-            await softDeadlineTask;
-            if (!requestTask.IsCompleted)
-                refreshCancellation.Signal();
-        }
-        catch (OperationCanceledException)
-        {
-            // The physical discovery request settled before its soft deadline.
-        }
-    }
+            try
+            {
+                await softDeadlineTask.ConfigureAwait(false);
+                if (!requestTask.IsCompleted)
+                    refreshCancellation.Signal();
+            }
+            catch (OperationCanceledException)
+            {
+                // The physical discovery request settled before its soft deadline.
+            }
+        }, CancellationToken.None));
 
     private static void ObserveInBackground(Task task) =>
         _ = task.ContinueWith(
@@ -493,7 +496,7 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
         private static void ObserveCancellationInBackground(
             Task cancellationTask,
             ILogger<OpenAIModelCatalogService> logger) =>
-            _ = cancellationTask.ContinueWith(
+            _ = ScheduleWithoutExecutionContextFlow(() => cancellationTask.ContinueWith(
                 static (completed, state) =>
                 {
                     if (completed.Exception is { } exception)
@@ -505,8 +508,9 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
                 },
                 logger,
                 CancellationToken.None,
-                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                TaskScheduler.Default);
+                // A completed antecedent must not run the logger inline in either caller.
+                TaskContinuationOptions.OnlyOnFaulted,
+                TaskScheduler.Default));
     }
 
     private sealed class ModelListResponse
