@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-09 UTC (round548 comparison observed 2026-09-09T13:07:20.086631+00:00).
+Updated: 2026-09-09 UTC (round549 comparison observed 2026-09-09T13:49:49.630925+00:00).
 
 ## Version storage policy
 
@@ -42,7 +42,80 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round548 - SQL operational cancellation isolation
+## Latest local verification: round549 - SQL cleanup timeout diagnostics
+
+- Baseline bb9ae6a44d2b5b185e3dbf879fce3accfabe59a5 on the existing nondefault
+  codex/sql-fixture-cleanup-reliability branch. Timeout classification previously
+  exposed phase and configured budget but no measured total/phase elapsed time
+  or last-observed provider progress. This change adds evidence for future
+  incidents, not a retrospective explanation of the round543 failure.
+- The exact four-argument ProjectLockCleanupTimeoutException constructor remains.
+  An additional overload carries immutable diagnostics; legacy construction has
+  no fabricated measurements. SQL cleanup captures monotonic CleanupElapsed,
+  PhaseElapsed and fixed-stage OperationStage once at first timeout detection,
+  before gate release and terminal Abort. The exception message includes these
+  fields for existing log consumers. Later workers, clock advancement and repeated
+  Dispose cannot mutate that snapshot. Post-completion deadline checks do not reset
+  phase start, and abandoned workers cannot overwrite a different phase.
+- Last-observed stages distinguish not-started, waiting, dispatch-pending,
+  invoking-provider, awaiting-provider, completed and failed. They describe progress,
+  not a proven timeout cause. No new timer, dependency, metric/logger callback,
+  deadline increase, cause suppression or acceptance-policy change is introduced;
+  external clock/provider code is never called under the progress-state lock.
+- The original15 new test-method bodies were frozen before implementation and remain
+  unchanged: baseline code compiled and failed14 missing-diagnostics checks, with
+  one legacy-constructor pass. Manual 200ms-clock cases exercise queued work,
+  synchronous blocking, pending tasks, late success/fault/throw, gate waits and late
+  completion, compatibility, exception identity and frozen evidence. Abort adds500ms
+  but the snapshot must retain200ms and its original phase elapsed measurement.
+- The first29-command matrix is retained as28 passed/1 failed: the selected solution
+  run had8808 Passed/532 NotExecuted/1 Failed. The original
+  CleanupDispatcher_ReportsInUseAndSaturationByFixedPhase assertion expected an
+  absolute process-global in-use gauge of1 but observed3 while other dispatcher
+  test classes overlapped. Its passing focused repeats do not supersede that failure.
+  Exact dispatcher owners at the sample were not traced; no sole-cause attribution
+  is inferred merely from overlapping TRX intervals.
+- Correct the structural test-isolation gap rather than suppress production metrics
+  or loosen assertions: add only the existing ProcessTelemetryCollection attribute
+  to SqlServerProjectLockLeaseTests and the new diagnostics class. Every other byte
+  of the pre-existing test file, including all methods, assertions, deadlines and
+  deliberate internal concurrency, remains unchanged. All other original test files
+  are unchanged. The new fixture also awaits the entire real bounded-dispatcher Task,
+  including admission/gauge cleanup, rather than just its provider delegate.
+- Add a16th regression requiring that exclusive process-telemetry scheduling. The
+  final16-test freeze precedes the existing-class metadata fix; replay against original
+  production code and original scheduling compiled and failed15/passed1. Retained
+  development build failures were CS9124 (explicit cleanup-origin field repair),
+  CS1061 (xUnit attribute metadata rather than absent Name property), and xUnit2031
+  (required Assert.Single predicate overload). None counts as a runtime regression.
+- Four compilable final regressions were demonstrated by mutants: resetting phase
+  start (6/6 failed), snapshot after Abort (6/6 failed), missing invocation-stage
+  observation (2/6 failed,4 passed), and removing metric-fixture isolation (1/1 failed).
+  All source restored in memory; no version snapshots or binary backups were created.
+  The distinct final isolated29/29-command matrix passed on one unchanged inventory:
+  locked restore, Release build, format, selected solution tests, direct/transitive
+  NuGet audit, workflow contracts, relevant Gates, actionlint/zizmor and two fixed SQL
+  repeats. Selected .NET9342 =8810 Passed/532 NotExecuted; all9326 prior raw
+  name/outcome/error rows are unchanged, plus16 Passed rows. Both fixed SQL repeats
+  have147 =143 Passed/4 NotExecuted. Workflow375 =371 passed/4 skipped. NuGet23
+  projects report zero vulnerable rows; all23 dependency locks remain unchanged.
+- Replay remains openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+  Evidence is classified in the existing archive under
+  gate-and-test-evidence/round549-sql-cleanup-timeout-diagnostics-20260909;
+  ISOLATED-FINAL-RESULT-COMPARISON-UNSEALED.json is the final comparison, not the
+  earlier failed matrix. Official Microsoft TimeProvider and xUnit parallelism pages
+  were fetched read-only with HTTP200 and recorded hashes after empty web-tool results;
+  API guidance is not proof of a historical scheduling cause.
+- No new hosted CI conclusion was obtained; the previous round's rate-limit403 is not
+  a current CI/billing conclusion. The historical round543 one-second release-phase
+  timeout is NOT causally repaired and its scheduling traces cannot be reconstructed.
+  Real SQL/GitHub/Azure/Kubernetes/OIDC/Sigstore/GHCR and other live acceptance remain
+  pending. The temporary checkout and Git metadata remain; no-local-source migration
+  is incomplete. No main update, signing, release, image publication or deployment.
+  Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round548 - SQL operational cancellation isolation
 
 - Baseline7107a0dd6a0df0303648bbe3f0195e48704eb512 on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. A distinct reproducible defect let
@@ -102,7 +175,7 @@ attestation/release requires a separately reviewed approval configuration.
   reproductions. Live acceptance and the no-local-source migration remain incomplete.
   Overall: **repository/local contract NOT passed; live production acceptance pending**.
 
-## Previous local verification: round547 - SQL cleanup cancellation isolation
+## Prior local verification: round547 - SQL cleanup cancellation isolation
 
 - Baseline e04152c301465c162401ccf2411752ffa66d6e1c on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. All76 unchanged-source SQL lease

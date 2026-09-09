@@ -8,6 +8,7 @@ using OpenTelemetry.Metrics;
 
 namespace CodingAgent.IntegrationTests;
 
+[Collection(ProcessTelemetryCollection.Name)]
 public sealed class SqlServerProjectLockLeaseTests
 {
     private static readonly TimeSpan LongProbeInterval = TimeSpan.FromHours(1);

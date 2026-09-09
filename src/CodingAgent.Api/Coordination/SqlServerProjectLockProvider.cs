@@ -1008,6 +1008,8 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
     private async Task DisposeCoreAsync()
     {
         var cleanupStarted = _cleanupTimeProvider.GetTimestamp();
+        var progress = new CleanupProgress(_cleanupTimeProvider, cleanupStarted);
+        ProjectLockCleanupTimeoutDiagnostics? timeoutDiagnostics = null;
         var cleanupLifetime = new CancellationTokenSource(_cleanupTimeout, _cleanupTimeProvider);
         // The custody deadline is private. Provider cancellation callbacks may block or throw;
         // they must never execute on its timer delivery path or delay the deadline waiter.
@@ -1042,6 +1044,9 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
             if (timeoutPhase is not null)
                 return;
 
+            // Capture once, before gate release/Abort or abandoned provider settlement can
+            // consume more time. Published elapsed/progress evidence never changes later.
+            timeoutDiagnostics = progress.Capture();
             timeoutPhase = phase;
             timeoutCause = cause;
         }
@@ -1053,6 +1058,7 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
 
         bool StartPhase(string phase)
         {
+            progress.StartPhase(phase);
             if (!DeadlineExpired())
                 return true;
 
@@ -1068,6 +1074,7 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
                 // A completed Task can bypass WaitAsync cancellation. Preserve acquired
                 // resource ownership before classifying a late success as a timeout.
                 onSuccess?.Invoke();
+                progress.Observe(phase, "completed");
                 if (!StartPhase(phase))
                     return CleanupPhaseOutcome.TimedOut;
                 return CleanupPhaseOutcome.Succeeded;
@@ -1081,6 +1088,7 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
             catch (Exception exception)
             {
                 AddFailure(exception);
+                progress.Observe(phase, "failed");
                 if (!StartPhase(phase))
                     return CleanupPhaseOutcome.TimedOut;
                 return CleanupPhaseOutcome.Failed;
@@ -1092,6 +1100,7 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
             if (!StartPhase(phase))
                 return CleanupPhaseOutcome.TimedOut;
 
+            progress.Observe(phase, "waiting");
             Task task;
             try
             {
@@ -1105,6 +1114,7 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
             catch (Exception exception)
             {
                 AddFailure(exception);
+                progress.Observe(phase, "failed");
                 if (!StartPhase(phase))
                     return CleanupPhaseOutcome.TimedOut;
                 return CleanupPhaseOutcome.Failed;
@@ -1113,8 +1123,10 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
             return await AwaitPhaseAsync(task, phase, onSuccess);
         }
 
-        Task DispatchWithinDeadlineAsync(Func<Task> operation, string phase) =>
-            _cleanupDispatcher.RunAsync(() =>
+        Task DispatchWithinDeadlineAsync(Func<Task> operation, string phase)
+        {
+            progress.Observe(phase, "dispatch-pending");
+            return _cleanupDispatcher.RunAsync(() =>
             {
                 // Admission or worker scheduling may consume the remaining budget. Check
                 // again on the worker before invoking a possibly blocking SQL provider.
@@ -1122,8 +1134,12 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
                     throw new OperationCanceledException(
                         "SQL cleanup deadline elapsed before the dispatched provider operation could start.",
                         cleanupLifetime.Token);
-                return operation();
+                progress.Observe(phase, "invoking-provider");
+                var task = operation();
+                progress.Observe(phase, "awaiting-provider");
+                return task;
             }, phase);
+        }
 
         Exception? BuildTimeoutEvidence()
         {
@@ -1145,7 +1161,10 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
         try
         {
             if (StartPhase("monitor"))
+            {
+                progress.Observe("monitor", "waiting");
                 await AwaitPhaseAsync(_monitor, "monitor");
+            }
 
             if (timeoutPhase is null)
             {
@@ -1208,7 +1227,7 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
         // Custody timeout is the terminal incident classification. Earlier cleanup failures are evidence,
         // never a wrapper that can hide the unconfirmed-release result from operators or automation.
         if (timeoutPhase is not null)
-            throw CleanupTimeout(timeoutPhase, BuildTimeoutEvidence());
+            throw CleanupTimeout(timeoutPhase, timeoutDiagnostics!, BuildTimeoutEvidence());
         if (failures is { Count: 1 })
             ExceptionDispatchInfo.Capture(failures[0]).Throw();
         if (failures is { Count: > 1 })
@@ -1226,14 +1245,67 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
 
     private ProjectLockCleanupTimeoutException CleanupTimeout(
         string phase,
-        Exception? innerException = null) =>
+        ProjectLockCleanupTimeoutDiagnostics diagnostics,
+        Exception? innerException) =>
         new(
             $"SQL source mutation lease cleanup exceeded its total custody window. " +
             $"Resource='{_resource}'. Phase='{phase}'. TotalCleanupTimeout='{_cleanupTimeout}'. " +
+            $"CleanupElapsed='{diagnostics.CleanupElapsed:c}'. PhaseElapsed='{diagnostics.PhaseElapsed:c}'. " +
+            $"LastObservedOperationStage='{diagnostics.OperationStage}'. " +
             "server-side release is unconfirmed.",
             phase,
             _cleanupTimeout,
-            innerException);
+            innerException,
+            diagnostics);
+
+    private sealed class CleanupProgress(TimeProvider timeProvider, long cleanupStarted)
+    {
+        private readonly object _sync = new();
+        private string? _phase;
+        private readonly long _cleanupStarted = cleanupStarted;
+        private long _phaseStarted = cleanupStarted;
+        private string _stage = "not-started";
+
+        public void StartPhase(string phase)
+        {
+            var timestamp = timeProvider.GetTimestamp();
+            lock (_sync)
+            {
+                // StartPhase also rechecks the deadline after completion. That must not
+                // reset the actual phase start or discard observed completion/failure.
+                if (_phase == phase)
+                    return;
+                _phase = phase;
+                _phaseStarted = timestamp;
+                _stage = "not-started";
+            }
+        }
+
+        public void Observe(string phase, string stage)
+        {
+            lock (_sync)
+            {
+                // An abandoned worker may finish after the coordinator changes phase.
+                if (_phase == phase)
+                    _stage = stage;
+            }
+        }
+
+        public ProjectLockCleanupTimeoutDiagnostics Capture()
+        {
+            var timestamp = timeProvider.GetTimestamp();
+            long phaseStarted;
+            string stage;
+            lock (_sync)
+            {
+                phaseStarted = _phaseStarted;
+                stage = _stage;
+            }
+            // No external clock/provider/observer code executes under the progress lock.
+            return new(timeProvider.GetElapsedTime(_cleanupStarted, timestamp),
+                timeProvider.GetElapsedTime(phaseStarted, timestamp), stage);
+        }
+    }
 
     private static void ReleaseCleanupLifetime(
         CancellationTokenSource cleanupLifetime,

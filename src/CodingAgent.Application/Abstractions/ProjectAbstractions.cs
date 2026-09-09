@@ -269,4 +269,39 @@ public sealed class ProjectLockCleanupTimeoutException(
     public string Phase { get; } = phase;
 
     public TimeSpan CleanupTimeout { get; } = cleanupTimeout;
+
+    public ProjectLockCleanupTimeoutException(
+        string message,
+        string phase,
+        TimeSpan cleanupTimeout,
+        Exception? innerException,
+        ProjectLockCleanupTimeoutDiagnostics diagnostics)
+        : this(message, phase, cleanupTimeout, innerException)
+    {
+        ArgumentNullException.ThrowIfNull(diagnostics);
+        Diagnostics = diagnostics;
+    }
+
+    /// <summary>Null for exceptions constructed without measured cleanup evidence.</summary>
+    public ProjectLockCleanupTimeoutDiagnostics? Diagnostics { get; }
+}
+
+/// <summary>
+/// Immutable monotonic elapsed times and last-observed progress at timeout detection,
+/// before terminal abort. Progress is diagnostic evidence, not a proven timeout cause.
+/// </summary>
+public sealed class ProjectLockCleanupTimeoutDiagnostics(
+    TimeSpan cleanupElapsed,
+    TimeSpan phaseElapsed,
+    string operationStage)
+{
+    public TimeSpan CleanupElapsed { get; } = cleanupElapsed;
+
+    public TimeSpan PhaseElapsed { get; } = phaseElapsed;
+
+    /// <summary>
+    /// Bounded stage: not-started, waiting, dispatch-pending, invoking-provider,
+    /// awaiting-provider, completed, or failed. A late worker cannot change this snapshot.
+    /// </summary>
+    public string OperationStage { get; } = operationStage;
 }
