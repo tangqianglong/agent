@@ -1007,6 +1007,12 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
     {
         var cleanupStarted = _cleanupTimeProvider.GetTimestamp();
         var cleanupLifetime = new CancellationTokenSource(_cleanupTimeout, _cleanupTimeProvider);
+        // The custody deadline is private. Provider cancellation callbacks may block or throw;
+        // they must never execute on its timer delivery path or delay the deadline waiter.
+        var cleanupNotification = new LeaseLossNotificationController();
+        var deadlineNotification = cleanupLifetime.Token.UnsafeRegister(
+            static state => ((LeaseLossNotificationController)state!).Signal(), cleanupNotification);
+        var providerCleanupToken = cleanupNotification.Token;
         List<Task>? abandonedTasks = null;
         List<Exception>? failures = null;
         string? timeoutPhase = null;
@@ -1142,7 +1148,7 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
             if (timeoutPhase is null)
             {
                 await RunPhaseAsync(
-                    () => _commandGate.WaitAsync(cleanupLifetime.Token),
+                    () => _commandGate.WaitAsync(providerCleanupToken),
                     "command-gate",
                     onSuccess: () => gateHeld = true);
             }
@@ -1151,7 +1157,7 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
             {
                 await RunPhaseAsync(
                     () => DispatchWithinDeadlineAsync(
-                        () => _session.ReleaseAsync(cleanupLifetime.Token),
+                        () => _session.ReleaseAsync(providerCleanupToken),
                         "release"),
                     "release");
             }
@@ -1194,7 +1200,7 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
 
             Volatile.Write(ref _state, Disposed);
             _leaseLossNotification.ReleaseAfterLeaseCleanup();
-            ReleaseCleanupLifetime(cleanupLifetime, abandonedTasks);
+            ReleaseCleanupLifetime(cleanupLifetime, cleanupNotification, deadlineNotification, abandonedTasks);
         }
 
         // Custody timeout is the terminal incident classification. Earlier cleanup failures are evidence,
@@ -1229,11 +1235,22 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
 
     private static void ReleaseCleanupLifetime(
         CancellationTokenSource cleanupLifetime,
+        LeaseLossNotificationController cleanupNotification,
+        CancellationTokenRegistration deadlineNotification,
         IReadOnlyCollection<Task>? abandonedTasks)
     {
+        void Release()
+        {
+            deadlineNotification.Dispose();
+            cleanupLifetime.Dispose();
+            // Retain the provider token until both pending operations and asynchronous
+            // cancellation callbacks settle, without holding up the terminal cleanup result.
+            cleanupNotification.ReleaseAfterLeaseCleanup();
+        }
+
         if (abandonedTasks is null || abandonedTasks.Count == 0)
         {
-            cleanupLifetime.Dispose();
+            Release();
             return;
         }
 
@@ -1241,7 +1258,7 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
         if (settlement.IsCompleted)
         {
             _ = settlement.Exception;
-            cleanupLifetime.Dispose();
+            Release();
             return;
         }
 
@@ -1249,9 +1266,9 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
             static (completed, state) =>
             {
                 _ = completed.Exception;
-                ((CancellationTokenSource)state!).Dispose();
+                ((Action)state!).Invoke();
             },
-            cleanupLifetime,
+            (Action)Release,
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);

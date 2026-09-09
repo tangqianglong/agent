@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-09 UTC (round546 comparison observed 2026-09-09T12:08:50.152423+00:00).
+Updated: 2026-09-09 UTC (round547 comparison observed 2026-09-09T12:30:17.808617+00:00).
 
 ## Version storage policy
 
@@ -42,7 +42,55 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round546 - rejected canonical string allocation
+## Latest local verification: round547 - SQL cleanup cancellation isolation
+
+- Baseline e04152c301465c162401ccf2411752ffa66d6e1c on the existing nondefault
+  codex/sql-fixture-cleanup-reliability branch. All76 unchanged-source SQL lease
+  tests passed. This does NOT causally repair the historical round543 monitor
+  probe-plus-gate-release failure's subsequent one-second cleanup timeout:
+  its scheduling traces are still unavailable and later passes are not a repair.
+- A separate, deterministically reproduced cleanup defect shared the private
+  custody deadline token with provider operations. A throwing provider callback
+  escaped synchronous timer delivery; a blocking callback retained that delivery
+  thread. Twelve regressions frozen before the fix produced10 failures/2 passes:
+  two escaping AggregateExceptions and eight blocked-delivery watchdog failures.
+  They use an injected monotonic clock and manually delivered timer, not a live
+  SQL server, real timer crash experiment, or ThreadPool starvation experiment.
+- The command-gate and SQL-release provider now receive a separate cancellation
+  notification token. Its existing asynchronous, fault-observing controller
+  isolates callbacks from the private deadline used by cleanup waiters. One total
+  custody timer and elapsed-time admission checks are unchanged. Abandoned tasks
+  retain their token lifetime; asynchronous callbacks retain it until they settle.
+  Neither callback completion nor a late callback fault replaces the stable
+  terminal timeout, changes its phase/window, or starts graceful session disposal
+  after a timeout. Successful cleanup releases both cancellation lifetimes.
+- All12 new regressions pass. Throwing and blocked-then-returning/throwing callbacks
+  are exercised at both command-gate and release, including provider settlement
+  before/after callback unblocking, retained token access, stable repeated disposal
+  exception identity, abort counts, and successful-cleanup noncancellation.
+  Separate gate-token, release-token and omitted-provider-lifetime-release source
+  mutants were caught, then the source was restored in memory without backups.
+  Every pre-existing test file and the new regression's frozen hash are unchanged.
+- The final29-command matrix passed29/29 on an identical source inventory:
+  locked restore, Release build, format, selected solution tests, NuGet
+  direct/transitive audit, workflow contracts, relevant CI/Replay/admission/SQL
+  Gates, actionlint/zizmor, and two fixed SQL repeats. Selected .NET totals9306:
+  8774 Passed/532 NotExecuted (Unit6877/5; Integration1897/527). All9294 prior raw
+  test-name/outcome/error rows are unchanged, plus12 new Passed rows. Focused SQL
+  scope and both fixed repeats each report107 Passed/4 NotExecuted, total111.
+  NuGet reports23 projects and zero vulnerable rows; all23 lockfiles are unchanged.
+- Replay remains openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+  No deadline increase, assertion relaxation, dependency/workflow/policy change,
+  main-branch update, signing, release, image publication or deployment is included.
+  Generated evidence is classified under the existing archive's
+  gate-and-test-evidence/round547-sql-cleanup-cancellation-isolation-20260909.
+- This is callback isolation, not a bound on arbitrary provider callbacks or all
+  ThreadPool-starvation behavior. Historical SQL timing diagnosis, real remote
+  acceptance and the no-local-source migration remain incomplete.
+  Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round546 - rejected canonical string allocation
 
 - Baseline c2acfa17e98e8b0ca5b24a4e9b338abaa44aaa53 on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. The unchanged-source focused90
