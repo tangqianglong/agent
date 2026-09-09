@@ -795,7 +795,7 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
     private readonly ISqlServerProjectLockCommandGate _commandGate;
     private readonly ISqlServerProjectLockCleanupDispatcher _cleanupDispatcher;
     private readonly TimeProvider _cleanupTimeProvider;
-    // Never expose the operational token: SQL interruption and cleanup cannot depend on consumer callbacks.
+    // Keep timer/gate cancellation private and synchronous; provider/consumer callbacks use isolated signals.
     private readonly CancellationTokenSource _operationalLifetime = new();
     private readonly LeaseLossNotificationController _leaseLossNotification = new();
     private readonly Task _monitor;
@@ -885,6 +885,8 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
         using var linkedCancellation = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken,
             _operationalLifetime.Token);
+        using var probeInterruption = new LeaseLossNotificationController(
+            _operationalLifetime.Token, cancellationToken);
         var gateHeld = false;
         ExceptionDispatchInfo? pendingFailure = null;
         Exception? pendingEvidence = null;
@@ -894,7 +896,7 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
             await _commandGate.WaitAsync(linkedCancellation.Token);
             gateHeld = true;
             ThrowIfNotActive();
-            await _session.ProbeOwnershipAsync(linkedCancellation.Token);
+            await _session.ProbeOwnershipAsync(probeInterruption.Token);
             ThrowIfNotActive();
         }
         catch (OperationCanceledException exception) when (_operationalLifetime.IsCancellationRequested)
@@ -1295,6 +1297,7 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
         {
             while (await timer.WaitForNextTickAsync(_operationalLifetime.Token))
             {
+                using var probeInterruption = new LeaseLossNotificationController(_operationalLifetime.Token);
                 var gateHeld = false;
                 var stopMonitoring = false;
                 Exception? ownershipFailure = null;
@@ -1308,7 +1311,7 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
                     }
                     else
                     {
-                        await _session.ProbeOwnershipAsync(_operationalLifetime.Token);
+                        await _session.ProbeOwnershipAsync(probeInterruption.Token);
                         if (Volatile.Read(ref _state) != Active)
                             stopMonitoring = true;
                     }
@@ -1418,17 +1421,28 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
         }
     }
 
-    private sealed class LeaseLossNotificationController
+    private sealed class LeaseLossNotificationController : IDisposable
     {
         private readonly object _sync = new();
         private readonly CancellationTokenSource _source = new();
         private readonly CancellationToken _token;
+        private readonly CancellationTokenRegistration _operationalRegistration;
+        private readonly CancellationTokenRegistration _callerRegistration;
         private Task? _cancellationTask;
         private bool _released;
 
-        public LeaseLossNotificationController()
+        public LeaseLossNotificationController(
+            CancellationToken operationalToken = default,
+            CancellationToken callerToken = default)
         {
             _token = _source.Token;
+            // Only trusted Signal callbacks run on the parent cancellation path. A linked
+            // CTS would run arbitrary provider callbacks there, and its registration disposal
+            // could wait on those callbacks even after the provider operation has settled.
+            _operationalRegistration = operationalToken.UnsafeRegister(
+                static state => ((LeaseLossNotificationController)state!).Signal(), this);
+            _callerRegistration = callerToken.UnsafeRegister(
+                static state => ((LeaseLossNotificationController)state!).Signal(), this);
         }
 
         public CancellationToken Token => _token;
@@ -1460,6 +1474,8 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
                 TaskScheduler.Default);
         }
 
+        public void Dispose() => ReleaseAfterLeaseCleanup();
+
         public void ReleaseAfterLeaseCleanup()
         {
             Task? cancellationTask;
@@ -1472,6 +1488,10 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
                 cancellationTask = _cancellationTask;
             }
 
+            // Unregister outside the lock: a concurrent parent callback may be entering Signal.
+            // These registrations invoke only Signal, never provider or consumer callbacks.
+            _operationalRegistration.Dispose();
+            _callerRegistration.Dispose();
             if (cancellationTask is null || cancellationTask.IsCompleted)
             {
                 _source.Dispose();

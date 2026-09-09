@@ -1,6 +1,6 @@
 # Repository status and version storage
 
-Updated: 2026-09-09 UTC (round547 comparison observed 2026-09-09T12:30:17.808617+00:00).
+Updated: 2026-09-09 UTC (round548 comparison observed 2026-09-09T13:07:20.086631+00:00).
 
 ## Version storage policy
 
@@ -42,7 +42,67 @@ GitHub Actions acceptance evidence. Subsequent development validation must run
 without a skip directive, normally on a non-default work branch; default-branch
 attestation/release requires a separately reviewed approval configuration.
 
-## Latest local verification: round547 - SQL cleanup cancellation isolation
+## Latest local verification: round548 - SQL operational cancellation isolation
+
+- Baseline7107a0dd6a0df0303648bbe3f0195e48704eb512 on the existing nondefault
+  codex/sql-fixture-cleanup-reliability branch. A distinct reproducible defect let
+  provider ownership-probe cancellation callbacks block the cleanup coordinator
+  before its phase waits, connection-loss dispatch, and monitor-failure publication.
+  The initial12 regressions on original code produced10 failures/2 passing controls.
+- A helper-only CancelAsync attempt passed its initial29-command matrix but was
+  NOT qualified for publication: expanded tests exposed queued trusted gate/timer
+  cancellation and linked-token registration disposal waiting on provider callbacks.
+  The expanded16-case run failed4/passed12; four additional settled-probe cases
+  failed2/passed2. Those passing matrices and failing receipts remain retained.
+- Private operational timer/gate cancellation stays synchronous. Each ownership
+  probe now has an isolated notification source whose parent registrations invoke
+  only trusted, nonblocking Signal callbacks; provider callbacks run asynchronously
+  with faults observed. Its scope includes failure aggregation, gate release and
+  MarkLost, preserving fail-closed publication and the original cause ordering.
+  Parent registrations are disposed outside the controller lock. Pending probe
+  operations and cancellation callbacks retain their token source without blocking
+  the terminal cleanup result. Public lease-loss and cleanup-deadline isolation remain.
+- An intermediate helper released its probe signal before MarkLost on failed probes:
+  its focused run failed2/passed125/NotExecuted4. The final scoped design repairs
+  this without changing those assertions or publishing the cause prematurely.
+  Final20 regression tests cover both direct/monitor paths, blocked/throwing callbacks,
+  initiating-thread trusted cancellation, pending-operation token lifetime after
+  callbacks settle, and completed-operation cleanup while callbacks remain blocked.
+  Only a newly added direct-probe test assumption was corrected from monitor to
+  command-gate timeout, with an observed gate-admission barrier. Initial freezes and
+  failures are retained; no pre-existing test source/assertion or timeout is changed.
+  All20 final tests were frozen before the final source fix and remain unchanged.
+- Three compilable final-source mutants were rejected: asynchronous trusted
+  cancellation (2/2 failed), linked provider interruption (4/4 failed), premature
+  source disposal (6/6 failed). An earlier premature-release mutant did not compile
+  (CS8602) and is NOT counted as runtime detection; its receipts remain. All mutant
+  source was restored in memory; no source snapshots or binary backups were made.
+- Final29/29 commands passed on one unchanged source inventory: locked restore,
+  Release build, format verification, selected solution tests, direct/transitive
+  NuGet audit, workflow contracts, relevant CI/Replay/admission/SQL Gates,
+  actionlint/zizmor and two preplanned focused SQL repeats. Selected .NET9326 =
+  8794 Passed/532 NotExecuted; all9306 prior raw test-name/outcome/error rows are
+  unchanged, plus20 new Passed rows. Focused SQL and both fixed repeats each have
+  131 results =127 Passed/4 NotExecuted. Workflow375 =371 passed/4 skipped.
+  NuGet reports23 projects and zero vulnerable rows; all23 lockfiles are unchanged.
+- Replay remains openai-transport/v8 | semantic-kernel-json/v10 |
+  bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec.
+  No deadline increase, pre-existing assertion relaxation, dependency/workflow/policy
+  change, main update, signing, release, image publication or deployment is included.
+  Generated evidence is classified in the existing archive under
+  gate-and-test-evidence/round548-sql-operational-cancellation-isolation-20260909.
+- Read-only unauthenticated GitHub Actions REST returned403 (rate limit exceeded);
+  no current hosted CI conclusion was obtained, and no credential/rate-limit workaround
+  or manual rerun was attempted. This is not evidence of a billing failure. The pinned
+  dotnet/runtime v10.0.0 reference is not claimed latest or identical to installed10.0.11;
+  regression behavior was exercised on the installed runtime.
+- This is callback-path and lifetime isolation, not proof of arbitrary callback
+  completion or all ThreadPool-starvation scenarios. The historical round543
+  one-second SQL release-phase timeout is NOT causally repaired by these distinct
+  reproductions. Live acceptance and the no-local-source migration remain incomplete.
+  Overall: **repository/local contract NOT passed; live production acceptance pending**.
+
+## Previous local verification: round547 - SQL cleanup cancellation isolation
 
 - Baseline e04152c301465c162401ccf2411752ffa66d6e1c on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. All76 unchanged-source SQL lease
@@ -90,7 +150,7 @@ attestation/release requires a separately reviewed approval configuration.
   acceptance and the no-local-source migration remain incomplete.
   Overall: **repository/local contract NOT passed; live production acceptance pending**.
 
-## Previous local verification: round546 - rejected canonical string allocation
+## Prior local verification: round546 - rejected canonical string allocation
 
 - Baseline c2acfa17e98e8b0ca5b24a4e9b338abaa44aaa53 on the existing nondefault
   codex/sql-fixture-cleanup-reliability branch. The unchanged-source focused90
