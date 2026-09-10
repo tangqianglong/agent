@@ -43,6 +43,35 @@ Tests use an ephemeral loopback port, isolated test-only login values, disabled
 pooling/retry, and retained encryption/certificate verification. They do **not**
 constitute live SQL/TLS/OIDC acceptance. Existing real-SQL skipped tests remain.
 
+## Disposal lifecycle regression — unresolved (2026-09-10, round581)
+
+`OperatorRevocationDisposalTests` adds six fresh-process probes. Current production
+still disposes its serialization semaphore immediately, even when admitted calls
+are using or waiting on it. On unchanged production, four probes fail:
+
+- Real SqlClient stalled at local TDS PRELOGIN: disposal during caller cancellation
+  or the query deadline replaces the intended exception with
+  `ObjectDisposedException` from semaphore release.
+- One/eight queued calls: after disposal the controlled holder cannot release the
+  semaphore; queue accounting remains one/eight at probe exit. The probe does not
+  claim an unbounded-time observation of every waiter's eventual state.
+
+Idle disposal and repeated invalid/pre-canceled input controls pass. Every probe
+is an owned fresh process that the parent awaits/reaps, containing the broken
+queue lifecycle rather than leaving outstanding tasks in the main test host.
+Only synthetic loopback PRELOGIN is used; no SQL server or real authority is
+accessed. The normal cold-telemetry entry point gains an explicit test-only probe
+route; no production initialization or transport replacement is introduced.
+
+The intended safety requirement is to close new admission without destroying a
+gate still owned by existing calls, reject queued query dispatch after closure,
+preserve actual query/cancellation cleanup, and dispose resources after quiescence.
+Successful authority publication must also remain fail-closed across disposal.
+**The production fix was blocked by execution policy and was not applied.** These
+are deliberately failing regression tests, not green acceptance evidence. They
+must not be skipped, weakened or treated as a completed lifecycle repair. No
+alternate path/tool implementation was attempted after the denial.
+
 ## References
 
 - Microsoft.Data.SqlClient `SqlCommand.CommandTimeout`: network-read budget is
@@ -51,9 +80,17 @@ constitute live SQL/TLS/OIDC acceptance. Existing real-SQL skipped tests remain.
 - Microsoft.Data.SqlClient `SqlConnection.OpenAsync(CancellationToken)`: connection
   establishment has a distinct cancellation boundary.
 
+- The pinned .NET v10.0.0 `SemaphoreSlim` implementation documents disposal as
+  requiring other operations to have completed, and clears async waiter links.
+  Normal-TLS retrieval of the primary source was recorded alongside current
+  runtime probe evidence. This is explanatory reference, not runtime attestation:
+  `https://raw.githubusercontent.com/dotnet/runtime/v10.0.0/src/libraries/System.Private.CoreLib/src/System/Threading/SemaphoreSlim.cs`.
+
 Official reference snapshots and round-specific verification evidence are kept
 under the classified generated archive, not inside the source repository.
 
 Overall acceptance remains: **repository/local contract NOT passed; live
-production acceptance pending**. The previously observed 24 Windows TLS failures
-and the unconnected Node candidate are not resolved by this change.
+production acceptance pending**. The latest historical full .NET run has 20 TLS
+failures and 532 NotExecuted tests, separate from the four new local disposal
+regression failures. No full-suite rerun or production repair occurred here. The
+independent Node candidate remains unadopted; live acceptance is incomplete.
