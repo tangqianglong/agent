@@ -32,7 +32,7 @@ public sealed class SqlServerProjectLockProvider
     private static readonly TimeSpan OwnershipProbeInterval = TimeSpan.FromSeconds(2);
     private readonly string _connectionString;
     private readonly IGitTool _gitTool;
-    private readonly SourceMutationLockOptions _options;
+    private readonly SourceMutationLockIdentityMode _identityMode;
     private readonly int _sqlAcquireTimeoutMilliseconds;
     private readonly TimeSpan _sqlCleanupTimeout;
     private readonly SqlServerProjectLockSessionFactory _sessionFactory;
@@ -62,29 +62,32 @@ public sealed class SqlServerProjectLockProvider
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(connectionString);
         _gitTool = gitTool ?? throw new ArgumentNullException(nameof(gitTool));
-        _options = options ?? throw new ArgumentNullException(nameof(options));
-        if (_options.SqlAcquireTimeoutSeconds is
+        ArgumentNullException.ThrowIfNull(options);
+        // One provider must never split its lock namespace when the shared options object changes.
+        // A mode switch requires a new provider and coordinated draining of older Workers.
+        _identityMode = options.IdentityMode;
+        if (options.SqlAcquireTimeoutSeconds is
             < SourceMutationLockOptions.MinSqlAcquireTimeoutSeconds or
             > SourceMutationLockOptions.MaxSqlAcquireTimeoutSeconds)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(options),
-                _options.SqlAcquireTimeoutSeconds,
+                options.SqlAcquireTimeoutSeconds,
                 "The SQL source mutation lock acquisition timeout must be between 1 and 300 seconds.");
         }
 
-        if (_options.SqlCleanupTimeoutSeconds is
+        if (options.SqlCleanupTimeoutSeconds is
             < SourceMutationLockOptions.MinSqlCleanupTimeoutSeconds or
             > SourceMutationLockOptions.MaxSqlCleanupTimeoutSeconds)
         {
             throw new ArgumentOutOfRangeException(
                 nameof(options),
-                _options.SqlCleanupTimeoutSeconds,
+                options.SqlCleanupTimeoutSeconds,
                 "The SQL source mutation lock cleanup timeout must be between 1 and 120 seconds.");
         }
 
-        _sqlAcquireTimeoutMilliseconds = checked(_options.SqlAcquireTimeoutSeconds * 1000);
-        _sqlCleanupTimeout = TimeSpan.FromSeconds(_options.SqlCleanupTimeoutSeconds);
+        _sqlAcquireTimeoutMilliseconds = checked(options.SqlAcquireTimeoutSeconds * 1000);
+        _sqlCleanupTimeout = TimeSpan.FromSeconds(options.SqlCleanupTimeoutSeconds);
         _sessionFactory = sessionFactory ?? throw new ArgumentNullException(nameof(sessionFactory));
 
         var builder = new SqlConnectionStringBuilder(connectionString)
@@ -107,7 +110,7 @@ public sealed class SqlServerProjectLockProvider
     {
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.ProjectPath);
-        var resource = _options.IdentityMode switch
+        var resource = _identityMode switch
         {
             SourceMutationLockIdentityMode.Path => await ResolvePathResourceAsync(
                 request.ProjectPath,
@@ -116,7 +119,7 @@ public sealed class SqlServerProjectLockProvider
                 request.SourceIdentity ?? throw new InvalidOperationException(
                     "SourceMutationLock:IdentityMode=Explicit requires AgentRunRequest.SourceIdentity.")),
             _ => throw new InvalidOperationException(
-                $"Unsupported source mutation lock identity mode '{_options.IdentityMode}'.")
+                $"Unsupported source mutation lock identity mode '{_identityMode}'.")
         };
         return await AcquireResourceAsync(resource, cancellationToken);
     }

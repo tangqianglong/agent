@@ -12,7 +12,7 @@ namespace CodingAgent.Infrastructure.Projects;
 public sealed class ProjectLockProvider : IProjectLockProvider
 {
     private readonly IGitTool? _gitTool;
-    private readonly SourceMutationLockOptions _options;
+    private readonly SourceMutationLockIdentityMode _identityMode;
     private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new(StringComparer.Ordinal);
 
     public ProjectLockProvider(IGitTool? gitTool = null)
@@ -20,7 +20,10 @@ public sealed class ProjectLockProvider : IProjectLockProvider
 
     public ProjectLockProvider(SourceMutationLockOptions options, IGitTool? gitTool = null)
     {
-        _options = options ?? throw new ArgumentNullException(nameof(options));
+        ArgumentNullException.ThrowIfNull(options);
+        // One provider must never split its lock namespace when the shared options object changes.
+        // A mode switch requires a new provider and coordinated draining of older Workers.
+        _identityMode = options.IdentityMode;
         _gitTool = gitTool;
     }
 
@@ -36,7 +39,7 @@ public sealed class ProjectLockProvider : IProjectLockProvider
         ArgumentNullException.ThrowIfNull(request);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.ProjectPath);
 
-        var key = _options.IdentityMode switch
+        var key = _identityMode switch
         {
             SourceMutationLockIdentityMode.Path => await ResolvePathKeyAsync(
                 request.ProjectPath,
@@ -45,7 +48,7 @@ public sealed class ProjectLockProvider : IProjectLockProvider
                 request.SourceIdentity ?? throw new InvalidOperationException(
                     "SourceMutationLock:IdentityMode=Explicit requires AgentRunRequest.SourceIdentity.")),
             _ => throw new InvalidOperationException(
-                $"Unsupported source mutation lock identity mode '{_options.IdentityMode}'.")
+                $"Unsupported source mutation lock identity mode '{_identityMode}'.")
         };
 
         var gate = _locks.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
