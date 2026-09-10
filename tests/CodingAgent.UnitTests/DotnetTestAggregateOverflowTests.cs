@@ -231,9 +231,15 @@ public sealed class DotnetTestAggregateOverflowTests
     {
         var counts = new Dictionary<string, int> { ["total"] = 1, ["passed"] = 1, ["failed"] = 0, ["skipped"] = 0 };
         if (field is not null) counts[field] = value;
+        // Total overflow remains coherent passing evidence. Isolated other-counter
+        // overflows use an already failed result: success admission must not bless
+        // contradictory counts merely to reach this independent arithmetic boundary.
+        if (field == "total") counts["passed"] = value;
+        var alreadyFailed = field is "passed" or "failed" or "skipped";
         return new CommandResult
         {
-            Status = CommandExecutionStatus.Succeeded, FileName = "dotnet", Arguments = "test", ExitCode = 0,
+            Status = alreadyFailed ? CommandExecutionStatus.Failed : CommandExecutionStatus.Succeeded,
+            FileName = "dotnet", Arguments = "test", ExitCode = alreadyFailed ? null : 0,
             StandardOutput = $"project-{index}\nFailed:{counts["failed"]} Passed:{counts["passed"]} Skipped:{counts["skipped"]} Total:{counts["total"]}",
             StandardError = $"stderr-{index}", Duration = TimeSpan.FromTicks(ticks)
         };

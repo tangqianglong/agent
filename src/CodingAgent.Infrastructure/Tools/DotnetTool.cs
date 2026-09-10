@@ -265,15 +265,28 @@ public sealed class DotnetTool : IDotnetTool
     }
     private void EnsureTestsWereDiscovered(CommandResult result)
     {
-        if (result.IsSuccess && (result.TotalTests is null or 0))
-        {
-            result.Status = CommandExecutionStatus.Failed;
-            result.StandardError = BoundedText.TruncateMiddle(
-                string.Join(Environment.NewLine,
-                    new[] { result.StandardError, "dotnet test 未报告任何已发现测试；拒绝将无测试执行标记为成功。" }
-                        .Where(x => !string.IsNullOrWhiteSpace(x))),
-                _maxCommandOutputLength);
-        }
+        if (!result.IsSuccess) return;
+
+        string? diagnostic = null;
+        if (result.TotalTests is not > 0)
+            diagnostic = "dotnet test 未报告任何已发现测试；拒绝将无测试执行标记为成功。";
+        else if (result.ExitCode is not 0)
+            diagnostic = "dotnet test rejected: successful process requires a zero exit code.";
+        else if (result.PassedTests is not { } passed || result.FailedTests is not { } failed ||
+                 result.SkippedTests is not { } skipped || passed < 0 || failed < 0 || skipped < 0 ||
+                 (long)passed + failed + skipped != result.TotalTests.Value)
+            diagnostic = "dotnet test rejected: inconsistent test counters.";
+        else if (failed > 0)
+            diagnostic = "dotnet test rejected: summary reports failed tests.";
+
+        if (diagnostic is null) return;
+        // Parsed counts are diagnostic observations, not proof that a run passed.
+        // Preserve the process exit code rather than inventing an aggregate exit.
+        result.Status = CommandExecutionStatus.Failed;
+        result.StandardError = BoundedText.TruncateMiddle(
+            string.Join(Environment.NewLine,
+                new[] { result.StandardError, diagnostic }.Where(x => !string.IsNullOrWhiteSpace(x))),
+            _maxCommandOutputLength);
     }
 
     private sealed class TestResultAccumulator
@@ -336,7 +349,7 @@ public sealed class DotnetTool : IDotnetTool
             Status = _firstFailure?.Status ?? (_aggregationRejected ? CommandExecutionStatus.Failed : CommandExecutionStatus.Succeeded),
             FileName = "dotnet",
             Arguments = $"test ({_projectCount} projects)",
-            ExitCode = _firstFailure?.ExitCode ?? (_aggregationRejected ? (int?)null : 0),
+            ExitCode = _firstFailure is not null ? _firstFailure.ExitCode : (_aggregationRejected ? (int?)null : 0),
             StandardOutput = _standardOutput.ToString(),
             StandardError = _standardError.ToString(),
             Duration = TimeSpan.FromTicks(_durationTicks),
