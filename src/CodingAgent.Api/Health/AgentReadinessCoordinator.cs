@@ -448,6 +448,24 @@ internal sealed class AgentReadinessCoordinator : IDisposable
         }
     }
 
+    // Preserve the coordinator's fixed public reasons without trusting arbitrary check descriptions.
+    // Exact name/status/exception/message matching is a finite disclosure allowlist, not provenance.
+    internal static string? GetPublicFailureDescription(string name, HealthReportEntry entry)
+    {
+        if (!string.Equals(name, CoordinatorEntryName, StringComparison.Ordinal)
+            || entry.Status != HealthStatus.Unhealthy || entry.Exception is not null)
+            return null;
+
+        return entry.Description switch
+        {
+            DeadlineDescription => DeadlineDescription,
+            FailureDescription => FailureDescription,
+            ApplicationStoppingDescription => ApplicationStoppingDescription,
+            WaiterCapacityDescription => WaiterCapacityDescription,
+            _ => null
+        };
+    }
+
     private static HealthReport CreateApplicationStoppingReport() =>
         CreateSyntheticReport(ApplicationStoppingDescription, TimeSpan.Zero);
 

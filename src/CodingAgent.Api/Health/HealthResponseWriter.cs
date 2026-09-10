@@ -22,12 +22,23 @@ public static class HealthResponseWriter
                 entry => new
                 {
                     status = entry.Value.Status.ToString(),
-                    description = entry.Value.Description,
+                    description = AgentReadinessCoordinator.GetPublicFailureDescription(entry.Key, entry.Value)
+                        ?? PublicStatusDescription(entry.Value.Status),
                     durationMilliseconds = entry.Value.Duration.TotalMilliseconds
                 })
         };
         return context.Response.WriteAsync(JsonSerializer.Serialize(payload, JsonOptions));
     }
+
+    // HealthReport descriptions can contain exception messages, connection strings or check data.
+    // Anonymous probes receive only a finite public vocabulary, never arbitrary diagnostics.
+    private static string PublicStatusDescription(HealthStatus status) => status switch
+    {
+        HealthStatus.Healthy => "Health check is healthy.",
+        HealthStatus.Degraded => "Health check is degraded.",
+        HealthStatus.Unhealthy => "Health check is unhealthy.",
+        _ => "Health check status is unavailable."
+    };
 
     public static HealthCheckOptions ForTag(string tag) => new()
     {
