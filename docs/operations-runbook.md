@@ -5548,3 +5548,38 @@ require explicit request and lifecycle ownership, not merely a component cleanup
 flag. Run the existing Node entry point and production script syntax checks;
 do not weaken authentication or treat this subset as full production acceptance.
 NuGet direct/transitive audit policy and Replay tuple are unchanged.
+
+
+## Browser Job assignment: pending submission is not the historical Job
+
+When creating or retrying a Job, the console retains its remembered Job ID for
+an explicit retry if submission fails. That historical ID is not the active
+identity of a request which has not yet returned a Job response. A separate
+pending-assignment state now prevents cancellation and event-stream connection
+against that historical Job while waiting for response headers or body parsing.
+Starting a run revokes previous event-stream and completion ownership immediately.
+The cancel button stays disabled until `beginJob` installs the accepted Job ID;
+only then may credential reconnect and cancel operations address that Job.
+
+This applies to both normal submission and retry. Retry still addresses the
+remembered parent Job, not a cleared/null ID. Successful acceptance updates both
+active/last storage keys and enables cancellation. Rejection leaves history
+available for an explicit retry, without automatically resubmitting or cancelling
+anything. Current HTTP401 handling remains fail-closed. Clearing/replacing a
+credential during pending assignment does not reconnect the historical Job; an
+already accepted active Job continues to support credential reconnection.
+
+`tools/ci/tests/browser_job_assignment.test.cjs` runs the complete production
+script through the shared VM harness and actual HTTP helpers. The production
+Node entry includes29new regressions covering create/retry, delayed headers/body,
+programmatic cancellation despite a disabled button, connect/clear credentials,
+stream ownership revocation, accepted-Job operations, first submission, failed
+submission history and duplicate-submit guards. Existing123tests remain intact.
+These tests use a fake DOM, deterministic deferred HTTP responses and recorded
+SSE attachments, not a rendered browser or live server. They do not validate the
+Job-response schema, ambiguous network-failure recovery, or ownership of late
+cancellation responses; those are separate acceptance gaps.
+
+No NuGet dependency/audit setting, Replay tuple or workflow gate is changed.
+Full repository and live production acceptance still require the outstanding
+runtime, hosted CI, supply-chain and environment validations.

@@ -44,6 +44,7 @@ let runStartedAt = null;
 let elapsedTimer = null;
 let running = false;
 let currentJobId = null;
+let jobAssignmentPending = false;
 let currentStage = 'planning';
 let completingJob = null;
 let apiCredential = '';
@@ -311,6 +312,9 @@ function setStage(stage, finalState) {
 }
 
 function startRunUi() {
+  // Retain the historical Job for explicit retries, but revoke its active ownership.
+  jobAssignmentPending = true;
+  stopJobEvents();
   running = true;
   currentResult = null;
   window.clearInterval(elapsedTimer);
@@ -329,10 +333,11 @@ function startRunUi() {
   elements.elapsed.textContent = '00:00';
   elapsedTimer = window.setInterval(() => elements.elapsed.textContent = formatElapsed(Date.now() - runStartedAt), 1000);
   elements.cancelButton.classList.remove('hidden');
-  elements.cancelButton.disabled = false;
+  elements.cancelButton.disabled = true;
 }
 
 function stopRunUi(succeeded) {
+  jobAssignmentPending = false;
   running = false;
   window.clearInterval(elapsedTimer);
   stopJobEvents();
@@ -384,6 +389,8 @@ async function runAgent(event) {
 
 function beginJob(job) {
   currentJobId = job.jobId;
+  jobAssignmentPending = false;
+  elements.cancelButton.disabled = false;
   completingJob = null;
   lastEventSequence = 0;
   writeTabState('coding-agent:active-job', currentJobId);
@@ -436,6 +443,7 @@ function waitForEventStreamReconnect(delayMilliseconds, generation) {
 }
 
 function connectJobEvents(jobId, after = 0) {
+  if (jobAssignmentPending) return;
   stopJobEvents();
   lastEventSequence = Number.isSafeInteger(after) && after >= 0 ? after : 0;
   const generation = eventStreamGeneration;
@@ -443,6 +451,7 @@ function connectJobEvents(jobId, after = 0) {
 }
 
 function isCurrentJobEventStream(jobId, generation) {
+  if (jobAssignmentPending) return false;
   return running && currentJobId === jobId && generation === eventStreamGeneration;
 }
 
@@ -709,7 +718,7 @@ async function completeJob(jobId, knownJob = null, generation = eventStreamGener
 }
 
 async function cancelCurrentJob() {
-  if (!currentJobId || !running) return;
+  if (jobAssignmentPending || !currentJobId || !running) return;
   elements.cancelButton.disabled = true;
   try {
     await fetchJson(`/api/jobs/${currentJobId}/cancel`, { method: 'POST' });
