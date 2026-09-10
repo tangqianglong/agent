@@ -270,10 +270,10 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
                     int.MaxValue,
                     string.Empty)
             ];
-            _logger.LogWarning(ex,
+            TryLog(() => _logger.LogWarning(ex,
                 "Model discovery failed; {Purpose} is using configured fallback model {ModelId}.",
                 request.Purpose,
-                _options.ModelId.Trim());
+                _options.ModelId.Trim()));
         }
 
         var excluded = excludedModelIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -285,14 +285,15 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
         }
 
         var selected = await GetPinnedAsync(candidate.ModelId, candidate.Reason, cancellationToken);
-        _logger.LogInformation(
+        TryLog(() => _logger.LogInformation(
             "Agent model route: purpose={Purpose}, responseType={ResponseType}, promptCharacters={PromptCharacters}, model={ModelId}, reason={SelectionReason}, excluded={ExcludedCount}.",
             request.Purpose,
             request.ResponseType,
             request.PromptCharacters,
             selected.ModelId,
             selected.SelectionReason,
-            excluded.Count);
+            excluded.Count));
+        cancellationToken.ThrowIfCancellationRequested();
         return selected;
     }
 
@@ -392,7 +393,8 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
         }
         catch
         {
-            // Provider shutdown and transport cleanup must not depend on logging provider behavior.
+            // Routing, fallback, and transport cleanup must not depend on diagnostic sink behavior.
+            // Caller cancellation is checked outside this diagnostic-only boundary.
         }
     }
 }
