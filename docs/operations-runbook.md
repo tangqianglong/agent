@@ -5469,3 +5469,45 @@ verify registry content or replace Docker runtime tests, artifact custody,
 GHCR/OIDC/Sigstore validation or production acceptance. Do not raise a bound or
 weaken parsing to make unexpected release evidence pass: investigate the input
 and runner first. NuGet direct/transitive audit and Replay are unchanged.
+
+## Browser SSE generation ownership and obsolete status responses (Round 564)
+
+Each browser job-event connection owns a generation, its abort controller and
+its reconnect wait. Stopping/replacing that connection also revokes its pending
+completion ownership, including reconnects to the same job after credential
+changes. Responses from an obsolete generation must not advance the resume
+cursor, render progress/results, clear active-job recovery state, invalidate
+current credentials or cancel a replacement reconnect/completion.
+
+The console checks ownership after asynchronous connection/status reads and at
+event callbacks. The reader checks its owned AbortSignal before/after reads and
+between buffered frames; cancellation still cancels the reader and releases its
+lock. Attempt teardown aborts only the owned controller, never a replacement's
+controller. Completion uses an identity token, not a shared boolean that a late
+failure could clear. Generation-owned status reads defer HTTP 401 side effects
+to the fenced caller; other JSON calls retain automatic credential invalidation.
+A current 401 still pauses recovery without cancelling the backend job.
+
+The existing CI Node entry point `tools/ci/tests/browser_sse_event_contract.test.cjs`
+loads `browser_sse_generation.test.cjs`, which executes the complete production
+`app.js` in an isolated VM with deferred reads/responses and virtual timers.
+Coverage includes same/different-job replacement, real JSON authentication
+handling, completion ownership, pending/buffered reads, native ReadableStream
+cleanup, current completion, watchdog retries and existing fail-closed limits.
+These are deterministic local JavaScript contracts, not real browser, network,
+server or deployment acceptance. Run the existing Node entry point and both
+production script syntax checks; do not treat a green local subset as a full Gate.
+
+Reference algorithms: WHATWG DOM AbortSignal (`throwIfAborted`) and WHATWG
+Streams reader cancellation/release, in the official `whatwg/dom` and
+`whatwg/streams` GitHub repositories. This change does not replace the backend
+job authority, alter SSE canonical IDs or Replay tuples, relax protocol limits,
+change retry classification, or modify NuGet direct/transitive audit policy.
+
+For live validation, delay an old stream read and status response, reconnect to
+the same job with valid credentials, then release the delayed responses. Only
+the current connection may update cursor/UI/recovery state; a current 401 must
+still require reauthentication. Repeat with job replacement, terminal status,
+watchdog timeout and protocol failure. No live browser/deployment run is claimed
+by the repository tests. Overall acceptance still depends on the outstanding
+mandatory runtime, CI/supply-chain and live production Gates.

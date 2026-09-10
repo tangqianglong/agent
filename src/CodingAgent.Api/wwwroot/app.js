@@ -45,7 +45,7 @@ let elapsedTimer = null;
 let running = false;
 let currentJobId = null;
 let currentStage = 'planning';
-let completingJob = false;
+let completingJob = null;
 let apiCredential = '';
 let apiCredentialGeneration = 0;
 let modelCatalogRequestGeneration = 0;
@@ -383,7 +383,7 @@ async function runAgent(event) {
 
 function beginJob(job) {
   currentJobId = job.jobId;
-  completingJob = false;
+  completingJob = null;
   lastEventSequence = 0;
   writeTabState('coding-agent:active-job', currentJobId);
   writeTabState('coding-agent:last-job', currentJobId);
@@ -399,12 +399,15 @@ function cancelEventStreamReconnectWait() {
 
 function stopJobEvents() {
   eventStreamGeneration += 1;
+  completingJob = null;
   if (eventStreamAbortController) eventStreamAbortController.abort();
   eventStreamAbortController = null;
   cancelEventStreamReconnectWait();
 }
 
 function waitForEventStreamReconnect(delayMilliseconds, generation) {
+  // An obsolete continuation must not cancel the replacement generation's timer.
+  if (generation !== eventStreamGeneration) return Promise.resolve(false);
   cancelEventStreamReconnectWait();
   return new Promise(resolve => {
     let settled = false;
@@ -438,9 +441,13 @@ function connectJobEvents(jobId, after = 0) {
   void consumeJobEvents(jobId, generation);
 }
 
+function isCurrentJobEventStream(jobId, generation) {
+  return running && currentJobId === jobId && generation === eventStreamGeneration;
+}
+
 async function consumeJobEvents(jobId, generation) {
   let reconnectDelay = 500;
-  while (running && currentJobId === jobId && generation === eventStreamGeneration) {
+  while (isCurrentJobEventStream(jobId, generation)) {
     let controller = null;
     let connectWatchdog = null;
     let inactivityWatchdog = null;
@@ -466,6 +473,8 @@ async function consumeJobEvents(jobId, generation) {
         signal: controller.signal
       });
       connectWatchdog.disarm();
+      if (!isCurrentJobEventStream(jobId, generation)) return;
+      controller.signal.throwIfAborted();
       inactivityWatchdog = createEventStreamWatchdog(
         eventStreamInactivityTimeoutMilliseconds,
         () => abortForWatchdog('inactivity_timeout'),
@@ -485,28 +494,31 @@ async function consumeJobEvents(jobId, generation) {
       await readEventStream(
         response.body,
         envelope => {
+          if (!isCurrentJobEventStream(jobId, generation)) return;
           const decision = validateProgressEnvelope(envelope, jobId, lastEventSequence);
           if (decision.disposition === 'stale') return;
           lastEventSequence = decision.sequence;
           const progress = envelope.payload.progress;
           applyProgress(progress);
-          if (/^job\.(completed|failed|cancelled)$/.test(progress?.eventType || '')) void completeJob(jobId);
+          if (/^job\.(completed|failed|cancelled)$/.test(progress?.eventType || '')) void completeJob(jobId, null, generation);
         },
         malformedEvent => {
+          if (!isCurrentJobEventStream(jobId, generation)) return;
           const decision = validateMalformedEventId(malformedEvent.id, lastEventSequence);
           if (decision.disposition === 'stale') return;
           lastEventSequence = decision.sequence;
           elements.logText.textContent = `已跳过损坏的实时事件 #${decision.sequence}，后续事件仍会继续处理。`;
         },
         () => inactivityWatchdog.arm(),
-        () => { streamObservedFrame = true; });
+        () => { streamObservedFrame = true; },
+        controller.signal);
       inactivityWatchdog.disarm();
 
-      if (!running || currentJobId !== jobId || generation !== eventStreamGeneration) return;
-      if (await inspectJob(jobId)) return;
+      if (!isCurrentJobEventStream(jobId, generation)) return;
+      if (await inspectJob(jobId, generation)) return;
     } catch (caughtError) {
       let error = caughtError;
-      if (generation !== eventStreamGeneration) return;
+      if (!isCurrentJobEventStream(jobId, generation)) return;
       if (error?.name === 'AbortError' && watchdogReason === null) return;
       if (watchdogReason === 'connect_timeout') error = new Error('实时事件连接在 15 秒内未建立。');
       if (watchdogReason === 'inactivity_timeout') error = new Error('实时事件连接连续 30 秒没有收到任何数据。');
@@ -540,9 +552,11 @@ async function consumeJobEvents(jobId, generation) {
     } finally {
       connectWatchdog?.disarm();
       inactivityWatchdog?.disarm();
+      controller?.abort();
       if (eventStreamAbortController === controller) eventStreamAbortController = null;
     }
 
+    if (!isCurrentJobEventStream(jobId, generation)) return;
     const reconnectPlan = planEventStreamReconnect(
       reconnectDelay,
       streamObservedFrame,
@@ -555,14 +569,18 @@ async function consumeJobEvents(jobId, generation) {
   }
 }
 
-async function readEventStream(stream, onEvent, onMalformedEvent, onActivity, onFrame) {
+async function readEventStream(stream, onEvent, onMalformedEvent, onActivity, onFrame, signal) {
+  signal?.throwIfAborted();
   const reader = stream.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
   let buffer = '';
   let pendingCarriageReturn = false;
   try {
     while (true) {
+      signal?.throwIfAborted();
       const { value, done } = await reader.read();
+      // A read may already be queued when cancellation revokes this connection.
+      signal?.throwIfAborted();
       if (value?.byteLength > 0) onActivity();
       let decodedChunk;
       try {
@@ -578,11 +596,13 @@ async function readEventStream(stream, onEvent, onMalformedEvent, onActivity, on
       buffer += normalizedChunk.text;
       let boundary;
       while ((boundary = buffer.indexOf('\n\n')) >= 0) {
+        signal?.throwIfAborted();
         if (boundary > maximumSseEventCharacters) {
           throw eventStreamProtocolError('实时事件超过浏览器安全上限。');
         }
         const block = buffer.slice(0, boundary);
         dispatchEventBlock(block, onEvent, onMalformedEvent);
+        signal?.throwIfAborted();
         if (block.length > 0) onFrame();
         buffer = buffer.slice(boundary + 2);
       }
@@ -640,22 +660,26 @@ function applyProgress(progress) {
   elements.sideStatus.textContent = status.includes('cancel') ? '正在取消' : '执行中';
 }
 
-async function inspectJob(jobId) {
-  if (!running || currentJobId !== jobId || completingJob) return false;
-  const job = await fetchJson(`/api/jobs/${jobId}`);
+async function inspectJob(jobId, generation = eventStreamGeneration) {
+  if (!isCurrentJobEventStream(jobId, generation) || completingJob) return false;
+  const job = await fetchJson(`/api/jobs/${jobId}`, { deferUnauthorized: true });
+  if (!isCurrentJobEventStream(jobId, generation)) return false;
   if (job.isTerminal) {
-    await completeJob(jobId, job);
+    await completeJob(jobId, job, generation);
     return true;
   }
   return false;
 }
 
-async function completeJob(jobId, knownJob = null) {
-  if (completingJob || currentJobId !== jobId) return;
-  completingJob = true;
+async function completeJob(jobId, knownJob = null, generation = eventStreamGeneration) {
+  if (!isCurrentJobEventStream(jobId, generation) || completingJob) return;
+  // Identity ownership prevents a late response from releasing a newer completion.
+  const completion = { jobId, generation };
+  completingJob = completion;
   try {
-    const job = knownJob || await fetchJson(`/api/jobs/${jobId}`);
-    if (!job.isTerminal) { completingJob = false; return; }
+    const job = knownJob || await fetchJson(`/api/jobs/${jobId}`, { deferUnauthorized: true });
+    if (!isCurrentJobEventStream(jobId, generation) || completingJob !== completion) return;
+    if (!job.isTerminal) return;
     removeTabState('coding-agent:active-job');
     const result = job.result;
     const succeeded = String(job.status).toLowerCase() === 'succeeded' && result;
@@ -670,8 +694,7 @@ async function completeJob(jobId, knownJob = null) {
     }
     notify(succeeded ? '自动开发任务已成功完成。' : (job.failureReason || '任务未通过质量门禁。'), !succeeded);
   } catch (error) {
-    completingJob = false;
-    if (!running || currentJobId !== jobId) return;
+    if (!isCurrentJobEventStream(jobId, generation) || completingJob !== completion) return;
     if (error?.status === 401) {
       invalidateCredentialForError(error, 'Bearer 凭据无效或已轮换。');
       elements.logText.textContent = '最终状态读取已暂停；后台 Job 未取消。重新连接后将继续恢复。';
@@ -679,6 +702,8 @@ async function completeJob(jobId, knownJob = null) {
     }
     elements.logText.textContent = '最终状态暂时无法读取；实时通道将继续重试，不会把后台 Job 误判为失败。';
     notify(error.message || '最终状态读取失败，稍后自动重试。', true);
+  } finally {
+    if (completingJob === completion) completingJob = null;
   }
 }
 
@@ -723,11 +748,12 @@ async function readResponseBody(response) {
   try { return JSON.parse(text); } catch { return { detail: '服务端返回了无效的 JSON 响应。' }; }
 }
 
-async function fetchJson(url, options = {}) {
+async function fetchJson(url, { deferUnauthorized = false, ...options } = {}) {
   const response = await apiFetch(url, options);
   const body = await readResponseBody(response);
   if (!response.ok) {
-    if (response.status === 401) invalidateCredentialForResponse(response, 'Bearer 凭据无效或已轮换。');
+    // Generation-owned status callers must fence before applying authentication effects.
+    if (response.status === 401 && !deferUnauthorized) invalidateCredentialForResponse(response, 'Bearer 凭据无效或已轮换。');
     throw apiError(response, body);
   }
   return body;
