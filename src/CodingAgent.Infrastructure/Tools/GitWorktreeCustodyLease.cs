@@ -1,9 +1,7 @@
-using System.Buffers;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.ExceptionServices;
 using CodingAgent.Application.Abstractions;
-using CodingAgent.Application.Utilities;
 using CodingAgent.Infrastructure.Execution;
 
 namespace CodingAgent.Infrastructure.Tools;
@@ -761,26 +759,8 @@ internal sealed class GitWorktreeCustodyLease : IGitWorktreeCustodyLease
             return GitCustodyProcessOutput.DrainAsync(output, timeout, stopFailure);
         }
 
-        private static async Task<string> ReadBoundedAsync(StreamReader reader)
-        {
-            var buffer = new BoundedTextBuffer(8192);
-            var chunk = ArrayPool<char>.Shared.Rent(1024);
-            try
-            {
-                while (true)
-                {
-                    var read = await reader.ReadAsync(chunk.AsMemory());
-                    if (read == 0)
-                        break;
-                    buffer.Append(chunk.AsSpan(0, read));
-                }
-                return buffer.ToString();
-            }
-            finally
-            {
-                ArrayPool<char>.Shared.Return(chunk);
-            }
-        }
+        private static Task<string> ReadBoundedAsync(StreamReader reader) =>
+            GitCustodyOutputReader.ReadAsync(reader);
 
         private static Exception? TryKill(Process process)
         {
