@@ -190,6 +190,7 @@ public sealed class AgentOperatorListenerSecurityTests : IAsyncLifetime
         Assert.IsAssignableFrom<HttpRequestException>(exception);
         Assert.Equal(0, RequiredMaterialProvider.GetStatus().ActiveMaterialLeases);
         AssertOperatorSecurityRejections(
+            listener,
             measurements,
             AgentListenerConnectionAdmission.OperatorServerNameReason);
         Assert.DoesNotContain(
@@ -226,6 +227,7 @@ public sealed class AgentOperatorListenerSecurityTests : IAsyncLifetime
             $"Unexpected exception type: {exception.GetType().FullName}");
         Assert.Equal(0, RequiredMaterialProvider.GetStatus().ActiveMaterialLeases);
         AssertOperatorSecurityRejections(
+            listener,
             measurements,
             AgentListenerConnectionAdmission.OperatorServerNameReason);
     }
@@ -241,6 +243,7 @@ public sealed class AgentOperatorListenerSecurityTests : IAsyncLifetime
 
         Assert.IsAssignableFrom<HttpRequestException>(exception);
         AssertOperatorSecurityRejections(
+            listener,
             measurements,
             AgentListenerConnectionAdmission.OperatorClientCertificateReason);
     }
@@ -285,6 +288,7 @@ public sealed class AgentOperatorListenerSecurityTests : IAsyncLifetime
 
         Assert.IsAssignableFrom<HttpRequestException>(exception);
         AssertOperatorSecurityRejections(
+            listener,
             measurements,
             AgentListenerConnectionAdmission.OperatorClientCertificateReason);
     }
@@ -508,9 +512,10 @@ public sealed class AgentOperatorListenerSecurityTests : IAsyncLifetime
             _connectionAdmission.RecordOperatorSecurityRejection(AgentOperatorListenerRejectionReason.ClientCertificate);
 
             AssertOperatorSecurityRejections(
+                listener,
                 measurements,
                 AgentListenerConnectionAdmission.OperatorClientCertificateReason);
-            Assert.Single(measurements);
+            Assert.Single(measurements, item => item.Value != 0);
         }
         finally
         {
@@ -547,15 +552,26 @@ public sealed class AgentOperatorListenerSecurityTests : IAsyncLifetime
     }
 
     private static void AssertOperatorSecurityRejections(
+        MeterListener listener,
         ConcurrentBag<OperatorSecurityRejectionMeasurement> measurements,
         string expectedReason)
     {
-        Assert.NotEmpty(measurements);
+        listener.RecordObservableInstruments();
+        var reasons = new[]
+        {
+            AgentListenerConnectionAdmission.OperatorConnectionLimitReason,
+            AgentListenerConnectionAdmission.OperatorServerNameReason,
+            AgentListenerConnectionAdmission.OperatorClientCertificateReason
+        };
+        Assert.Equal(3, measurements.Count);
+        Assert.Equal(3, measurements.Select(item => item.Tags.GetValueOrDefault("reason"))
+            .Distinct(StringComparer.Ordinal).Count());
         Assert.All(measurements, item =>
         {
-            Assert.Equal(1, item.Value);
             Assert.Equal(new[] { "reason" }, item.Tags.Keys.Order().ToArray());
-            Assert.Equal(expectedReason, item.Tags.GetValueOrDefault("reason"));
+            var reason = item.Tags.GetValueOrDefault("reason");
+            Assert.Contains(reason, reasons);
+            Assert.Equal(string.Equals(reason, expectedReason, StringComparison.Ordinal) ? 1L : 0L, item.Value);
         });
     }
 

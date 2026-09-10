@@ -34,8 +34,9 @@ internal sealed class AgentListenerConnectionAdmission : IDisposable
 
     private const string MeterVersion = "1.0.0";
     private readonly Meter _meter = new(MeterName, MeterVersion);
-    private readonly Counter<long> _admissions;
-    private readonly Counter<long> _operatorSecurityRejections;
+    // Fixed-cardinality cumulative totals: connection paths never invoke metric observers.
+    private readonly long[] _admissionCounts = new long[6];
+    private readonly long[] _securityRejections = new long[3];
     private long _publicActive;
     private long _managementActive;
     private long _operatorActive;
@@ -43,12 +44,14 @@ internal sealed class AgentListenerConnectionAdmission : IDisposable
 
     public AgentListenerConnectionAdmission()
     {
-        _admissions = _meter.CreateCounter<long>(
+        _meter.CreateObservableCounter<long>(
             AdmissionMetricName,
+            ObserveAdmissions,
             unit: "{connection}",
             description: "Listener connection admissions by fixed plane and outcome.");
-        _operatorSecurityRejections = _meter.CreateCounter<long>(
+        _meter.CreateObservableCounter<long>(
             OperatorSecurityRejectionMetricName,
+            ObserveSecurityRejections,
             unit: "{connection}",
             description: "Operator listener security rejections by fixed reason.");
         _meter.CreateObservableGauge<long>(
@@ -96,15 +99,38 @@ internal sealed class AgentListenerConnectionAdmission : IDisposable
 
     internal void RecordOperatorSecurityRejection(AgentOperatorListenerRejectionReason reason)
     {
-        try
+        // Telemetry observers are non-authoritative and must never change rejection semantics.
+        var index = reason switch
         {
-            _operatorSecurityRejections.Add(
-                1,
-                new KeyValuePair<string, object?>("reason", GetOperatorRejectionReason(reason)));
+            AgentOperatorListenerRejectionReason.ConnectionLimit => 0,
+            AgentOperatorListenerRejectionReason.ServerName => 1,
+            AgentOperatorListenerRejectionReason.ClientCertificate => 2,
+            _ => -1
+        };
+        if (index < 0 || Volatile.Read(ref _disposed) != 0)
+            return;
+        IncrementSaturating(ref _securityRejections[index]);
+    }
+
+    private IEnumerable<Measurement<long>> ObserveAdmissions()
+    {
+        for (var index = 0; index < 6; index++)
+        {
+            var plane = GetPlaneName((AgentListenerPlane)(index / 2));
+            var outcome = index % 2 == 0 ? "accepted" : "rejected";
+            yield return new Measurement<long>(Interlocked.Read(ref _admissionCounts[index]),
+                new KeyValuePair<string, object?>("plane", plane),
+                new KeyValuePair<string, object?>("outcome", outcome));
         }
-        catch
+    }
+
+    private IEnumerable<Measurement<long>> ObserveSecurityRejections()
+    {
+        for (var index = 0; index < 3; index++)
         {
-            // Telemetry observers are non-authoritative and must never change rejection semantics.
+            var reason = (AgentOperatorListenerRejectionReason)index;
+            yield return new Measurement<long>(Interlocked.Read(ref _securityRejections[index]),
+                new KeyValuePair<string, object?>("reason", GetOperatorRejectionReason(reason)));
         }
     }
 
@@ -134,16 +160,31 @@ internal sealed class AgentListenerConnectionAdmission : IDisposable
 
     private void TryRecordAdmission(AgentListenerPlane plane, string outcome)
     {
-        try
+        // Telemetry observers are non-authoritative and must never change admission semantics.
+        var planeIndex = plane switch
         {
-            _admissions.Add(
-                1,
-                new KeyValuePair<string, object?>("plane", GetPlaneName(plane)),
-                new KeyValuePair<string, object?>("outcome", outcome));
-        }
-        catch
+            AgentListenerPlane.Public => 0,
+            AgentListenerPlane.Management => 1,
+            AgentListenerPlane.Operator => 2,
+            _ => -1
+        };
+        var outcomeIndex = outcome switch { "accepted" => 0, "rejected" => 1, _ => -1 };
+        if (planeIndex < 0 || outcomeIndex < 0 || Volatile.Read(ref _disposed) != 0)
+            return;
+        IncrementSaturating(ref _admissionCounts[planeIndex * 2 + outcomeIndex]);
+    }
+
+    private static void IncrementSaturating(ref long counter)
+    {
+        // No callback, logger, task or queue on connection admission/security paths.
+        // Collection never resets totals; failed/slow readers cannot lose increments.
+        var observed = Interlocked.Read(ref counter);
+        while (observed < long.MaxValue)
         {
-            // Telemetry observers are non-authoritative and must never change admission semantics.
+            var previous = Interlocked.CompareExchange(ref counter, observed + 1, observed);
+            if (previous == observed)
+                return;
+            observed = previous;
         }
     }
 
