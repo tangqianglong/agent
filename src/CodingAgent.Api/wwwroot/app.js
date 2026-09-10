@@ -543,6 +543,7 @@ async function consumeJobEvents(jobId, generation) {
         error?.retryable ?? null,
         error?.name === 'SseEventContractError'
           || error?.name === 'EventStreamProtocolError'
+          || error?.name === 'JobSnapshotContractError'
           || error?.invalidRetryableHint === true);
       if (failureDisposition === 'reauthenticate') {
         invalidateCredentialForError(error, 'SSE 连接的 Bearer 凭据无效或已轮换。');
@@ -676,10 +677,38 @@ function applyProgress(progress) {
   elements.sideStatus.textContent = status.includes('cancel') ? '正在取消' : '执行中';
 }
 
+// Read-side snapshots must match the requested resource before any terminal/UI effects.
+// Enum spelling follows AgentJobsController's System.Text.Json string-enum contract.
+function validateJobSnapshot(job, expectedJobId) {
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const guid = value => typeof value === 'string' && value.length === 36
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+  const jobStatuses = ['Queued', 'Running', 'AwaitingApproval', 'Succeeded', 'Failed',
+    'Cancelled', 'ApprovalIntegrating', 'Rejecting'];
+  const runStatuses = ['Pending', 'Planning', 'Developing', 'Reviewing', 'Validating',
+    'Integrating', 'AwaitingApproval', 'Succeeded', 'Failed', 'TimedOut', 'Cancelled', 'MaxIterationsExceeded'];
+  const terminalStatuses = ['Succeeded', 'Failed', 'Cancelled'];
+  if (!record(job) || !guid(job.jobId) || !guid(expectedJobId)
+    || job.jobId.toLowerCase() !== expectedJobId.toLowerCase()
+    || !jobStatuses.includes(job.status)
+    || typeof job.isTerminal !== 'boolean'
+    || job.isTerminal !== terminalStatuses.includes(job.status)
+    || (job.result !== null && (!record(job.result) || !guid(job.result.runId)
+      || !runStatuses.includes(job.result.status)))
+    || (job.currentMessage != null && typeof job.currentMessage !== 'string')
+    || (job.failureReason != null && typeof job.failureReason !== 'string')) {
+    const error = new Error('Job 状态响应的身份或结构无效；已保留恢复信息，请检查服务端协议后重新连接。');
+    error.name = 'JobSnapshotContractError';
+    throw error;
+  }
+  return job;
+}
+
 async function inspectJob(jobId, generation = eventStreamGeneration) {
   if (!isCurrentJobEventStream(jobId, generation) || completingJob) return false;
   const job = await fetchJson(`/api/jobs/${jobId}`, { deferUnauthorized: true });
   if (!isCurrentJobEventStream(jobId, generation)) return false;
+  validateJobSnapshot(job, jobId);
   if (job.isTerminal) {
     await completeJob(jobId, job, generation);
     return true;
@@ -695,6 +724,7 @@ async function completeJob(jobId, knownJob = null, generation = eventStreamGener
   try {
     const job = knownJob || await fetchJson(`/api/jobs/${jobId}`, { deferUnauthorized: true });
     if (!isCurrentJobEventStream(jobId, generation) || completingJob !== completion) return;
+    validateJobSnapshot(job, jobId);
     if (!job.isTerminal) return;
     removeTabState('coding-agent:active-job');
     const result = job.result;
@@ -714,6 +744,12 @@ async function completeJob(jobId, knownJob = null, generation = eventStreamGener
     if (error?.status === 401) {
       invalidateCredentialForError(error, 'Bearer 凭据无效或已轮换。');
       elements.logText.textContent = '最终状态读取已暂停；后台 Job 未取消。重新连接后将继续恢复。';
+      return;
+    }
+    if (error?.name === 'JobSnapshotContractError') {
+      stopJobEvents();
+      elements.logText.textContent = '最终 Job 状态响应无效；读取已暂停，后台 Job 未取消。';
+      notify(error.message, true);
       return;
     }
     elements.logText.textContent = '最终状态暂时无法读取；实时通道将继续重试，不会把后台 Job 误判为失败。';
@@ -965,6 +1001,7 @@ async function restoreTabState() {
     try {
       const job = await fetchJson(`/api/jobs/${activeJobId}`, { deferUnauthorized: true });
       if (!isCurrentRestore()) return false;
+      validateJobSnapshot(job, activeJobId);
       currentJobId = activeJobId;
       if (job.isTerminal) {
         removeTabState('coding-agent:active-job');
@@ -986,6 +1023,10 @@ async function restoreTabState() {
         invalidateCredentialForError(error, 'Bearer 凭据无效或已轮换。');
         return false;
       }
+      if (error?.name === 'JobSnapshotContractError') {
+        notify(error.message, true);
+        return false; // Do not hide a corrupt active response behind unrelated history.
+      }
       if (error?.status === 404) removeTabState('coding-agent:active-job');
     }
   }
@@ -996,6 +1037,7 @@ async function restoreTabState() {
   try {
     const job = await fetchJson(`/api/jobs/${lastJobId}`, { deferUnauthorized: true });
     if (!isCurrentRestore()) return false;
+    validateJobSnapshot(job, lastJobId);
     currentJobId = lastJobId;
     if (job.result) {
       currentResult = job.result;
@@ -1008,6 +1050,7 @@ async function restoreTabState() {
     if (!isCurrentRestore()) return false;
     if (error?.status === 401) invalidateCredentialForError(error, 'Bearer 凭据无效或已轮换。');
     else if (error?.status === 404) removeTabState('coding-agent:last-job');
+    else if (error?.name === 'JobSnapshotContractError') notify(error.message, true);
   }
   return false;
 }

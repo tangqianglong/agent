@@ -119,6 +119,12 @@ function frame(sequence = 8, eventType = 'test.event', jobId = oldJob) {
 }
 
 function chunk(text) { return { value: encoder.encode(text), done: false }; }
-function terminal() { return { isTerminal: true, status: 'succeeded', result: { runId: 'test-run' } }; }
+function jobSnapshot(jobId = oldJob, status = 'Running', result = null) {
+  return { jobId, status, isTerminal: ['Succeeded', 'Failed', 'Cancelled'].includes(status),
+    result, currentMessage: 'fixture-job-progress', failureReason: null };
+}
+function terminal(jobId = oldJob) {
+  return jobSnapshot(jobId, 'Succeeded', { runId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', status: 'Succeeded' });
+}
 
-module.exports = { test, harness, deferred, flush, streamFixture, response, frame, chunk, terminal, oldJob, newJob, encoder };
+module.exports = { test, harness, deferred, flush, streamFixture, response, frame, chunk, terminal, jobSnapshot, oldJob, newJob, encoder };

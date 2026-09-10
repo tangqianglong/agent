@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { test, harness, deferred, flush, streamFixture, response, frame, chunk, terminal, oldJob, newJob, encoder } = require('./browser_control_plane_harness.cjs');
+const { test, harness, deferred, flush, streamFixture, response, frame, chunk, terminal, jobSnapshot, oldJob, newJob, encoder } = require('./browser_control_plane_harness.cjs');
 
 for (const sameJob of [false, true]) {
   for (const text of [frame(), 'event: progress\nid: 8\ndata: {broken\n\n', frame(8, 'job.completed')]) {
@@ -80,7 +80,7 @@ for (const sameJob of [false, true]) {
       const owner = h.evaluate('eventStreamReconnectWait');
       const before = h.snapshot();
       if (outcome === 'error') pending.reject(Object.assign(new Error('old-auth-failure'), { status: 401 }));
-      else pending.resolve(outcome === 'terminal' ? terminal() : { isTerminal: false });
+      else pending.resolve(outcome === 'terminal' ? terminal() : jobSnapshot());
       await consumed;
       assert.deepEqual(h.snapshot(), before);
       assert.equal(h.evaluate('eventStreamReconnectWait'), owner);
@@ -105,10 +105,10 @@ for (const sameJob of [false, true]) {
       const before = h.snapshot();
       if (outcome === 'error' || outcome === 'unauthorized') {
         oldResponse.reject(Object.assign(new Error('obsolete failure'), { status: outcome === 'unauthorized' ? 401 : 503 }));
-      } else oldResponse.resolve(outcome === 'terminal' ? terminal() : { isTerminal: false });
+      } else oldResponse.resolve(outcome === 'terminal' ? terminal() : jobSnapshot());
       await completing;
       assert.deepEqual(h.snapshot(), before);
-      newResponse.resolve(terminal());
+      newResponse.resolve(terminal(sameJob ? oldJob : newJob));
       await replacement;
       assert.equal(h.evaluate('running'), false);
       assert.equal(h.storage.has('coding-agent:active-job'), false);
@@ -126,7 +126,7 @@ test('completion is single-flight and releases ownership after a current nonterm
   const first = h.context.completeJob(oldJob);
   await h.context.completeJob(oldJob);
   assert.equal(requests, 1);
-  pending.resolve({ isTerminal: false });
+  pending.resolve(jobSnapshot());
   await first;
   assert.ok(!h.evaluate('completingJob'));
   h.context.fetchJson = async () => { throw new Error('temporary'); };
@@ -307,7 +307,7 @@ test('EOF retry releases its owned transport before reconnect wait', async () =>
   const f = streamFixture();
   let signal;
   h.context.apiFetch = async (url, options) => { signal = options.signal; return response(f.stream); };
-  h.context.fetchJson = async () => ({ isTerminal: false });
+  h.context.fetchJson = async () => jobSnapshot();
   const consumed = h.context.consumeJobEvents(oldJob, h.evaluate('eventStreamGeneration'));
   await flush();
   assert.ok(h.evaluate('eventStreamReconnectWait'));

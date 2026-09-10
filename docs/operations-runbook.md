@@ -5623,3 +5623,42 @@ response-schema validation and ambiguous mutation recovery remain separate gaps.
 NuGet direct/transitive audit policy, lockfiles, Replay tuple and server mutation
 contracts are unchanged. The passing browser subset is not full repository or
 live production acceptance.
+
+
+### Read-side Job snapshot validation (Round568)
+
+The browser validates successful Job GET responses before inspection, completion
+(including an already-fetched snapshot), or active/last-Job restoration can apply
+state. Each response must be an object with a canonical-format GUID matching the
+requested Job (case-insensitive), a declared `AgentJobStatus` string, and a boolean
+`isTerminal` agreeing with Succeeded/Failed/Cancelled. A non-null result must be an
+object with a GUID Run ID and a declared `AgentRunStatus` string. Non-null message
+and failure text must be strings. Enum spelling follows the checked-in controller
+and its default System.Text.Json string-enum converter; numeric or unknown enum
+values are not silently treated as running. Unknown metadata remains compatible.
+This validates the control envelope and result identity/status header, not every
+nested result, patch, validation, conversation or approval field.
+
+Ownership checks still precede validation effects. An obsolete response cannot
+pause a replacement run, erase its recovery keys, display a protocol error or
+invalidate replacement credentials. A current invalid snapshot is not evidence
+of backend completion or failure. The completion path and SSE EOF status probe
+pause protocol retries, preserve the active Job, and offer explicit reconnection.
+Idle restoration preserves its keys and reports the protocol error; a malformed
+active response cannot silently fall back to unrelated history. An authoritative
+current404 and current401 keep their existing missing-Job/authentication behavior.
+No backend mutation, implicit cancellation or automatic submission retry is added.
+
+The production Node entry includes `browser_job_snapshot.test.cjs`:157new tests
+plus211prior tests. The older SSE and restoration fixtures now carry real GUIDs,
+server enum spelling, and result headers; their behavioral assertions are kept
+(the fixture strings changed, so those files are not byte-identical). Tests use
+the complete actual browser script, real HTTP helper functions with fake responses,
+and simulated DOM/timers, not a running browser or live backend. Static checks
+also compare the declared8Job/12Run enum values, without executing .NET.
+
+Create/retry/cancel mutation response schemas, ambiguous submission recovery,
+full nested-result validation and late conversation rendering remain separate
+work. NuGet audit configuration and23lockfiles, Replay tuple, server contracts
+and cancellation/SSE ownership rules are unchanged. This passing subset does not
+resolve the full runtime, supply-chain, archive quota or hosted acceptance gaps.

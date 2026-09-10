@@ -321,3 +321,4 @@ require('./browser_sse_generation.test.cjs');
 require('./browser_tab_recovery.test.cjs');
 require('./browser_job_assignment.test.cjs');
 require('./browser_job_cancellation.test.cjs');
+require('./browser_job_snapshot.test.cjs');

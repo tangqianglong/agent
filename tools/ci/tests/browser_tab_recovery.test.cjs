@@ -1,12 +1,12 @@
 const assert = require('node:assert/strict');
-const { test, harness, deferred, flush, oldJob, newJob } = require('./browser_control_plane_harness.cjs');
+const { test, harness, deferred, flush, oldJob, newJob, jobSnapshot } = require('./browser_control_plane_harness.cjs');
 const activeKey = 'coding-agent:active-job';
 const lastKey = 'coding-agent:last-job';
 const thirdJob = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 
-function job(jobId = oldJob, isTerminal = true, runId = 'old-result') {
-  return { jobId, isTerminal, status: isTerminal ? 'succeeded' : 'running',
-    result: isTerminal ? { runId } : null, currentMessage: 'old-job-progress' };
+function job(jobId = oldJob, isTerminal = true, runId = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc') {
+  return { ...jobSnapshot(jobId, isTerminal ? 'Succeeded' : 'Running',
+    isTerminal ? { runId, status: 'Succeeded' } : null), currentMessage: 'old-job-progress' };
 }
 
 function jsonResponse(status, body) {
@@ -88,11 +88,11 @@ for (const origin of ['active', 'last']) {
       let requests = 0;
       h.context.fetch = async () => (++requests === 1
         ? { ...jsonResponse(typeof outcome === 'number' ? outcome : 200, {}), text: () => first.promise }
-        : jsonResponse(200, job(oldJob, true, 'newest-result')));
+        : jsonResponse(200, job(oldJob, true, 'dddddddd-dddd-4ddd-8ddd-dddddddddddd')));
       const oldRestore = h.context.restoreTabState();
       await flush();
       assert.equal(await h.context.restoreTabState(), true);
-      assert.equal(h.evaluate('currentResult.runId'), 'newest-result');
+      assert.equal(h.evaluate('currentResult.runId'), 'dddddddd-dddd-4ddd-8ddd-dddddddddddd');
       const before = h.snapshot();
       first.resolve(JSON.stringify(typeof outcome === 'number' ? {} : job()));
       assert.equal(await oldRestore, false);
@@ -146,7 +146,7 @@ for (const origin of ['active', 'last']) {
     h.context.fetch = async () => jsonResponse(200, job());
     assert.equal(await h.context.restoreTabState(), true);
     assert.equal(h.evaluate('running'), false);
-    assert.equal(h.evaluate('currentResult.runId'), 'old-result');
+    assert.equal(h.evaluate('currentResult.runId'), 'cccccccc-cccc-4ccc-8ccc-cccccccccccc');
     assert.equal(h.evaluate('currentJobId'), oldJob);
     assert.equal(h.streams.length, 0);
     assert.equal(h.storage.has(activeKey), false);
@@ -169,13 +169,13 @@ test('current missing active job may fall back to the remembered last job', asyn
   const urls = [];
   h.context.fetch = async url => {
     urls.push(url);
-    return url.endsWith(oldJob) ? jsonResponse(404, {}) : jsonResponse(200, job(thirdJob, true, 'fallback-result'));
+    return url.endsWith(oldJob) ? jsonResponse(404, {}) : jsonResponse(200, job(thirdJob, true, 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee'));
   };
   assert.equal(await h.context.restoreTabState(), true);
   assert.deepEqual(urls, [`/api/jobs/${oldJob}`, `/api/jobs/${thirdJob}`]);
   assert.equal(h.storage.has(activeKey), false);
   assert.equal(h.evaluate('currentJobId'), thirdJob);
-  assert.equal(h.evaluate('currentResult.runId'), 'fallback-result');
+  assert.equal(h.evaluate('currentResult.runId'), 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee');
 });
 
 test('initialization cannot restore over a user run started while health/model requests were pending', async () => {
