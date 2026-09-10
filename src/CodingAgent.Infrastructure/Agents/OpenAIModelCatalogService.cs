@@ -28,6 +28,7 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
     private readonly ILogger<OpenAIModelCatalogService> _logger;
     private readonly TimeSpan _requestTimeout;
     private readonly TimeSpan _cancellationGrace;
+    private readonly TimeProvider _timeProvider;
     private readonly object _refreshSync = new();
     private RefreshOperation? _refreshOperation;
     private OpenAIModelCatalog? _cached;
@@ -69,14 +70,16 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
         HttpMessageHandler handler,
         ILogger<OpenAIModelCatalogService> logger,
         TimeSpan? requestTimeout = null,
-        TimeSpan? cancellationGrace = null)
+        TimeSpan? cancellationGrace = null,
+        TimeProvider? timeProvider = null)
         : this(
             options,
             OpenAIEndpointPolicy.Resolve(options.Endpoint),
             handler,
             logger,
             requestTimeout,
-            cancellationGrace)
+            cancellationGrace,
+            timeProvider)
     {
     }
 
@@ -86,7 +89,8 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
         HttpMessageHandler handler,
         ILogger<OpenAIModelCatalogService> logger,
         TimeSpan? requestTimeout = null,
-        TimeSpan? cancellationGrace = null)
+        TimeSpan? cancellationGrace = null,
+        TimeProvider? timeProvider = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(endpoint);
@@ -95,6 +99,7 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
         options.ValidateDurablePayloadLimits();
         options.ValidateProductionRanges();
 
+        _timeProvider = timeProvider ?? TimeProvider.System;
         _options = options;
         // Bind credentials to the frozen endpoint; rotation requires a new service instance.
         _apiKey = options.ApiKey;
@@ -116,7 +121,7 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            var now = DateTimeOffset.UtcNow;
+            var now = _timeProvider.GetUtcNow();
             if (_cached is not null && now < _cacheExpiresAt)
                 return Task.FromResult(_cached);
 
@@ -238,7 +243,7 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
 
         var configuredModel = _options.ModelId.Trim();
         var selection = OpenAIModelSelector.Select(_options, models);
-        var completedAt = DateTimeOffset.UtcNow;
+        var completedAt = _timeProvider.GetUtcNow();
         var result = new OpenAIModelCatalog(
             _endpoint.CanonicalEndpoint,
             configuredModel,
