@@ -318,3 +318,4 @@ test('event stream reconnect timer rejects waits beyond the Retry-After plus jit
 
 // production-ci invokes this entry point explicitly; include actual-app ownership regressions.
 require('./browser_sse_generation.test.cjs');
+require('./browser_tab_recovery.test.cjs');

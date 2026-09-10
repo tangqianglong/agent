@@ -49,6 +49,7 @@ let completingJob = null;
 let apiCredential = '';
 let apiCredentialGeneration = 0;
 let modelCatalogRequestGeneration = 0;
+let tabRestoreRequestGeneration = 0;
 let authState = 'unknown';
 let eventStreamAbortController = null;
 let eventStreamReconnectWait = null;
@@ -925,10 +926,20 @@ async function copyConversationId() {
 }
 
 async function restoreTabState() {
+  if (running) return false;
+  const requestGeneration = ++tabRestoreRequestGeneration;
+  const credentialGeneration = apiCredentialGeneration;
+  const streamGeneration = eventStreamGeneration;
+  // Background recovery may only apply while it still owns the idle console.
+  const isCurrentRestore = () => !running
+    && requestGeneration === tabRestoreRequestGeneration
+    && credentialGeneration === apiCredentialGeneration
+    && streamGeneration === eventStreamGeneration;
   const activeJobId = readTabState('coding-agent:active-job');
   if (activeJobId) {
     try {
-      const job = await fetchJson(`/api/jobs/${activeJobId}`);
+      const job = await fetchJson(`/api/jobs/${activeJobId}`, { deferUnauthorized: true });
+      if (!isCurrentRestore()) return false;
       currentJobId = activeJobId;
       if (job.isTerminal) {
         removeTabState('coding-agent:active-job');
@@ -945,6 +956,7 @@ async function restoreTabState() {
       elements.logText.textContent = job.currentMessage || '已恢复后台任务连接。';
       return true;
     } catch (error) {
+      if (!isCurrentRestore()) return false;
       if (error?.status === 401) {
         invalidateCredentialForError(error, 'Bearer 凭据无效或已轮换。');
         return false;
@@ -953,10 +965,12 @@ async function restoreTabState() {
     }
   }
 
+  if (!isCurrentRestore()) return false;
   const lastJobId = readTabState('coding-agent:last-job');
   if (!lastJobId || lastJobId === activeJobId) return false;
   try {
-    const job = await fetchJson(`/api/jobs/${lastJobId}`);
+    const job = await fetchJson(`/api/jobs/${lastJobId}`, { deferUnauthorized: true });
+    if (!isCurrentRestore()) return false;
     currentJobId = lastJobId;
     if (job.result) {
       currentResult = job.result;
@@ -966,6 +980,7 @@ async function restoreTabState() {
       return true;
     }
   } catch (error) {
+    if (!isCurrentRestore()) return false;
     if (error?.status === 401) invalidateCredentialForError(error, 'Bearer 凭据无效或已轮换。');
     else if (error?.status === 404) removeTabState('coding-agent:last-job');
   }

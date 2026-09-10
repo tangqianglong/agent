@@ -5511,3 +5511,40 @@ still require reauthentication. Repeat with job replacement, terminal status,
 watchdog timeout and protocol failure. No live browser/deployment run is claimed
 by the repository tests. Overall acceptance still depends on the outstanding
 mandatory runtime, CI/supply-chain and live production Gates.
+
+## Idle-console tab recovery ownership (Round 565)
+
+Restoring the remembered active/last job is a background read, not permission to
+replace a newer user run. The console now starts tab recovery only while idle.
+Every restoration captures its request sequence, credential generation and
+event-stream generation. All must still match, and the console must still be
+idle, before applying a result/error or continuing from active-job lookup to
+last-job fallback. This also covers a newer run that starts and finishes before
+the old response returns: being idle again does not revive the old request.
+
+The latest restoration owns the result when multiple recovery calls overlap.
+A credential replacement or stream stop revokes outstanding recovery, even if
+no job has started. Obsolete responses cannot render old results, attach old
+progress streams, clear active/last recovery keys, invalidate current credentials
+or start fallback reads. Recovery status requests defer HTTP401 effects to their
+ownership-checked caller; a current401 still requires authentication without
+purging the remembered job. Current active-job recovery, terminal history and
+missing-active-job fallback remain supported.
+
+`tools/ci/tests/browser_tab_recovery.test.cjs` runs through the production Node
+entry point alongside all prior browser/SSE tests. The shared
+`browser_control_plane_harness.cjs` evaluates the complete production script;
+the recovery tests use the real API fetch/JSON/error pipeline with deferred fake
+network responses. They cover pending/assigned/finished user runs, both storage
+keys, overlapping idle recoveries, credential replacement, stream stop and
+current successful/unauthorized/missing-job recovery. This is local JavaScript
+contract evidence, not rendered-browser or live HTTP/server acceptance.
+
+The official React documentation repository's data-fetching effect example
+illustrates ignoring obsolete async results to avoid response-order races
+(`reactjs/react.dev`, `useEffect` reference). This console remains vanilla
+JavaScript; no React dependency was added. Its multiple recovery entry points
+require explicit request and lifecycle ownership, not merely a component cleanup
+flag. Run the existing Node entry point and production script syntax checks;
+do not weaken authentication or treat this subset as full production acceptance.
+NuGet direct/transitive audit policy and Replay tuple are unchanged.
