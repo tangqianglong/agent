@@ -87,6 +87,8 @@ public sealed class DockerDaemonProbe : IDockerDaemonProbe
         {
             var tlsPeerResult = await _tlsPeerIdentityProbe.ProbeAsync(cancellationToken)
                 .ConfigureAwait(false);
+            // A dependency can complete normally after its caller has cancelled.
+            cancellationToken.ThrowIfCancellationRequested();
             var failure = tlsPeerResult.Status switch
             {
                 DockerDaemonTlsPeerIdentityProbeStatus.Verified => (DockerDaemonProbeStatus?)null,
@@ -114,13 +116,17 @@ public sealed class DockerDaemonProbe : IDockerDaemonProbe
         }
         catch (InvalidOperationException)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             return new DockerDaemonProbeResult(DockerDaemonProbeStatus.InvalidConfiguration);
         }
+        // Synchronous invocation identity checks can also outlast caller cancellation.
+        cancellationToken.ThrowIfCancellationRequested();
         var result = await _processRunner.RunAsync(
             invocation,
             logicalCommand,
             cleanup: null,
             cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
 
         if (result.Status == CommandExecutionStatus.Cancelled)
         {
