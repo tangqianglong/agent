@@ -396,19 +396,28 @@ public sealed class AgentSubmissionAdmissionGateTests
         var check = gate.CheckAsync();
         await source.FirstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         deadline.Fire();
-        Assert.Equal(AgentSubmissionAdmissionOutcome.Unavailable, (await check).Outcome);
+        try
+        {
+            Assert.Equal(AgentSubmissionAdmissionOutcome.Unavailable, (await check).Outcome);
+            // Counters are cumulative/pull; histogram callbacks are asynchronously delivered.
+            listener.RecordObservableInstruments();
+            await WaitUntilAsync(() => measurements.Any(measurement =>
+                measurement.Name == AgentSubmissionAdmissionGate.RefreshDelayMetricName));
 
-        Assert.Contains(measurements, measurement =>
-            measurement.Name == AgentSubmissionAdmissionGate.RefreshDelayMetricName &&
-            measurement.Value == 1_600 &&
-            measurement.TagCount == 0);
-        Assert.Contains(measurements, measurement =>
-            measurement.Name == AgentSubmissionAdmissionGate.RefreshAbandonmentMetricName &&
-            measurement.Value == 1 &&
-            measurement.TagCount == 0);
-
-        source.ReleaseFirst.TrySetResult();
-        await WaitUntilAsync(() => !gate.RefreshInFlight);
+            Assert.Contains(measurements, measurement =>
+                measurement.Name == AgentSubmissionAdmissionGate.RefreshDelayMetricName &&
+                measurement.Value == 1_600 &&
+                measurement.TagCount == 0);
+            Assert.Contains(measurements, measurement =>
+                measurement.Name == AgentSubmissionAdmissionGate.RefreshAbandonmentMetricName &&
+                measurement.Value == 1 &&
+                measurement.TagCount == 0);
+        }
+        finally
+        {
+            source.ReleaseFirst.TrySetResult();
+            await WaitUntilAsync(() => !gate.RefreshInFlight);
+        }
     }
 
     [Fact]

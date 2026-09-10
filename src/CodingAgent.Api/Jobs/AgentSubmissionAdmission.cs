@@ -63,13 +63,19 @@ public sealed class AgentSubmissionAdmissionGate : IAgentSubmissionAdmissionGate
     public const string AbandonedRetainedRefreshMetricName =
         "coding_agent.submission_admission.refreshes.abandoned_retained";
 
+    public const string ObserverRetainedMetricName = "coding_agent.submission_admission.observers.retained";
+    public const string ObserverDroppedMetricName = "coding_agent.submission_admission.observers.dropped";
+    public const string ObserverFaultedMetricName = "coding_agent.submission_admission.observers.faulted";
+
     private const string MeterVersion = "1.0.0";
 
     private readonly IAgentSubmissionAdmissionStateSource _source;
     private readonly Meter _meter;
-    private readonly Counter<long> _decisions;
     private readonly Histogram<double> _refreshDelay;
-    private readonly Counter<long> _refreshAbandonments;
+    private readonly long[] _decisionTotals = new long[3];
+    private long _refreshAbandonmentTotal;
+    private readonly SubmissionAdmissionObserverDispatcher _logDispatcher;
+    private readonly SubmissionAdmissionObserverDispatcher _histogramDispatcher;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<AgentSubmissionAdmissionGate> _logger;
     private readonly object _refreshSync = new();
@@ -127,19 +133,23 @@ public sealed class AgentSubmissionAdmissionGate : IAgentSubmissionAdmissionGate
         _deadlineDelay = deadlineDelay;
         RetryAfter = TimeSpan.FromSeconds(options.RetryAfterSeconds);
 
-        _meter = new Meter(MeterName, MeterVersion);
+        _logDispatcher = new SubmissionAdmissionObserverDispatcher();
         try
         {
-            _decisions = _meter.CreateCounter<long>(
+            _histogramDispatcher = new SubmissionAdmissionObserverDispatcher();
+            _meter = new Meter(MeterName, MeterVersion);
+            _meter.CreateObservableCounter(
                 DecisionMetricName,
+                ObserveDecisions,
                 unit: "{decision}",
                 description: "Submission admission decisions by low-cardinality outcome.");
             _refreshDelay = _meter.CreateHistogram<double>(
                 RefreshDelayMetricName,
                 unit: "ms",
                 description: "Effective shortening-only submission admission cache lifetime.");
-            _refreshAbandonments = _meter.CreateCounter<long>(
+            _meter.CreateObservableCounter(
                 RefreshAbandonmentMetricName,
+                () => Volatile.Read(ref _refreshAbandonmentTotal),
                 unit: "{refresh}",
                 description: "Physical submission admission refreshes that exceeded the coordinator hard deadline.");
             _meter.CreateObservableUpDownCounter(
@@ -152,10 +162,27 @@ public sealed class AgentSubmissionAdmissionGate : IAgentSubmissionAdmissionGate
                 ObserveAbandonedRetainedRefreshes,
                 unit: "{refresh}",
                 description: "Abandoned physical refreshes still retaining the per-process slot before settlement.");
+            _meter.CreateObservableUpDownCounter(
+                ObserverRetainedMetricName,
+                () => ObserveDispatchers(_logDispatcher.Retained, _histogramDispatcher.Retained),
+                unit: "{callback}",
+                description: "Queued and physically active diagnostic callbacks, bounded to 64 per plane.");
+            _meter.CreateObservableCounter(
+                ObserverDroppedMetricName,
+                () => ObserveDispatchers(_logDispatcher.Dropped, _histogramDispatcher.Dropped),
+                unit: "{callback}",
+                description: "Diagnostic callbacks discarded due to capacity, recursion, or closing.");
+            _meter.CreateObservableCounter(
+                ObserverFaultedMetricName,
+                () => ObserveDispatchers(_logDispatcher.Faulted, _histogramDispatcher.Faulted),
+                unit: "{callback}",
+                description: "Diagnostic callbacks that threw during delivery, without retry.");
         }
         catch
         {
-            _meter.Dispose();
+            _logDispatcher.Close();
+            _histogramDispatcher?.Close();
+            _meter?.Dispose();
             throw;
         }
     }
@@ -212,7 +239,7 @@ public sealed class AgentSubmissionAdmissionGate : IAgentSubmissionAdmissionGate
     {
         Task<PhysicalRefreshResult>? physicalRefresh = null;
         var physicalRefreshStarted = false;
-        var refreshCancellation = new RefreshCancellationController(_logger);
+        var refreshCancellation = new RefreshCancellationController(_logger, TryLog);
         try
         {
             var startedAtTimestamp = _timeProvider.GetTimestamp();
@@ -252,9 +279,10 @@ public sealed class AgentSubmissionAdmissionGate : IAgentSubmissionAdmissionGate
         {
             refreshCancellation.Signal();
             MarkPhysicalRefreshAbandonedRetained(physicalRefresh);
+            var exceptionType = exception.GetType().FullName;
             TryLog(() => _logger.LogError(
                 "Submission admission refresh coordination failed with {ExceptionType}; new submissions are denied.",
-                exception.GetType().FullName));
+                exceptionType));
             CompleteFlight(flight, Denied(AgentSubmissionAdmissionOutcome.Unavailable));
         }
         finally
@@ -270,9 +298,10 @@ public sealed class AgentSubmissionAdmissionGate : IAgentSubmissionAdmissionGate
             }
             catch (Exception exception)
             {
+                var exceptionType = exception.GetType().FullName;
                 TryLog(() => _logger.LogCritical(
                     "Submission admission refresh cancellation resources could not be released because {ExceptionType} was thrown.",
-                    exception.GetType().FullName));
+                    exceptionType));
             }
 
             ClearRefreshFlight(flight);
@@ -337,9 +366,10 @@ public sealed class AgentSubmissionAdmissionGate : IAgentSubmissionAdmissionGate
     {
         if (result.Exception is not null)
         {
+            var exceptionType = result.Exception.GetType().FullName;
             TryLog(() => _logger.LogError(
                 "Submission admission state refresh failed with {ExceptionType}; new submissions are denied.",
-                result.Exception.GetType().FullName));
+                exceptionType));
             return Denied(AgentSubmissionAdmissionOutcome.Unavailable);
         }
 
@@ -405,9 +435,10 @@ public sealed class AgentSubmissionAdmissionGate : IAgentSubmissionAdmissionGate
         }
         catch (Exception exception)
         {
+            var exceptionType = exception.GetType().FullName;
             TryLog(() => _logger.LogError(
                 "Submission admission cache publication failed with {ExceptionType}; the current decision remains authoritative.",
-                exception.GetType().FullName));
+                exceptionType));
         }
     }
 
@@ -421,9 +452,10 @@ public sealed class AgentSubmissionAdmissionGate : IAgentSubmissionAdmissionGate
         catch (Exception exception)
         {
             refreshAfter = _cacheTtl;
+            var exceptionType = exception.GetType().FullName;
             TryLog(() => _logger.LogWarning(
                 "Submission admission cache jitter failed with {ExceptionType}; using the configured maximum lifetime.",
-                exception.GetType().FullName));
+                exceptionType));
         }
 
         Volatile.Write(
@@ -455,46 +487,52 @@ public sealed class AgentSubmissionAdmissionGate : IAgentSubmissionAdmissionGate
     private AgentSubmissionAdmissionDecision TryRecordDecision(
         AgentSubmissionAdmissionDecision decision)
     {
-        try
+        var index = decision.Outcome switch
         {
-            _decisions.Add(1, new KeyValuePair<string, object?>("outcome", decision.Outcome switch
-            {
-                AgentSubmissionAdmissionOutcome.Open => "open",
-                AgentSubmissionAdmissionOutcome.Frozen => "frozen",
-                _ => "unavailable"
-            }));
-        }
-        catch
-        {
-            // Admission decisions must not depend on an in-process telemetry observer.
-        }
-
+            AgentSubmissionAdmissionOutcome.Open => 0,
+            AgentSubmissionAdmissionOutcome.Frozen => 1,
+            _ => 2
+        };
+        IncrementSaturating(ref _decisionTotals[index]);
         return decision;
+    }
+
+    private IEnumerable<Measurement<long>> ObserveDecisions()
+    {
+        yield return new(Volatile.Read(ref _decisionTotals[0]), new KeyValuePair<string, object?>("outcome", "open"));
+        yield return new(Volatile.Read(ref _decisionTotals[1]), new KeyValuePair<string, object?>("outcome", "frozen"));
+        yield return new(Volatile.Read(ref _decisionTotals[2]), new KeyValuePair<string, object?>("outcome", "unavailable"));
+    }
+
+    private static IEnumerable<Measurement<long>> ObserveDispatchers(long logs, long histogram)
+    {
+        yield return new(logs, new KeyValuePair<string, object?>("plane", "logs"));
+        yield return new(histogram, new KeyValuePair<string, object?>("plane", "histogram"));
+    }
+
+    private static void IncrementSaturating(ref long total)
+    {
+        var current = Volatile.Read(ref total);
+        while (current != long.MaxValue)
+        {
+            var observed = Interlocked.CompareExchange(ref total, current + 1, current);
+            if (observed == current) return;
+            current = observed;
+        }
     }
 
     private void TryRecordRefreshDelay(TimeSpan refreshAfter)
     {
-        try
+        // A histogram keeps distribution semantics, but delivery is bounded and best effort.
+        // No listener runs on the cache-publication/deadline/request path.
+        if (_refreshDelay.Enabled)
         {
-            _refreshDelay.Record(refreshAfter.TotalMilliseconds);
-        }
-        catch
-        {
-            // Cache publication must not depend on an in-process telemetry observer.
+            var milliseconds = refreshAfter.TotalMilliseconds;
+            _histogramDispatcher.TryEnqueue(() => _refreshDelay.Record(milliseconds));
         }
     }
 
-    private void TryRecordRefreshAbandonment()
-    {
-        try
-        {
-            _refreshAbandonments.Add(1);
-        }
-        catch
-        {
-            // Hard-deadline fail-closed behavior must not depend on a telemetry observer.
-        }
-    }
+    private void TryRecordRefreshAbandonment() => IncrementSaturating(ref _refreshAbandonmentTotal);
 
     private Measurement<long> ObserveActiveRefreshes() =>
         new(Volatile.Read(ref _activeRefreshes));
@@ -520,23 +558,16 @@ public sealed class AgentSubmissionAdmissionGate : IAgentSubmissionAdmissionGate
         Volatile.Write(ref _activeRefreshes, 0);
     }
 
-    private static void TryLog(Action log)
-    {
-        try
-        {
-            log();
-        }
-        catch
-        {
-            // Admission decisions and cache publication must not depend on an observer implementation.
-        }
-    }
+    private void TryLog(Action log) => _logDispatcher.TryEnqueue(log);
 
     public void Dispose()
     {
         if (Interlocked.Exchange(ref _disposed, 1) != 0)
             return;
 
+        // Never wait for in-process observers; claimed callbacks retain custody until settlement.
+        _logDispatcher.Close();
+        _histogramDispatcher.Close();
         _meter.Dispose();
     }
 
@@ -556,12 +587,14 @@ public sealed class AgentSubmissionAdmissionGate : IAgentSubmissionAdmissionGate
         private readonly CancellationTokenSource _source = new();
         private readonly CancellationToken _token;
         private readonly ILogger<AgentSubmissionAdmissionGate> _logger;
+        private readonly Action<Action> _tryLog;
         private Task? _cancellationTask;
         private bool _released;
 
-        public RefreshCancellationController(ILogger<AgentSubmissionAdmissionGate> logger)
+        public RefreshCancellationController(ILogger<AgentSubmissionAdmissionGate> logger, Action<Action> tryLog)
         {
             _logger = logger;
+            _tryLog = tryLog;
             _token = _source.Token;
         }
 
@@ -585,9 +618,11 @@ public sealed class AgentSubmissionAdmissionGate : IAgentSubmissionAdmissionGate
                 }
                 catch (Exception exception)
                 {
-                    TryLog(() => _logger.LogWarning(
+                    var exceptionType = exception.GetType().FullName;
+                    var logger = _logger;
+                    _tryLog(() => logger.LogWarning(
                         "Submission admission refresh cancellation could not be signalled because {ExceptionType} was thrown.",
-                        exception.GetType().FullName));
+                        exceptionType));
                     return;
                 }
 
@@ -599,12 +634,15 @@ public sealed class AgentSubmissionAdmissionGate : IAgentSubmissionAdmissionGate
                 {
                     if (completed.Exception is { } exception)
                     {
-                        TryLog(() => ((ILogger<AgentSubmissionAdmissionGate>)state!).LogWarning(
+                        var controller = (RefreshCancellationController)state!;
+                        var logger = controller._logger;
+                        var exceptionType = exception.GetBaseException().GetType().FullName;
+                        controller._tryLog(() => logger.LogWarning(
                             "Submission admission refresh cancellation callback failed with {ExceptionType}.",
-                            exception.GetBaseException().GetType().FullName));
+                            exceptionType));
                     }
                 },
-                _logger,
+                this,
                 CancellationToken.None,
                 TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
                 TaskScheduler.Default);
