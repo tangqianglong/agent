@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Xml;
@@ -17,6 +18,15 @@ namespace CodingAgent.Infrastructure.Tools;
 public sealed class DotnetTool : IDotnetTool
 {
     private const string CommandHandlerVersion = DeveloperToolSessionContractProtocol.DotnetCommandHandlerVersion;
+    private const RegexOptions TestSummaryRegexOptions = RegexOptions.IgnoreCase | RegexOptions.Singleline |
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking;
+    private static readonly TimeSpan TestSummaryMatchTimeout = TimeSpan.FromMilliseconds(250);
+    private static readonly Regex FailedFirstTestSummaryPattern = new(
+        @"(?:Failed|失败)\s*[:：]\s*(?<failed>\d+).*?(?:Passed|通过)\s*[:：]\s*(?<passed>\d+).*?(?:Skipped|已跳过)\s*[:：]\s*(?<skipped>\d+).*?(?:Total|总计)\s*[:：]\s*(?<total>\d+)",
+        TestSummaryRegexOptions, TestSummaryMatchTimeout);
+    private static readonly Regex TotalFirstTestSummaryPattern = new(
+        @"(?:Total tests|测试总数)\s*[:：]\s*(?<total>\d+).*?(?:Passed|通过)\s*[:：]\s*(?<passed>\d+).*?(?:Failed|失败)\s*[:：]\s*(?<failed>\d+).*?(?:Skipped|已跳过)\s*[:：]\s*(?<skipped>\d+)",
+        TestSummaryRegexOptions, TestSummaryMatchTimeout);
     private readonly IShellTool _shell;
     private readonly IDurableCommandExecutor? _durableCommandExecutor;
     private readonly IWorkspaceFingerprintProvider? _workspaceFingerprintProvider;
@@ -720,15 +730,35 @@ public sealed class DotnetTool : IDotnetTool
 
     private static void PopulateTestCounts(CommandResult result)
     {
-        var text = result.StandardOutput + "\n" + result.StandardError;
-        var match = Regex.Match(text, @"(?:Failed|失败)\s*[:：]\s*(?<failed>\d+).*?(?:Passed|通过)\s*[:：]\s*(?<passed>\d+).*?(?:Skipped|已跳过)\s*[:：]\s*(?<skipped>\d+).*?(?:Total|总计)\s*[:：]\s*(?<total>\d+)", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant);
-        if (!match.Success)
-            match = Regex.Match(text, @"(?:Total tests|测试总数)\s*[:：]\s*(?<total>\d+).*?(?:Passed|通过)\s*[:：]\s*(?<passed>\d+).*?(?:Failed|失败)\s*[:：]\s*(?<failed>\d+).*?(?:Skipped|已跳过)\s*[:：]\s*(?<skipped>\d+)", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant);
-        if (!match.Success) return;
-        result.TotalTests = int.Parse(match.Groups["total"].Value);
-        result.PassedTests = int.Parse(match.Groups["passed"].Value);
-        result.FailedTests = int.Parse(match.Groups["failed"].Value);
-        result.SkippedTests = int.Parse(match.Groups["skipped"].Value);
+        // Never retain partially parsed or prepopulated counts as discovery evidence.
+        // The existing no-tests gate fails closed when this bounded parser rejects.
+        result.TotalTests = result.PassedTests = result.FailedTests = result.SkippedTests = null;
+        if (result.StandardOutput is { Length: > AgentOptions.MaximumCommandOutputLength } ||
+            result.StandardError is { Length: > AgentOptions.MaximumCommandOutputLength })
+            return;
+
+        try
+        {
+            var text = result.StandardOutput + "\n" + result.StandardError;
+            var match = FailedFirstTestSummaryPattern.Match(text);
+            if (!match.Success)
+                match = TotalFirstTestSummaryPattern.Match(text);
+            if (!match.Success ||
+                !int.TryParse(match.Groups["total"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var total) ||
+                !int.TryParse(match.Groups["passed"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var passed) ||
+                !int.TryParse(match.Groups["failed"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var failed) ||
+                !int.TryParse(match.Groups["skipped"].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var skipped))
+                return;
+
+            result.TotalTests = total;
+            result.PassedTests = passed;
+            result.FailedTests = failed;
+            result.SkippedTests = skipped;
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            // Do not expose the exception's input or mistake exhausted parsing for success.
+        }
     }
 
     private sealed class CodingAgentQualityConfiguration
