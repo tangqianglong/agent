@@ -213,14 +213,23 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
             cancellationToken);
         var document = JsonSerializer.Deserialize<ModelListResponse>(payload, JsonOptions)
             ?? throw new InvalidDataException("The model endpoint returned an empty JSON document.");
-        if (document.Data.Count > OpenAIOptions.MaximumModelCatalogEntries)
+        // JSON permits explicit nulls and absent properties regardless of C# annotations.
+        // Reject malformed dependency evidence before routing or publishing the shared cache.
+        var entries = document.Data
+            ?? throw new InvalidDataException("The model endpoint response must contain a data array.");
+        if (entries.Count > OpenAIOptions.MaximumModelCatalogEntries)
         {
             throw new InvalidDataException(
                 $"The model endpoint returned more than {OpenAIOptions.MaximumModelCatalogEntries} entries.");
         }
 
-        var models = document.Data
-            .Select(item => NormalizeProviderModelId(item.Id))
+        var models = entries
+            .Select(item =>
+            {
+                if (item is null)
+                    throw new InvalidDataException("The model endpoint data array must not contain null entries.");
+                return NormalizeProviderModelId(item.Id);
+            })
             .Where(id => id is not null)
             .Cast<string>()
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -519,7 +528,7 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
     private sealed class ModelListResponse
     {
         [JsonPropertyName("data")]
-        public List<ModelEntry> Data { get; init; } = [];
+        public List<ModelEntry?>? Data { get; init; }
     }
 
     private sealed class ModelEntry
