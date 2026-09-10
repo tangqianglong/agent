@@ -3239,6 +3239,9 @@ def validate_remote_buildkit_boundary(
         "raise BoundedProcessError(capture.reason)",
         "deadline = loop.time() + timeout", "if loop.time() >= deadline:",
         "transport.close()",
+        "cleanup_deadline = loop.time() + CLEANUP_TIMEOUT_SECONDS",
+        "max(0, cleanup_deadline - loop.time())",
+        "if loop.time() >= cleanup_deadline:\n                    raise BoundedProcessError(FailureReason.CLEANUP) from None",
     ):
         require(collector, fragment, "remote BuildKit bounded subprocess collector")
 
@@ -3920,7 +3923,8 @@ def validate_bounded_native_process_contract(runner: str, capture: str) -> None:
         "completed = subprocess.CompletedProcess(",
         "if loop.time() >= deadline:\n            raise BoundedProcessError(FailureReason.TIMEOUT) from None\n        return completed",
         "raise BoundedProcessError(FailureReason.TIMEOUT) from None",
-        "try:\n                    transport.close()\n                finally:\n                    await asyncio.wait_for(asyncio.shield(capture.exited), CLEANUP_TIMEOUT_SECONDS)",
+        "cleanup_deadline = loop.time() + CLEANUP_TIMEOUT_SECONDS\n            try:\n                try:\n                    transport.close()\n                finally:\n                    await asyncio.wait_for(asyncio.shield(capture.exited),\n                                           max(0, cleanup_deadline - loop.time()))",
+        "if loop.time() >= cleanup_deadline:\n                    raise BoundedProcessError(FailureReason.CLEANUP) from None",
         "raise BoundedProcessError(FailureReason.CLEANUP) from None",
         "asyncio.ProactorEventLoop if os.name == \"nt\" else asyncio.new_event_loop",
         "return runner.run(_run(command, cwd=cwd, env=env, timeout=timeout, maximum=maximum, executable=executable))",

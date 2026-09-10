@@ -57,7 +57,7 @@ class NativeCaptureContractTests(unittest.TestCase):
         self.reject("capture", "transport.close()", "pass")
 
     def test_cleanup_wait_cannot_be_unbounded(self):
-        self.reject("capture", "await asyncio.wait_for(asyncio.shield(capture.exited), CLEANUP_TIMEOUT_SECONDS)", "await capture.exited")
+        self.reject("capture", "await asyncio.wait_for(asyncio.shield(capture.exited),\n                                           max(0, cleanup_deadline - loop.time()))", "await capture.exited")
 
     def test_cleanup_timeout_cannot_be_increased(self):
         self.reject("capture", "CLEANUP_TIMEOUT_SECONDS = 5.0", "CLEANUP_TIMEOUT_SECONDS = 600.0")

@@ -130,11 +130,17 @@ async def _run(command: list[str], *, cwd: Path, env: dict[str, str],
             # Public SubprocessTransport.close() kills an unexited owned child
             # and closes all parent pipe transports. Do not wait for pipe EOF:
             # a descendant may still hold an inherited write endpoint.
+            cleanup_deadline = loop.time() + CLEANUP_TIMEOUT_SECONDS
             try:
                 try:
                     transport.close()
                 finally:
-                    await asyncio.wait_for(asyncio.shield(capture.exited), CLEANUP_TIMEOUT_SECONDS)
+                    await asyncio.wait_for(asyncio.shield(capture.exited),
+                                           max(0, cleanup_deadline - loop.time()))
+                # An already-completed exit future or delayed callback must not
+                # authorize cleanup after its budget, including close() time.
+                if loop.time() >= cleanup_deadline:
+                    raise BoundedProcessError(FailureReason.CLEANUP) from None
             except (OSError, ValueError, RuntimeError, TimeoutError):
                 # Cleanup failure dominates even a successful/previously timed-out run.
                 raise BoundedProcessError(FailureReason.CLEANUP) from None

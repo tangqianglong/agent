@@ -446,6 +446,9 @@ def validate_remote_buildkit_helper(root: Path) -> None:
         "deadline = loop.time() + timeout",
         "if loop.time() >= deadline:",
         "transport.close()",
+        "cleanup_deadline = loop.time() + CLEANUP_TIMEOUT_SECONDS",
+        "max(0, cleanup_deadline - loop.time())",
+        "if loop.time() >= cleanup_deadline:\n                    raise BoundedProcessError(FailureReason.CLEANUP) from None",
     ):
         require(collector, fragment, "remote BuildKit bounded subprocess collector")
 
