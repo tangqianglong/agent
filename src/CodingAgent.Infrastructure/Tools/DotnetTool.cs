@@ -221,7 +221,7 @@ public sealed class DotnetTool : IDotnetTool
                 cancellationToken);
             PopulateTestCounts(result);
             EnsureTestsWereDiscovered(result);
-            results.Add(result);
+            if (!results.TryAdd(result)) break;
         }
         return results.ToCommandResult();
     }
@@ -284,6 +284,7 @@ public sealed class DotnetTool : IDotnetTool
         private bool _hasStandardOutput;
         private bool _hasStandardError;
         private CommandResult? _firstFailure;
+        private bool _aggregationRejected;
         private long _durationTicks;
         private int _totalTests;
         private int _passedTests;
@@ -297,32 +298,52 @@ public sealed class DotnetTool : IDotnetTool
             _standardError = new BoundedTextBuffer(maxCommandOutputLength);
         }
 
-        public void Add(CommandResult result)
+        public bool TryAdd(CommandResult result)
         {
             ArgumentNullException.ThrowIfNull(result);
+            if (_aggregationRejected) return false;
             if (_firstFailure is null && !result.IsSuccess) _firstFailure = result;
             Append(_standardOutput, ref _hasStandardOutput, result.StandardOutput);
             Append(_standardError, ref _hasStandardError, result.StandardError);
-            _durationTicks = checked(_durationTicks + result.Duration.Ticks);
-            _totalTests = checked(_totalTests + (result.TotalTests ?? 0));
-            _passedTests = checked(_passedTests + (result.PassedTests ?? 0));
-            _failedTests = checked(_failedTests + (result.FailedTests ?? 0));
-            _skippedTests = checked(_skippedTests + (result.SkippedTests ?? 0));
+            try
+            {
+                // Commit numeric fields only after every checked addition succeeds.
+                var durationTicks = checked(_durationTicks + result.Duration.Ticks);
+                var totalTests = checked(_totalTests + (result.TotalTests ?? 0));
+                var passedTests = checked(_passedTests + (result.PassedTests ?? 0));
+                var failedTests = checked(_failedTests + (result.FailedTests ?? 0));
+                var skippedTests = checked(_skippedTests + (result.SkippedTests ?? 0));
+                _durationTicks = durationTicks;
+                _totalTests = totalTests;
+                _passedTests = passedTests;
+                _failedTests = failedTests;
+                _skippedTests = skippedTests;
+                return true;
+            }
+            catch (OverflowException)
+            {
+                // Preserve fail-closed behavior and stop further project dispatch, but
+                // retain bounded diagnostics instead of losing the command result.
+                _aggregationRejected = true;
+                Append(_standardError, ref _hasStandardError,
+                    "dotnet test aggregate rejected: numeric overflow; remaining projects were not dispatched. Counts are unavailable; duration covers only the accepted prefix.");
+                return false;
+            }
         }
 
         public CommandResult ToCommandResult() => new()
         {
-            Status = _firstFailure?.Status ?? CommandExecutionStatus.Succeeded,
+            Status = _firstFailure?.Status ?? (_aggregationRejected ? CommandExecutionStatus.Failed : CommandExecutionStatus.Succeeded),
             FileName = "dotnet",
             Arguments = $"test ({_projectCount} projects)",
-            ExitCode = _firstFailure?.ExitCode ?? 0,
+            ExitCode = _firstFailure?.ExitCode ?? (_aggregationRejected ? (int?)null : 0),
             StandardOutput = _standardOutput.ToString(),
             StandardError = _standardError.ToString(),
             Duration = TimeSpan.FromTicks(_durationTicks),
-            TotalTests = _totalTests,
-            PassedTests = _passedTests,
-            FailedTests = _failedTests,
-            SkippedTests = _skippedTests
+            TotalTests = _aggregationRejected ? null : _totalTests,
+            PassedTests = _aggregationRejected ? null : _passedTests,
+            FailedTests = _aggregationRejected ? null : _failedTests,
+            SkippedTests = _aggregationRejected ? null : _skippedTests
         };
 
         private static void Append(BoundedTextBuffer destination, ref bool hasValue, string value)
