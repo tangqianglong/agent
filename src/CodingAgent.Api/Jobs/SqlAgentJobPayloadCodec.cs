@@ -25,13 +25,20 @@ internal static class SqlAgentJobPayloadCodec
         }
     }
 
-    internal static async ValueTask<string> ReadAsync(TextReader reader, int maximumBytes, CancellationToken cancellationToken)
+    internal static ValueTask<string> ReadAsync(TextReader reader, int maximumBytes, CancellationToken cancellationToken) =>
+        ReadAsync(reader, maximumBytes, cancellationToken, ArrayPool<char>.Shared, ArrayPool<byte>.Shared);
+
+    internal static async ValueTask<string> ReadAsync(
+        TextReader reader, int maximumBytes, CancellationToken cancellationToken,
+        ArrayPool<char> characterPool, ArrayPool<byte> bytePool)
     {
         ArgumentNullException.ThrowIfNull(reader);
         ValidateLimit(maximumBytes);
         cancellationToken.ThrowIfCancellationRequested();
-        var characters = ArrayPool<char>.Shared.Rent(CharacterBufferLength);
-        var bytes = ArrayPool<byte>.Shared.Rent(CharacterBufferLength * 3 + 4);
+        using var buffers = new SqlPayloadReadBufferLease(
+            characterPool, bytePool, CharacterBufferLength, CharacterBufferLength * 3 + 4);
+        var characters = buffers.Characters;
+        var bytes = buffers.Bytes;
         try
         {
             var result = new StringBuilder(Math.Min(maximumBytes, CharacterBufferLength), maximumBytes + 1);
@@ -56,11 +63,6 @@ internal static class SqlAgentJobPayloadCodec
         catch (EncoderFallbackException)
         {
             throw new JsonException("SQL payload contains invalid UTF-16.");
-        }
-        finally
-        {
-            ArrayPool<char>.Shared.Return(characters, clearArray: true);
-            ArrayPool<byte>.Shared.Return(bytes, clearArray: true);
         }
     }
 

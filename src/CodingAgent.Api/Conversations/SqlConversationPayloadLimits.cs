@@ -111,13 +111,25 @@ internal sealed class SqlConversationPayloadCodec
     public string SerializeForStorage(ConversationEntry entry) =>
         SerializeBounded(entry, materialize: true, "database write");
 
-    public async ValueTask<Utf8ConversationPayload> ReadPersistedPayloadAsync(
+    public ValueTask<Utf8ConversationPayload> ReadPersistedPayloadAsync(
         TextReader reader,
         int maximumPayloadUtf8Bytes,
         ConversationPayloadReadBudget readBudget,
         Guid conversationId,
         long sequence,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        ReadPersistedPayloadAsync(reader, maximumPayloadUtf8Bytes, readBudget, conversationId, sequence,
+            cancellationToken, ArrayPool<char>.Shared, ArrayPool<byte>.Shared);
+
+    internal async ValueTask<Utf8ConversationPayload> ReadPersistedPayloadAsync(
+        TextReader reader,
+        int maximumPayloadUtf8Bytes,
+        ConversationPayloadReadBudget readBudget,
+        Guid conversationId,
+        long sequence,
+        CancellationToken cancellationToken,
+        ArrayPool<char> characterPool,
+        ArrayPool<byte> bytePool)
     {
         ArgumentNullException.ThrowIfNull(reader);
         ArgumentNullException.ThrowIfNull(readBudget);
@@ -130,8 +142,10 @@ internal sealed class SqlConversationPayloadCodec
             $"database read for {conversationId}/{sequence}",
             initialCapacity);
         var encoder = StrictUtf8.GetEncoder();
-        var characters = ArrayPool<char>.Shared.Rent(CharacterBufferLength);
-        var utf8Bytes = ArrayPool<byte>.Shared.Rent(Utf8BufferLength);
+        using var buffers = new SqlPayloadReadBufferLease(
+            characterPool, bytePool, CharacterBufferLength, Utf8BufferLength);
+        var characters = buffers.Characters;
+        var utf8Bytes = buffers.Bytes;
         try
         {
             while (true)
@@ -183,11 +197,6 @@ internal sealed class SqlConversationPayloadCodec
                 $"SQL conversation Payload contains invalid UTF-16 data during database read for " +
                 $"{conversationId}/{sequence}.",
                 exception);
-        }
-        finally
-        {
-            ArrayPool<char>.Shared.Return(characters, clearArray: true);
-            ArrayPool<byte>.Shared.Return(utf8Bytes, clearArray: true);
         }
     }
 
