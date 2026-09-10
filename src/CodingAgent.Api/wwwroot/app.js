@@ -59,6 +59,7 @@ let eventStreamReconnectWait = null;
 let eventStreamGeneration = 0;
 let lastEventSequence = 0;
 
+const submissionJournalKey = 'coding-agent:submission-journal';
 const responseCredentialGenerations = new WeakMap();
 const maximumSseEventCharacters = 1024 * 1024;
 const eventStreamConnectTimeoutMilliseconds = 15000;
@@ -102,6 +103,90 @@ function writeTabState(key, value) {
 
 function removeTabState(key) {
   try { window.sessionStorage.removeItem(key); } catch { /* optional tab recovery only */ }
+}
+
+// The journal is a recovery checkpoint, not authority to replay a mutation under another credential.
+// Never persist the Bearer credential, task text, project path or full request here.
+function submissionUncertainError() {
+  const error = new Error('提交回执的状态、Job、重试来源或会话信息无效；请先核对后台任务，不要重复提交。');
+  error.name = 'SubmissionReceiptContractError';
+  return error;
+}
+
+function readSubmissionJournal() {
+  const raw = window.sessionStorage.getItem(submissionJournalKey);
+  if (raw === null) return null;
+  if (typeof raw !== 'string' || raw.length > 512) throw submissionUncertainError();
+  const journal = JSON.parse(raw);
+  if (JSON.stringify(journal) !== raw) throw submissionUncertainError();
+  const guid = value => typeof value === 'string' && value.length === 36
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+  const fields = ['version', 'operation', 'idempotencyKey', 'parentJobId', 'phase', 'jobId'];
+  if (!journal || typeof journal !== 'object' || Array.isArray(journal)
+    || Object.keys(journal).length !== fields.length || !fields.every(field => Object.hasOwn(journal, field))
+    || journal.version !== 1 || !['create', 'retry'].includes(journal.operation)
+    || !guid(journal.idempotencyKey) || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(journal.idempotencyKey)
+    || !['pending', 'accepted'].includes(journal.phase)
+    || (journal.operation === 'create' ? journal.parentJobId !== null : !guid(journal.parentJobId))
+    || (journal.phase === 'pending' ? journal.jobId !== null : !guid(journal.jobId))
+    || (journal.phase === 'accepted' && journal.parentJobId !== null
+      && journal.parentJobId.toLowerCase() === journal.jobId.toLowerCase())) throw submissionUncertainError();
+  return journal;
+}
+
+function prepareSubmissionJournal(submission) {
+  if (readSubmissionJournal()?.phase === 'pending') throw submissionUncertainError();
+  const idempotencyKey = globalThis.crypto?.randomUUID?.();
+  if (typeof idempotencyKey !== 'string'
+    || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(idempotencyKey)) throw submissionUncertainError();
+  const record = { version: 1, operation: submission.parentJobId === null ? 'create' : 'retry',
+    idempotencyKey, parentJobId: submission.parentJobId, phase: 'pending', jobId: null };
+  const raw = JSON.stringify(record);
+  window.sessionStorage.setItem(submissionJournalKey, raw);
+  if (window.sessionStorage.getItem(submissionJournalKey) !== raw) throw submissionUncertainError();
+  return { record, raw };
+}
+
+function assertPendingSubmissionJournal(submission) {
+  if (!submission.journal || window.sessionStorage.getItem(submissionJournalKey) !== submission.journal.raw) {
+    throw submissionUncertainError();
+  }
+}
+
+function checkpointSubmissionAcceptance(submission, job) {
+  assertPendingSubmissionJournal(submission);
+  const raw = JSON.stringify({ ...submission.journal.record, phase: 'accepted', jobId: job.jobId });
+  window.sessionStorage.setItem(submissionJournalKey, raw);
+  if (window.sessionStorage.getItem(submissionJournalKey) !== raw) throw submissionUncertainError();
+}
+
+function handleSubmissionFailure(submission, error) {
+  // These complete HTTP rejections occur before admission in the checked-in API.
+  // Conflict, request timeout,5xx, transport/body-read failure and malformed success remain unknown.
+  if (submission.journal && [400, 401, 403, 404, 429].includes(error?.status)) {
+    try {
+      assertPendingSubmissionJournal(submission);
+      window.sessionStorage.removeItem(submissionJournalKey);
+      if (window.sessionStorage.getItem(submissionJournalKey) !== null) throw submissionUncertainError();
+    } catch {
+      return showSubmissionError(submissionUncertainError());
+    }
+    return showRunError(error);
+  }
+  showSubmissionError(submissionUncertainError());
+}
+
+function submissionRecoveryState() {
+  try {
+    const journal = readSubmissionJournal();
+    if (journal?.phase === 'pending') throw submissionUncertainError();
+    return { journal, blocked: false };
+  } catch {
+    // Protect synchronously, before health/auth discovery or background Job restoration can race a new POST.
+    startRunUi();
+    showSubmissionError(submissionUncertainError());
+    return { journal: null, blocked: true };
+  }
 }
 
 function setAuthState(state, message) {
@@ -382,14 +467,16 @@ async function runAgent(event) {
   jobSubmission = submission;
   const ownsSubmission = () => jobSubmission === submission && running && jobAssignmentPending;
   try {
+    submission.journal = prepareSubmissionJournal(submission);
     const receipt = await fetchJson('/api/jobs', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': submission.journal.record.idempotencyKey },
       body: JSON.stringify(payload),
       deferUnauthorized: true, includeResponse: true
     });
     if (!ownsSubmission()) return;
     const body = validateSubmissionReceipt(receipt, submission);
+    checkpointSubmissionAcceptance(submission, body);
     if (body.request.conversationId) {
       elements.conversationId.value = body.request.conversationId;
       writeTabState('coding-agent:conversation-id', body.request.conversationId);
@@ -398,7 +485,7 @@ async function runAgent(event) {
     notify(`后台任务已创建：${body.jobId}`);
   } catch (error) {
     if (!ownsSubmission()) return;
-    showSubmissionError(error);
+    handleSubmissionFailure(submission, error);
   }
 }
 
@@ -839,15 +926,18 @@ async function retryLastJob() {
   jobSubmission = submission;
   const ownsSubmission = () => jobSubmission === submission && running && jobAssignmentPending;
   try {
+    submission.journal = prepareSubmissionJournal(submission);
     const receipt = await fetchJson(`/api/jobs/${submission.parentJobId}/retry`, {
-      method: 'POST', deferUnauthorized: true, includeResponse: true
+      method: 'POST', headers: { 'Idempotency-Key': submission.journal.record.idempotencyKey },
+      deferUnauthorized: true, includeResponse: true
     });
     if (!ownsSubmission()) return;
     const body = validateSubmissionReceipt(receipt, submission);
+    checkpointSubmissionAcceptance(submission, body);
     beginJob(body);
   } catch (error) {
     if (!ownsSubmission()) return;
-    showSubmissionError(error);
+    handleSubmissionFailure(submission, error);
   }
 }
 
@@ -1090,6 +1180,8 @@ async function copyConversationId() {
 
 async function restoreTabState() {
   if (running) return false;
+  const recovery = submissionRecoveryState();
+  if (recovery.blocked) return false;
   const requestGeneration = ++tabRestoreRequestGeneration;
   const credentialGeneration = apiCredentialGeneration;
   const streamGeneration = eventStreamGeneration;
@@ -1098,7 +1190,7 @@ async function restoreTabState() {
     && requestGeneration === tabRestoreRequestGeneration
     && credentialGeneration === apiCredentialGeneration
     && streamGeneration === eventStreamGeneration;
-  const activeJobId = readTabState('coding-agent:active-job');
+  const activeJobId = recovery.journal?.jobId || readTabState('coding-agent:active-job');
   if (activeJobId) {
     try {
       const job = await fetchJson(`/api/jobs/${activeJobId}`, { deferUnauthorized: true });
@@ -1184,6 +1276,7 @@ $$('.nav a').forEach(link => link.addEventListener('click', () => {
   link.classList.add('active');
 }));
 
+submissionRecoveryState();
 elements.conversationId.value = readTabState('coding-agent:conversation-id') || '';
 setAuthState('unknown', '正在检测 API 是否要求凭据……');
 void initializeControlPlane();

@@ -3,6 +3,7 @@ const nodeTest = require('node:test');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
+const { webcrypto } = require('node:crypto');
 const contract = require('../../../src/CodingAgent.Api/wwwroot/sse-event-contract.js');
 
 // Execute the complete production script, including initialization. No browser,
@@ -44,10 +45,10 @@ function node() {
   };
 }
 
-function harness() {
+function harness({ initialStorage = [], activateInitialJob = true, configureStorage = () => {} } = {}) {
   const document = node();
   document.body = node();
-  const storage = new Map();
+  const storage = new Map(initialStorage);
   const timers = new Map();
   const rendered = [];
   let timerId = 0;
@@ -63,10 +64,11 @@ function harness() {
     setInterval: () => ++timerId,
     clearInterval() {}, addEventListener() {}
   };
+  configureStorage(window);
   const context = vm.createContext({
     document, window, CodingAgentSseEventContract: contract,
     fetch: () => new Promise(() => {}), // Startup health request remains inert.
-    TextEncoder, TextDecoder, AbortController, Headers, URL, Uint8Array
+    TextEncoder, TextDecoder, AbortController, Headers, URL, Uint8Array, crypto: webcrypto
   });
   appScript.runInContext(context);
   const nativeFetchJson = context.fetchJson;
@@ -94,7 +96,7 @@ function harness() {
     timers.delete(entry[0]);
     entry[1].callback();
   };
-  activate(oldJob);
+  if (activateInitialJob) activate(oldJob);
   return { context, evaluate, activate, replace, snapshot, timers, storage, rendered, fireDelay, nativeFetchJson, document };
 }
 

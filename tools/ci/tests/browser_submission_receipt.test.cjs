@@ -217,7 +217,7 @@ for (const operation of ['create', 'retry']) {
     assert.equal(h.streams.length, 1);
     assert.equal(h.rendered.length, 0);
   });
-  test(`${operation} explicit lifecycle reset can recover after uncertain receipt without automatic resubmission`, async () => {
+  test(`${operation} lifecycle reset cannot bypass a durable uncertain submission`, async () => {
     const h = submissionHarness(operation);
     h.serve(receipt(operation, { raw: '{' }));
     await h.start();
@@ -226,8 +226,11 @@ for (const operation of ['create', 'retry']) {
     assert.equal(h.requests.length, 1);
     h.serve(receipt(operation));
     await h.start();
-    assert.equal(h.requests.length, 2);
-    assert.equal(h.evaluate('currentJobId'), newJob);
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.evaluate('currentJobId'), oldJob);
+    assert.equal(h.evaluate('running'), true);
+    assert.equal(h.evaluate('jobAssignmentPending'), true);
+    assert.equal(JSON.parse(h.storage.get('coding-agent:submission-journal')).phase, 'pending');
   });
 }
 
@@ -276,6 +279,12 @@ for (const operation of ['create', 'retry']) {
       const oldSubmission = h.start();
       await flush();
       h.context.stopRunUi(false);
+      // Synthetic already-resolved journal enables a distinct owner for this race test.
+      // This is not a browser reconciliation API or permission to clear unknown submissions.
+      assert.equal(typeof h.storage.get('coding-agent:submission-journal'), 'string');
+      const saved = JSON.parse(h.storage.get('coding-agent:submission-journal'));
+      assert.equal(saved.phase, 'pending');
+      h.storage.set('coding-agent:submission-journal', JSON.stringify({ ...saved, phase: 'accepted', jobId: newJob }));
       h.serve(pendingNew.promise);
       const newSubmission = h.start();
       const before = h.snapshot();

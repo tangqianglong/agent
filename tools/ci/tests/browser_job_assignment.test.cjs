@@ -129,12 +129,28 @@ for (const operation of ['create', 'retry']) {
   }
 
   for (const status of [401, 409, 503]) {
-    test(`rejected ${operation} (${status}) retains history for an explicit retry without automatic resubmission`, async () => {
+    test(`${operation} HTTP${status} preserves history and permits only confirmed rejection to retry`, async () => {
       const h = submissionHarness(operation);
       const submitting = h.start();
       await flush();
       h.settle(status, { detail: 'request rejected' });
       await submitting;
+      if (status !== 401) {
+        //409cannot justify key rotation, and503may follow an accepted mutation.
+        assert.equal(h.evaluate('running'), true);
+        assert.equal(h.evaluate('jobAssignmentPending'), true);
+        assert.equal(h.evaluate('currentJobId'), oldJob);
+        assert.equal(h.storage.get(lastKey), oldJob);
+        assert.equal(h.storage.has(activeKey), false);
+        assert.equal(h.streams.length, 0);
+        assert.equal(h.requests.length, 1);
+        assert.equal(JSON.parse(h.storage.get('coding-agent:submission-journal')).phase, 'pending');
+        h.context.replaceApiCredential('retry-test-credential-not-sent-to-network');
+        await h.context.retryLastJob();
+        assert.equal(h.requests.length, 1);
+        assert.equal(h.streams.length, 0);
+        return;
+      }
       assert.equal(h.evaluate('running'), false);
       assert.equal(h.evaluate('currentJobId'), oldJob);
       assert.equal(h.storage.get(lastKey), oldJob);

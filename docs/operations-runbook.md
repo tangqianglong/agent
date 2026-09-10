@@ -5714,6 +5714,9 @@ repository/local contract NOT passed; live production acceptance pending.
 
 ### Create/retry receipt validation and uncertain submission (Round570)
 
+Historical note: Round571 below supersedes the in-memory-only uncertainty and
+HTTP/network-error behavior described in this section.
+
 Before adopting a new Job, the browser validates the actual submission controller
 contract:HTTP202, canonical boolean Idempotency-Replayed, and a valid Job envelope
 with a GUID, declared status, consistent terminal flag and valid result header.
@@ -5766,3 +5769,65 @@ These are actual app/helper VM tests with fake HTTP, DOM and timers, not browser
 .NET or live-server acceptance. NuGet direct/transitive audit policy,23lockfiles,
 Replay tuple, server contracts and previous cancellation/read-side contracts are
 unchanged. repository/local contract NOT passed; live production acceptance pending.
+
+
+### Per-tab submission journal and reload protection (Round571)
+
+Create/retry now writes and reads back a bounded sessionStorage checkpoint before
+sending a POST. The Idempotency-Key header is the cryptographic UUIDv4 from that
+checkpoint; unavailable crypto or failed/unverified storage prevents dispatch.
+The exact six-field, version1record stores only operation, random key, predecessor
+GUID, phase and accepted Job GUID. It does not persist Bearer credentials, task,
+project path, request body, source-binding signatures or results. Reads reject
+oversized/noncanonical JSON, duplicate/unknown fields, invalid GUIDs, phases and
+retry lineage. The checkpoint is neither an authorization token nor executable
+instructions, and must never be used to replay under a replacement credential.
+
+A validated202receipt must checkpoint accepted plus Job ID and verify readback
+before conversation field/storage writes, Job ownership/history or stream start.
+Only the exact owned pending record can be replaced. Accepted checkpoints remain
+available if optional active/last-Job storage fails; read-side restore prefers the
+accepted GUID and validates the ordinary authenticated Job GET. No mutation is
+sent during restore. A known accepted record can be replaced with a new key for
+an explicit new logical submission when the normal running guard permits it.
+
+Uncertainty is stronger than Round570: transport/body-read errors, malformed2xx,
+408,409,unrecognized422and5xx keep the pending record and disable run/cancel.
+Only a complete400/401/403/404/429rejection, corresponding to pre-admission paths
+in the checked-in API, may remove its exact owned pending record; removal must
+read back null before unlocking. The existing credential-generation fence still
+owns401effects. This classification is not an attestation of a reverse proxy's
+behavior; deployment must preserve the API's admission/response semantics.
+Neither case automatically repeats a POST or rotates an unresolved key. Generic
+uncertainty messages do not render raw transport/server error details.
+
+Startup synchronously checks the journal before health/auth discovery. Pending,
+corrupt or unreadable state locks the console before asynchronous restoration can
+run. Restore and new submissions recheck it. Credential replacement and lifecycle
+reset do not erase the record or bypass an unknown submission. Do not tell an
+operator to clear sessionStorage or open another tab and retry as a recovery
+procedure: reconcile backend state through controlled operations first.
+
+This is same-tab reload protection, NOT browser-crash-proof durability, cross-tab
+coordination, exactly-once execution or a completed recovery protocol. Storage
+clearing, tab closure or browser/storage failure can lose sessionStorage. There
+is no TTL or automatic deletion of an unknown record. A stable-owner discovery
+and read-only idempotency lookup/operator-resolution interface remains absent;
+there is no safe automatic mutation replay or in-console pending-record resolution.
+The production sourceIdentity and signed source-binding submission integration,
+persistent cancellation journal and complete nested-result validation also remain
+separate work. Server authentication/admission contracts are not weakened.
+
+The production Node entry has102new tests plus663prior tests (765total). Tests
+exercise actual app/helpers with fake DOM, HTTP, storage and timers, including
+cold initialization, same-tab reload simulation, storage/crypto failure, exact
+ownership, verified acceptance ordering and uncertainty classification. Four
+prior409/503cases now assert uncertainty, and two lifecycle-reset cases now assert
+that reset cannot bypass it. Six stale-owner race fixtures explicitly synthesize
+an already-resolved accepted record to test replacement ownership; this is not
+an operator resolution API. Prior assertions are not claimed entirely unchanged.
+These tests are not a real browser, .NET run or live API acceptance. Preserve all
+23NuGet locks, direct/transitive vulnerability audit policy, Replay tuple and
+server/model contracts. The bounded browser subset passes; wider known failures
+and real GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR acceptance remain pending.
+repository/local contract NOT passed; live production acceptance pending.
