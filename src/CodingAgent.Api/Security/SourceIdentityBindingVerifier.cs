@@ -9,14 +9,18 @@ namespace CodingAgent.Api.Security;
 /// Verifies a control-plane HMAC over the stable source identity and the exact requested project path.
 /// The signature is authorization evidence for the binding, not a replacement for API authentication.
 /// </summary>
-public sealed class SourceIdentityBindingVerifier
+public sealed class SourceIdentityBindingVerifier : IDisposable
 {
+    private const string RetiredError = "The source identity binding verifier is no longer available.";
     private const string SignaturePrefix = "v1=";
     private const string PayloadDomain = "coding-agent-source-binding/v1\n";
     // Keys are already constructor-bound; keep their required/header policy at the same lifetime.
     private readonly bool _requireSignedBindings;
     private readonly string _bindingSignatureHeaderName;
     private readonly byte[][] _signingKeys;
+    // Serialize authorization comparison with erasure; never hold this across request access.
+    private readonly object _keyLifetimeGate = new();
+    private bool _disposed;
 
     public SourceIdentityBindingVerifier(SourceMutationLockOptions options)
     {
@@ -34,8 +38,16 @@ public sealed class SourceIdentityBindingVerifier
         out string? error)
     {
         error = null;
-        if (!_requireSignedBindings)
-            return true;
+        lock (_keyLifetimeGate)
+        {
+            if (_disposed)
+            {
+                error = RetiredError;
+                return false;
+            }
+            if (!_requireSignedBindings)
+                return true;
+        }
 
         if (request.Headers.TryGetValue(_bindingSignatureHeaderName, out var values) is false ||
             values.Count != 1)
@@ -67,18 +79,45 @@ public sealed class SourceIdentityBindingVerifier
             return false;
         }
 
-        var accepted = false;
-        foreach (var signingKey in _signingKeys)
+        lock (_keyLifetimeGate)
         {
-            var expected = HMACSHA256.HashData(signingKey, payload);
-            accepted |= CryptographicOperations.FixedTimeEquals(expected, suppliedSignature);
+            // Retirement may occur while external request access or payload parsing is in progress.
+            if (_disposed)
+            {
+                error = RetiredError;
+                return false;
+            }
+
+            var accepted = false;
+            foreach (var signingKey in _signingKeys)
+            {
+                var expected = HMACSHA256.HashData(signingKey, payload);
+                accepted |= CryptographicOperations.FixedTimeEquals(expected, suppliedSignature);
+            }
+
+            if (accepted)
+                return true;
+
+            error = "The source identity binding signature is invalid for this projectPath/sourceIdentity pair.";
+            return false;
         }
+    }
 
-        if (accepted)
-            return true;
+    /// <summary>
+    /// Retires this instance and clears its owned encoded keys. Previously accepted bindings are
+    /// not revoked, and immutable configuration strings remain outside this instance's custody.
+    /// </summary>
+    public void Dispose()
+    {
+        lock (_keyLifetimeGate)
+        {
+            if (_disposed)
+                return;
 
-        error = "The source identity binding signature is invalid for this projectPath/sourceIdentity pair.";
-        return false;
+            _disposed = true;
+            foreach (var signingKey in _signingKeys)
+                CryptographicOperations.ZeroMemory(signingKey);
+        }
     }
 
     internal static string CreateSignature(string signingKey, string projectPath, string sourceIdentity)
