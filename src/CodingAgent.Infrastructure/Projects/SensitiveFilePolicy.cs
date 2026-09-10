@@ -26,6 +26,8 @@ internal static class SensitiveFilePolicy
     private static readonly IReadOnlySet<string> SensitiveFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         ".npmrc", ".pnpmrc", ".yarnrc", ".yarnrc.yml", ".netrc", ".git-credentials",
+        // libpq standard password files use colon-delimited values without key labels.
+        ".pgpass", "pgpass.conf",
         "nuget.config", "id_rsa", "id_ed25519", "credentials", "secrets",
         "credentials.json", "credentials.yml", "credentials.yaml", "credentials.xml", "credentials.toml", "credentials.ini",
         "secrets.json", "secrets.yml", "secrets.yaml", "secrets.xml", "secrets.toml", "secrets.ini",
