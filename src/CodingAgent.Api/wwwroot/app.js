@@ -45,6 +45,7 @@ let elapsedTimer = null;
 let running = false;
 let currentJobId = null;
 let jobAssignmentPending = false;
+let jobCancellation = null;
 let currentStage = 'planning';
 let completingJob = null;
 let apiCredential = '';
@@ -113,6 +114,8 @@ function replaceApiCredential(value) {
   apiCredential = value;
   apiCredentialGeneration += 1;
   modelCatalogRequestGeneration += 1;
+  jobCancellation = null;
+  if (running && !jobAssignmentPending && currentJobId) elements.cancelButton.disabled = false;
 }
 
 function apiHeaders(source, credential) {
@@ -314,6 +317,7 @@ function setStage(stage, finalState) {
 function startRunUi() {
   // Retain the historical Job for explicit retries, but revoke its active ownership.
   jobAssignmentPending = true;
+  jobCancellation = null;
   stopJobEvents();
   running = true;
   currentResult = null;
@@ -337,6 +341,7 @@ function startRunUi() {
 }
 
 function stopRunUi(succeeded) {
+  jobCancellation = null;
   jobAssignmentPending = false;
   running = false;
   window.clearInterval(elapsedTimer);
@@ -388,6 +393,7 @@ async function runAgent(event) {
 }
 
 function beginJob(job) {
+  jobCancellation = null;
   currentJobId = job.jobId;
   jobAssignmentPending = false;
   elements.cancelButton.disabled = false;
@@ -718,14 +724,24 @@ async function completeJob(jobId, knownJob = null, generation = eventStreamGener
 }
 
 async function cancelCurrentJob() {
-  if (jobAssignmentPending || !currentJobId || !running) return;
+  if (jobAssignmentPending || !currentJobId || !running || jobCancellation) return;
+  // Cancellation belongs to this run/credential lifecycle, not its reconnecting SSE stream.
+  const cancellation = { jobId: currentJobId };
+  jobCancellation = cancellation;
+  const ownsCancellation = () => jobCancellation === cancellation
+    && running && !jobAssignmentPending && currentJobId === cancellation.jobId;
   elements.cancelButton.disabled = true;
   try {
-    await fetchJson(`/api/jobs/${currentJobId}/cancel`, { method: 'POST' });
+    await fetchJson(`/api/jobs/${cancellation.jobId}/cancel`, { method: 'POST', deferUnauthorized: true });
+    if (!ownsCancellation()) return;
+    // Keep ownership after acknowledgement to prevent duplicate mutations until lifecycle reset.
     elements.logText.textContent = '已发送取消信号，正在安全停止并回滚未完成的集成。';
   } catch (error) {
+    if (!ownsCancellation()) return;
+    jobCancellation = null;
     elements.cancelButton.disabled = false;
     if (error?.status === 401) {
+      invalidateCredentialForError(error, 'Bearer 凭据无效或已轮换。');
       elements.logText.textContent = '取消请求未获认证；后台 Job 未取消。重新连接凭据后可再次取消。';
     }
     notify(error.message, true);

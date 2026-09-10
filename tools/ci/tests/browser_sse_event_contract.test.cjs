@@ -320,3 +320,4 @@ test('event stream reconnect timer rejects waits beyond the Retry-After plus jit
 require('./browser_sse_generation.test.cjs');
 require('./browser_tab_recovery.test.cjs');
 require('./browser_job_assignment.test.cjs');
+require('./browser_job_cancellation.test.cjs');

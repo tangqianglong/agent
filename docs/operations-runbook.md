@@ -5577,9 +5577,49 @@ stream ownership revocation, accepted-Job operations, first submission, failed
 submission history and duplicate-submit guards. Existing123tests remain intact.
 These tests use a fake DOM, deterministic deferred HTTP responses and recorded
 SSE attachments, not a rendered browser or live server. They do not validate the
-Job-response schema, ambiguous network-failure recovery, or ownership of late
-cancellation responses; those are separate acceptance gaps.
+Job-response schema or ambiguous network-failure recovery. Ownership of late
+cancellation responses is covered by the cancellation-receipt section below.
 
 No NuGet dependency/audit setting, Replay tuple or workflow gate is changed.
 Full repository and live production acceptance still require the outstanding
 runtime, hosted CI, supply-chain and environment validations.
+
+
+## Browser cancellation receipts: run and credential ownership
+
+A cancellation POST can finish after the console has completed a Job, started a
+new submission, rebound even the same Job ID, or replaced its credential. Its
+late success/error/HTTP401 must not update the replacement console, release a
+new cancellation request, or invalidate replacement authentication. Cancellation
+now owns an identity token separate from the SSE connection generation. Starting,
+ending or assigning a run and replacing/clearing a credential revoke that token.
+Both the success and error paths check ownership before any UI/auth side effect;
+HTTP401 handling is deferred to that current caller and remains fail-closed.
+
+A duplicate programmatic cancellation is suppressed while its request is in
+flight and after acknowledgement. A current failure releases ownership for an
+explicit retry; credential replacement also releases the obsolete request and
+re-enables cancel for an assigned active Job. No automatic retry, fallback
+mutation or backend cancellation is introduced by changing console state. A
+late receipt being ignored does not mean its original server-side POST was undone.
+The existing server scope, owner and idempotency behavior is unchanged.
+
+SSE stopping/reconnecting alone does not revoke cancellation ownership: the same
+run may still receive a valid cancellation acknowledgement or current401 while
+its progress stream changes. Do not couple mutation receipts to the stream's
+reconnect generation. An acknowledgement is not authoritative Job completion;
+active Job recovery remains until the existing terminal-status path completes.
+
+`tools/ci/tests/browser_job_cancellation.test.cjs` contributes59actual-app VM
+regressions to the existing production Node entry. It exercises delayed headers
+and body parsing, lifecycle replacement including the same Job ID, replacement
+credentials/cancellation requests, HTTP and network failures, duplicate submits,
+explicit retry and current same-Job stream reconnection. Prior152tests and the
+shared harness remain unchanged. Fixtures execute the actual HTTP helpers with
+fake responses and record SSE attachments; they are not real-browser, live HTTP
+or server cancellation acceptance. Cancellation-disposition interpretation,
+response-schema validation and ambiguous mutation recovery remain separate gaps.
+
+NuGet direct/transitive audit policy, lockfiles, Replay tuple and server mutation
+contracts are unchanged. The passing browser subset is not full repository or
+live production acceptance.
