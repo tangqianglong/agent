@@ -24,7 +24,8 @@ public sealed class ModelsController(
                                    or InvalidOperationException
                                    or InvalidDataException
                                    or JsonException
-                                   or TaskCanceledException)
+                                   or TimeoutException
+                                   || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
             logger.LogWarning(ex, "Unable to retrieve the configured provider model catalog.");
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
