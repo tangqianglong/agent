@@ -34,12 +34,14 @@ function node() {
     classList: {
       add: (...values) => values.forEach(value => classes.add(value)),
       remove: (...values) => values.forEach(value => classes.delete(value)),
+      contains: value => classes.has(value),
       toggle: value => classes.has(value) ? classes.delete(value) : classes.add(value)
     },
     querySelector(selector) {
       if (!children.has(selector)) children.set(selector, node());
       return children.get(selector);
     },
+    replaceChildren() { this.textContent = ''; this.innerHTML = ''; children.clear(); },
     querySelectorAll: () => [],
     addEventListener() {}, scrollIntoView() {}
   };

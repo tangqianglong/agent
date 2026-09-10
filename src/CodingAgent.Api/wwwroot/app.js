@@ -197,11 +197,40 @@ function setAuthState(state, message) {
   elements.clearApiKeyButton.disabled = !apiCredential;
 }
 
+function resetAuthenticatedPresentation() {
+  // Purge fetched presentation, not operator input or fail-closed recovery journals.
+  currentResult = null;
+  for (const selector of ['#resultTitle', '#resultSubtitle', '#metricGrid', '#planSummary', '#planSteps',
+    '#assumptions', '#risks', '#selectionSummary', '#selectionCards', '#changeSets', '#reviewSummary',
+    '#reviewCards', '#validationCards']) $(selector).replaceChildren();
+  elements.results.classList.add('hidden');
+  elements.empty.classList.remove('hidden');
+  elements.empty.innerHTML = '<span class="empty-glyph">⌁</span><h2>结果已清除</h2><p>重新验证当前凭据后，从服务端读取有权访问的结果。</p>';
+  for (const selector of ['#downloadButton', '#copyRunButton', '#copyConversationButton']) $(selector).disabled = true;
+  elements.sideStatus.textContent = running ? '读取已暂停' : '待命';
+  elements.sideStatusText.textContent = '凭据已变更，等待重新验证。';
+  elements.logText.textContent = running
+    ? '旧凭据的读取已停止，后台 Job 未取消；验证新凭据后可继续恢复。'
+    : '旧结果已清除，等待当前凭据的服务端结果。';
+  resetTrack();
+  window.clearTimeout(elements.toast._timer);
+  elements.toast.textContent = '';
+  elements.toast.className = 'toast';
+  if (elements.model) {
+    elements.model.className = 'health-chip checking';
+    elements.model.querySelector('b').textContent = '模型尚未验证';
+    elements.model.title = '等待当前凭据的模型列表。';
+  }
+}
+
 function replaceApiCredential(value) {
-  resetConversationView();
   apiCredential = value;
   apiCredentialGeneration += 1;
   modelCatalogRequestGeneration += 1;
+  // Revoke old status/SSE ownership before clearing data, including while new-key validation is pending.
+  stopJobEvents();
+  resetConversationView();
+  resetAuthenticatedPresentation();
   jobCancellation = null;
   if (running && !jobAssignmentPending && currentJobId) elements.cancelButton.disabled = false;
 }
@@ -1034,6 +1063,9 @@ function renderResult(result) {
   renderChanges(result.changes);
   renderReviews(result.reviews);
   renderValidation(result.validation || {});
+  $('#downloadButton').disabled = false;
+  $('#copyRunButton').disabled = !result.runId;
+  $('#copyConversationButton').disabled = !(result.conversationId || elements.conversationId.value.trim());
 }
 
 
@@ -1227,26 +1259,47 @@ function renderValidation(validation) {
 
 function downloadResult() {
   if (!currentResult) return notify('当前没有可下载的结果。', true);
-  const blob = new Blob([JSON.stringify(currentResult, null, 2)], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `coding-agent-${currentResult.runId || 'result'}.json`;
-  link.click();
-  URL.revokeObjectURL(url);
+  let url = null;
+  try {
+    const blob = new Blob([JSON.stringify(currentResult, null, 2)], { type: 'application/json' });
+    url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `coding-agent-${currentResult.runId || 'result'}.json`;
+    link.click();
+  } catch {
+    notify('无法下载当前结果，请检查浏览器支持后重试。', true);
+  } finally {
+    if (url !== null) URL.revokeObjectURL(url);
+  }
 }
 
 async function copyRunId() {
-  if (!currentResult?.runId) return;
-  await navigator.clipboard.writeText(currentResult.runId);
-  notify('Run ID 已复制。');
+  const result = currentResult;
+  if (!result?.runId) return;
+  const credentialGeneration = apiCredentialGeneration;
+  const ownsCopy = () => currentResult === result && apiCredentialGeneration === credentialGeneration;
+  try {
+    await navigator.clipboard.writeText(result.runId);
+    if (ownsCopy()) notify('Run ID 已复制。');
+  } catch {
+    if (ownsCopy()) notify('无法复制 Run ID，请检查浏览器权限后重试。', true);
+  }
 }
 
 async function copyConversationId() {
-  const conversationId = currentResult?.conversationId || elements.conversationId.value.trim();
+  const result = currentResult;
+  const conversationId = result?.conversationId || elements.conversationId.value.trim();
   if (!conversationId) return notify('当前没有会话 ID。', true);
-  await navigator.clipboard.writeText(conversationId);
-  notify('会话 ID 已复制；新任务填写该 ID 即可加入同一协作会话。');
+  const credentialGeneration = apiCredentialGeneration;
+  const ownsCopy = () => currentResult === result && apiCredentialGeneration === credentialGeneration
+    && conversationId === (currentResult?.conversationId || elements.conversationId.value.trim());
+  try {
+    await navigator.clipboard.writeText(conversationId);
+    if (ownsCopy()) notify('会话 ID 已复制；新任务填写该 ID 即可加入同一协作会话。');
+  } catch {
+    if (ownsCopy()) notify('无法复制会话 ID，请检查浏览器权限后重试。', true);
+  }
 }
 
 async function restoreTabState() {

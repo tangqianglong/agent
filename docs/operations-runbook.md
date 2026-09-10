@@ -5883,3 +5883,56 @@ cross-run/empty-RunId behavior. Static C# literal mirrors are not a .NET run.
 Preserve23NuGet locks, direct/transitive audit policy, Replay tuple and server
 contracts. Passing this subset does not resolve known full-suite or live failures.
 repository/local contract NOT passed; live production acceptance pending.
+
+
+### Credential presentation isolation (Round573)
+
+Changing or clearing the console credential, including reconnecting with the same
+value, now immediately revokes the previous SSE/status generation and conversation
+reader, before waiting for the new credential's model-discovery request. It clears
+the current result reference and removes fetched result DOM children rather than
+only hiding them. The result panel and export controls are disabled; previous
+logs/sidebar text, agent-stage labels, toast text/timer and model label/tooltip are
+replaced with generic boundary state. Late pre-boundary status/SSE success, errors
+and already-queued callbacks cannot restore old presentation. This extends the
+conversation-only clearing in Round572; it does not authenticate a new owner merely
+because a different credential string was entered.
+
+This boundary does not cancel a backend Job, reset its resume cursor, remove the
+durable submission/recovery journal or clear the operator's task/path/conversation
+form. In-flight create/retry acceptance keeps its existing mutation ownership and
+must still checkpoint the validated acceptance; credential replacement is not a
+reason to discard an unknown outcome or replay a POST. Only a new server-authorized
+read may recover results using the current credential. Existing intentionally open
+development mode remains usable when the server permits it; production admission
+and fail-closed contracts are unchanged.
+
+Clipboard success and handled-error notifications are scoped to their captured
+result object and credential generation; conversation-ID fallback additionally
+checks the current selected form ID. Missing clipboard support or rejection yields
+fixed feedback rather than an unhandled/raw browser diagnostic. Already-initiated
+clipboard writes cannot be recalled. Result download still exports the current
+JSON and revokes its transient object URL in a finally block, including when anchor
+creation or clicking fails. Serialization/URL/anchor/click failures show a generic
+message. Previously saved files and external clipboard content are not erased.
+This is presentation isolation, not memory zeroization: pending closures may retain
+references until they settle, and selected form/recovery identifiers intentionally
+remain. It is not a credential-to-server-owner attestation or result-schema policy.
+
+The production Node entry adds85cases to947prior cases (1032total), exercising the
+actual app/native HTTP/result rendering with fake DOM, transport, storage, timers,
+clipboard and object URLs. Shared DOM harness additions model contains and child
+removal only; these tests do not substitute for real browser behavior. Existing
+behavioral assertions are unchanged. The focused checks include every result
+container, pending credential verification, delayed headers/body/errors, queued
+SSE callbacks, reconnect settlement, preserved recovery/form state, fresh authorized
+history/export, clipboard continuation ownership and download failure cleanup.
+
+Full nested-result validation/rendering safety, conversation byte/time budgets and
+pagination, production source-binding submission, durable cancellation recovery and
+operator/server reconciliation remain separate work. No .NET build/restore, fresh
+NuGet audit, real browser or live environment acceptance is claimed by this round.
+Preserve23NuGet locks, direct/transitive vulnerability audit policy, Replay tuple
+and server/model contracts. Passing this bounded browser/static subset does not
+resolve known full-suite failures or archive quota/hosted CI restrictions.
+repository/local contract NOT passed; live production acceptance pending.
