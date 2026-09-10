@@ -72,6 +72,7 @@ function harness({ initialStorage = [], activateInitialJob = true, configureStor
   });
   appScript.runInContext(context);
   const nativeFetchJson = context.fetchJson;
+  const nativeRenderResult = context.renderResult;
   context.renderResult = result => rendered.push(result);
   context.fetchJson = async () => { throw new Error('Unexpected status request'); };
   const evaluate = text => vm.runInContext(text, context);
@@ -97,7 +98,7 @@ function harness({ initialStorage = [], activateInitialJob = true, configureStor
     entry[1].callback();
   };
   if (activateInitialJob) activate(oldJob);
-  return { context, evaluate, activate, replace, snapshot, timers, storage, rendered, fireDelay, nativeFetchJson, document };
+  return { context, evaluate, activate, replace, snapshot, timers, storage, rendered, fireDelay, nativeFetchJson, nativeRenderResult, document };
 }
 
 function streamFixture(reads = []) {

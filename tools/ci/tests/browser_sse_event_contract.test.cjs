@@ -325,3 +325,4 @@ require('./browser_job_snapshot.test.cjs');
 require('./browser_cancellation_receipt.test.cjs');
 require('./browser_submission_receipt.test.cjs');
 require('./browser_submission_journal.test.cjs');
+require('./browser_conversation_read.test.cjs');

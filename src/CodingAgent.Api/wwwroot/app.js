@@ -47,6 +47,7 @@ let currentJobId = null;
 let jobAssignmentPending = false;
 let jobSubmission = null;
 let jobCancellation = null;
+let conversationRead = null;
 let currentStage = 'planning';
 let completingJob = null;
 let apiCredential = '';
@@ -197,6 +198,7 @@ function setAuthState(state, message) {
 }
 
 function replaceApiCredential(value) {
+  resetConversationView();
   apiCredential = value;
   apiCredentialGeneration += 1;
   modelCatalogRequestGeneration += 1;
@@ -401,6 +403,7 @@ function setStage(stage, finalState) {
 }
 
 function startRunUi() {
+  resetConversationView();
   jobSubmission = null;
   // Retain the historical Job for explicit retries, but revoke its active ownership.
   jobAssignmentPending = true;
@@ -428,6 +431,7 @@ function startRunUi() {
 }
 
 function stopRunUi(succeeded) {
+  resetConversationView();
   jobSubmission = null;
   jobCancellation = null;
   jobAssignmentPending = false;
@@ -490,6 +494,7 @@ async function runAgent(event) {
 }
 
 function beginJob(job) {
+  resetConversationView();
   jobSubmission = null;
   jobCancellation = null;
   currentJobId = job.jobId;
@@ -1032,25 +1037,91 @@ function renderResult(result) {
 }
 
 
+function resetConversationView() {
+  // Revoke ownership before aborting: a transport may already have queued its completion.
+  const previous = conversationRead;
+  conversationRead = null;
+  previous?.controller.abort();
+  $('#conversationSummary').textContent = '共享会话未加载';
+  $('#conversationMessages').innerHTML = '<p>共享消息已清除，等待当前结果。</p>';
+}
+
+function isConversationGuid(value, allowEmpty = false) {
+  return typeof value === 'string' && value.length === 36
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value)
+    && (allowEmpty || value !== '00000000-0000-0000-0000-000000000000');
+}
+
+function validateConversationReceipt(receipt, conversationId) {
+  const error = new Error('无法确认共享会话消息，请稍后重新读取。');
+  error.name = 'ConversationReadContractError';
+  const messages = receipt?.body;
+  if (receipt?.response?.status !== 200 || !Array.isArray(messages) || messages.length > 100) throw error;
+  const types = ['UserRequirement', 'Plan', 'Development', 'Review', 'Validation', 'Integration', 'AgentMessage', 'Error', 'System'];
+  const entryIds = new Set();
+  let sequence = 0;
+  for (const message of messages) {
+    if (!message || typeof message !== 'object' || Array.isArray(message)
+      || !isConversationGuid(message.id) || entryIds.has(message.id.toLowerCase())
+      || !isConversationGuid(message.conversationId) || message.conversationId.toLowerCase() !== conversationId.toLowerCase()
+      || !isConversationGuid(message.runId, true)
+      || !Number.isSafeInteger(message.sequence) || message.sequence <= sequence
+      || !types.includes(message.type) || typeof message.role !== 'string' || typeof message.content !== 'string'
+      || (message.recipientRole !== null && typeof message.recipientRole !== 'string')
+      || typeof message.timestamp !== 'string' || !Number.isFinite(Date.parse(message.timestamp))) throw error;
+    entryIds.add(message.id.toLowerCase());
+    sequence = message.sequence;
+  }
+  return messages;
+}
+
 async function renderConversation(conversationId) {
+  resetConversationView();
   const container = $('#conversationMessages');
   const summary = $('#conversationSummary');
-  if (!conversationId) {
+  if (conversationId === null || conversationId === undefined || conversationId === '') {
     summary.textContent = '未启用共享会话';
     container.innerHTML = '<p>当前结果没有 Conversation ID。</p>';
-    return;
+    return false;
   }
+  if (!isConversationGuid(conversationId)) {
+    container.innerHTML = '<p>无法确认共享会话消息，请稍后重新读取。</p>';
+    return false;
+  }
+  const request = { controller: new AbortController() };
+  const jobId = currentJobId;
+  const result = currentResult;
+  const credentialGeneration = apiCredentialGeneration;
+  conversationRead = request;
+  // Conversation selection is independent of SSE reconnects, but never of its Job/result or credential.
+  const ownsRead = () => conversationRead === request && currentJobId === jobId
+    && currentResult === result && apiCredentialGeneration === credentialGeneration;
   summary.textContent = `Conversation ${conversationId}`;
+  container.innerHTML = '<p>正在读取共享消息……</p>';
   try {
-    const messages = await fetchJson(`/api/conversations/${conversationId}/messages?after=0&limit=100`);
-    container.innerHTML = safeArray(messages).length ? safeArray(messages).map(message => `
+    const receipt = await fetchJson(`/api/conversations/${conversationId}/messages?after=0&limit=100`, {
+      deferUnauthorized: true, includeResponse: true, signal: request.controller.signal
+    });
+    if (!ownsRead()) return false;
+    const messages = validateConversationReceipt(receipt, conversationId);
+    container.innerHTML = messages.length ? messages.map(message => `
       <article class="review-card">
         <div class="review-status"><b>${escapeHtml(message.role || 'Agent')}</b><span>#${escapeHtml(message.sequence ?? '')}${message.recipientRole ? ` → ${escapeHtml(message.recipientRole)}` : ' → ALL'}</span></div>
         <p>${escapeHtml(message.content || '')}</p>
         <small>${escapeHtml(message.type || 'AgentMessage')} · ${escapeHtml(message.timestamp || '')}</small>
       </article>`).join('') : '<p>暂无共享消息。</p>';
+    return true;
   } catch (error) {
-    container.innerHTML = `<p>${escapeHtml(error.message || '无法读取共享消息')}</p>`;
+    if (!ownsRead()) return false;
+    if (error?.status === 401) {
+      invalidateCredentialForError(error, 'Bearer 凭据无效或已轮换。');
+      return false;
+    }
+    // Do not display raw upstream/transport diagnostics, even for the current owner.
+    container.innerHTML = '<p>无法确认共享会话消息，请稍后重新读取。</p>';
+    return false;
+  } finally {
+    if (conversationRead === request) conversationRead = null;
   }
 }
 

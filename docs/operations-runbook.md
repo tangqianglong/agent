@@ -5831,3 +5831,55 @@ These tests are not a real browser, .NET run or live API acceptance. Preserve al
 server/model contracts. The bounded browser subset passes; wider known failures
 and real GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR acceptance remain pending.
 repository/local contract NOT passed; live production acceptance pending.
+
+
+### Conversation read ownership and message-page validation (Round572)
+
+The console's conversation GET is now owned by a request token plus its captured
+Job, result object and credential generation. Selecting a new conversation, even
+the same ID, revokes the previous read before aborting its transport and clears
+previous conversation content immediately. A response already queued by a transport
+must still pass the ownership fence; cancellation is not the correctness boundary.
+Late success, malformed pages, transport errors and401responses cannot overwrite
+a newer selection, invalidate its credentials or release a still-pending replacement
+reader. Credential replacement/clearing, run start/stop and Job binding also revoke
+the read and clear already-rendered conversation data. Same-Job SSE reconnect/stop
+alone does not revoke an independently owned conversation read.
+
+Conversation GET opts into response metadata and defers401effects. Only the current
+owner may apply an HTTP401through the existing credential-generation check. Other
+failures show a fixed message, not raw upstream diagnostics; they do not cancel or
+complete a Job or issue a mutation. This scope clears conversation content, not
+all previously rendered result data: broader result/export credential scoping is
+still a separate audit item.
+
+Only a nonempty GUID can form the authenticated conversation route. The page must
+be HTTP200, an array of at most100entries matching the actual after0/limit100query.
+Validate the entire page before rendering: each entry has a unique nonempty GUID,
+matching conversation GUID, GUID RunId (empty remains valid for external messages),
+strictly increasing positive JavaScript-safe sequence, declared entry type, string
+role/content, nullable string recipient and parseable string timestamp. GUID case,
+sequence gaps, all9declared entry types, metadata extensions and cross-run shared
+messages remain valid. This does not restrict messages to the current RunId; that
+would break shared-conversation semantics. Rendering remains HTML-escaped.
+Malformed pages are not silently treated as empty or partly displayed. This is
+page-level envelope/correlation validation, not cryptographic owner attestation,
+a full message-content policy or byte-limited HTTP parsing. The server remains
+responsible for authenticated owner/scope enforcement.
+
+This remains a single first page of at most100messages; pagination, current-reader
+time/response-byte budgets, full nested result validation, all-result credential
+clearing and live browser/server tests are not claimed complete. Production
+source-binding integration and unknown-submission operator reconciliation from
+Round571 also remain pending; no server admission policy was weakened.
+
+The production Node entry includes182new cases plus765prior cases (947total),
+using the actual app/native HTTP helpers with fake DOM, storage, HTTP and timers.
+Prior test assertions are unchanged; the shared harness only additionally exposes
+the real renderResult for a completeJob-to-conversation integration control. Tests
+exercise delayed headers/body, stale401effects, pending replacement cleanup,
+rendered-data clearing, request signals, schema/correlation, escaping and legitimate
+cross-run/empty-RunId behavior. Static C# literal mirrors are not a .NET run.
+Preserve23NuGet locks, direct/transitive audit policy, Replay tuple and server
+contracts. Passing this subset does not resolve known full-suite or live failures.
+repository/local contract NOT passed; live production acceptance pending.
