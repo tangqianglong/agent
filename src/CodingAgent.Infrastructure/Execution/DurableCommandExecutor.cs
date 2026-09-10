@@ -1064,7 +1064,18 @@ public sealed class DurableCommandExecutor : IDurableCommandExecutor
         };
     }
 
-    private async Task TryCleanupAsync(
+    private Task TryCleanupAsync(
+        IDurableCommandDispatcher dispatcher,
+        string? externalIdentity)
+    {
+        // Cleanup may outlive the verified receipt; do not flow request scopes or execution leases.
+        // Restore flow synchronously; AsyncFlowControl must never cross an await.
+        if (ExecutionContext.IsFlowSuppressed()) return TryCleanupCoreAsync(dispatcher, externalIdentity);
+        using (ExecutionContext.SuppressFlow())
+            return TryCleanupCoreAsync(dispatcher, externalIdentity);
+    }
+
+    private async Task TryCleanupCoreAsync(
         IDurableCommandDispatcher dispatcher,
         string? externalIdentity)
     {

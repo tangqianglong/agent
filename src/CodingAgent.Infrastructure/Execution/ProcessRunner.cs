@@ -332,7 +332,18 @@ internal sealed class ProcessRunner : IProcessRunner
         }
     }
 
-    private async Task<CleanupOutcome> CleanupAsync(
+    private Task<CleanupOutcome> CleanupAsync(
+        Func<CancellationToken, Task>? cleanup,
+        ProcessCleanupAdmissionGate.Lease? reservation)
+    {
+        // Detach the whole async lifecycle, including late cancellation/settlement, not only dispatch.
+        // Restore flow synchronously; AsyncFlowControl must never cross an await.
+        if (ExecutionContext.IsFlowSuppressed()) return CleanupCoreAsync(cleanup, reservation);
+        using (ExecutionContext.SuppressFlow())
+            return CleanupCoreAsync(cleanup, reservation);
+    }
+
+    private async Task<CleanupOutcome> CleanupCoreAsync(
         Func<CancellationToken, Task>? cleanup,
         ProcessCleanupAdmissionGate.Lease? reservation)
     {
