@@ -20,13 +20,16 @@ AFTER = "always() && (steps.mandatory_sql_tests.outcome == 'success' || steps.ma
 class StorageReserveTests(unittest.TestCase):
     def setUp(self):
         self.policy = importlib.import_module("tools.ci.check_ci_storage_reserve")
+        readonly = patch.object(self.policy.os, "ST_RDONLY", 1, create=True)
+        readonly.start()
+        self.addCleanup(readonly.stop)
         self.temp = tempfile.TemporaryDirectory(prefix="ci-storage-reserve-")
         self.addCleanup(self.temp.cleanup)
         self.paths = {label: self.temp.name for label in LABELS}
 
     def sample(self, **overrides):
         values = dict(f_frsize=4096, f_blocks=1_048_576, f_bfree=524_288,
-                      f_bavail=262_144, f_files=40_000, f_ffree=20_000, f_favail=10_000)
+                      f_bavail=262_144, f_files=40_000, f_ffree=20_000, f_favail=10_000, f_flag=0)
         values.update(overrides)
         return SimpleNamespace(**values)
 
@@ -69,6 +72,72 @@ class StorageReserveTests(unittest.TestCase):
 
     def test_spare_capacity_passes(self):
         self.assertTrue(all(x["status"] == "passed" for x in self.inspect(f_bavail=262_145, f_favail=10_001)))
+
+    def test_readonly_mount_rejects_with_ample_capacity_for_every_role(self):
+        for bad in range(len(LABELS)):
+            with self.subTest(role=LABELS[bad]):
+                samples = [self.sample() for _ in LABELS]
+                samples[bad] = self.sample(f_bavail=524_288, f_favail=20_000, f_flag=1)
+                with patch.object(self.policy.os, "statvfs", side_effect=samples, create=True) as call:
+                    result = self.policy.inspect_storage(self.paths)
+                self.assertEqual(3, call.call_count)
+                self.assertEqual(["unavailable" if i == bad else "passed" for i in range(3)],
+                                 [item["status"] for item in result])
+                self.assertEqual({"label": LABELS[bad], "status": "unavailable"}, result[bad])
+
+    def test_readonly_mount_with_other_flags_rejects(self):
+        for flags in (1, 3, 9, 1 | (1 << 20)):
+            with self.subTest(flags=flags):
+                self.assertTrue(all(item["status"] == "unavailable"
+                                    for item in self.inspect(f_flag=flags)))
+
+    def test_mount_flags_use_platform_readonly_bit(self):
+        with patch.object(self.policy.os, "ST_RDONLY", 1 << 17):
+            self.assertTrue(all(item["status"] == "unavailable"
+                                for item in self.inspect(f_flag=(1 << 17) | 4)))
+            self.assertTrue(all(item["status"] == "passed"
+                                for item in self.inspect(f_flag=1 | 4)))
+
+    def test_missing_mount_flags_fail_closed(self):
+        sample = self.sample()
+        del sample.f_flag
+        with patch.object(self.policy.os, "statvfs", return_value=sample, create=True):
+            self.assertTrue(all(item["status"] == "unavailable"
+                                for item in self.policy.inspect_storage(self.paths)))
+
+    def test_invalid_mount_flags_fail_closed(self):
+        for flags in (-1, True, 0.0, None, "0"):
+            with self.subTest(flags=flags):
+                self.assertTrue(all(item["status"] == "unavailable"
+                                    for item in self.inspect(f_flag=flags)))
+
+    def test_missing_readonly_flag_constant_fails_closed(self):
+        with patch.object(self.policy.os, "ST_RDONLY", 1):
+            del self.policy.os.ST_RDONLY
+            self.assertTrue(all(item["status"] == "unavailable" for item in self.inspect()))
+
+    def test_invalid_readonly_flag_constant_fails_closed(self):
+        for mask in (0, -1, True, 1.0, None, "1", 3):
+            with self.subTest(mask=mask), patch.object(self.policy.os, "ST_RDONLY", mask):
+                self.assertTrue(all(item["status"] == "unavailable" for item in self.inspect()))
+
+    def test_cli_readonly_mount_fails_every_phase_and_role(self):
+        for phase in PHASES:
+            for bad in range(len(LABELS)):
+                with self.subTest(phase=phase, role=LABELS[bad]):
+                    samples = [self.sample() for _ in LABELS]
+                    samples[bad] = self.sample(f_flag=1)
+                    code, result = self.run_main(samples, phase)
+                    self.assertEqual(1, code)
+                    self.assertEqual("unavailable", result["volumes"][bad]["status"])
+                    self.assertEqual(1, result["schemaVersion"])
+                    self.assertLess(len(json.dumps(result)), 2_048)
+
+    def test_other_mount_flags_do_not_override_insufficient_reserves(self):
+        for counters in ({"f_bavail": 0}, {"f_favail": 0}):
+            with self.subTest(counters=counters):
+                self.assertTrue(all(item["status"] == "insufficient"
+                                    for item in self.inspect(f_flag=2 | 4, **counters)))
 
     def test_invalid_stat_fields_fail_closed(self):
         cases = ({"f_frsize": 0}, {"f_frsize": -1}, {"f_bavail": -1}, {"f_favail": -1},

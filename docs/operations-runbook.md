@@ -5407,3 +5407,30 @@ production transport switch. Complete IPC/runtime supply-chain qualification, th
 21 known inbound-control-frame failures,20 mandatory Windows TLS failures and
 live platform acceptance remain unresolved. Repository/local contract NOT passed;
 live production acceptance pending.
+
+
+## CI storage reserve: read-only mount rejection
+
+`tools/ci/check_ci_storage_reserve.py` also requires valid `statvfs.f_flag`
+metadata and the platform's `os.ST_RDONLY` bit. A read-only mount, missing mount
+flags, or an unavailable/invalid read-only-bit definition is reported as
+`unavailable`, so the CLI exits nonzero even when byte and inode reserves are
+otherwise sufficient. The existing JSON schema and sanitized role-only output
+are unchanged. Every required volume is still inspected independently at all
+four existing workflow checkpoints; the after-mandatory-SQL check still runs
+when the mandatory test command fails.
+
+The fixed floors remain 1 GiB of caller-available bytes and 10,000
+caller-available inodes. Other mount flags do not waive these floors. This is a
+read-only preflight, not a write probe, cleanup operation, artifact-retention
+quota, or proof of future write access: per-directory permissions, per-user
+quotas, remounts, consumption races and within-phase growth can still prevent
+writes. Never interpret a passing reserve check as recovery from ENOSPC or as
+production acceptance. Direct/transitive NuGet audit and mandatory test
+selection remain enforced independently.
+
+The local regression suite simulates Linux mount flags and checks rejection,
+missing/invalid metadata, every phase/volume and use of the platform bit. It is
+not evidence from a real read-only Linux mount or a hosted runner. That runtime
+acceptance remains pending. The Python mount-flag contract is documented at
+<https://docs.python.org/3/library/os.html#os.statvfs>.

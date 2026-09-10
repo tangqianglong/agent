@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Read-only Linux CI reserve admission; not a workload budget or ENOSPC recovery.
 
-Check caller-available blocks/inodes, not root-reserved free capacity. These fixed
-floors are an early rejection policy, not a claim that the remaining job fits.
+Check caller-available blocks/inodes, not root-reserved free capacity, and reject
+read-only mounts. These fixed floors are an early rejection policy, not a claim
+that the remaining job fits or that permissions and quotas allow future writes.
 Only role labels and numeric counters are emitted, never paths or OS exceptions.
 """
 
@@ -18,7 +19,7 @@ MIN_AVAILABLE_BYTES = 1_073_741_824
 MIN_AVAILABLE_INODES = 10_000
 VOLUME_ROLES = ("workspace", "runner-temp", "docker-root")
 PHASES = ("before-restore", "before-mandatory-sql", "after-mandatory-sql", "before-image-build")
-STAT_FIELDS = ("f_frsize", "f_blocks", "f_bfree", "f_bavail", "f_files", "f_ffree", "f_favail")
+STAT_FIELDS = ("f_frsize", "f_blocks", "f_bfree", "f_bavail", "f_files", "f_ffree", "f_favail", "f_flag")
 
 
 def _inspect_volume(role: str, raw_path: str) -> dict:
@@ -34,6 +35,14 @@ def _inspect_volume(role: str, raw_path: str) -> dict:
         if (values["f_frsize"] == 0 or values["f_blocks"] == 0 or values["f_files"] == 0
                 or not values["f_bavail"] <= values["f_bfree"] <= values["f_blocks"]
                 or not values["f_favail"] <= values["f_ffree"] <= values["f_files"]):
+            return unavailable
+        # Available capacity does not imply a writable mount. Use the runtime's
+        # flag rather than a guessed bit; unknown mount mode must not pass.
+        readonly_flag = os.ST_RDONLY
+        if (type(readonly_flag) is not int or readonly_flag <= 0
+                or readonly_flag & (readonly_flag - 1)):
+            return unavailable
+        if values["f_flag"] & readonly_flag:
             return unavailable
         available_bytes = values["f_bavail"] * values["f_frsize"]
         available_inodes = values["f_favail"]
