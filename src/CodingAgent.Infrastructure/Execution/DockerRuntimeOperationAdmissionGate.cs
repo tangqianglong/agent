@@ -152,8 +152,21 @@ public sealed class DockerDaemonRuntimeOperationAdmissionGate(
             _inFlightProbe = sharedProbe;
         }
 
-        _ = RunSharedProbeAsync(owner, sharedProbe);
+        _ = RunWithoutCallerContext(() => RunSharedProbeAsync(owner, sharedProbe));
         return sharedProbe;
+    }
+
+    // The entire shared operation (including transition/failure logs and publication) belongs
+    // to the gate, not the initiating request. Suppression does not clear current synchronous
+    // ambient state: always queue the callback, even when the physical probe completes inline.
+    // Restore flow synchronously before CheckAsync registers its caller-specific wait.
+    private static Task RunWithoutCallerContext(Func<Task> operation)
+    {
+        if (ExecutionContext.IsFlowSuppressed())
+            return Task.Run(operation, CancellationToken.None);
+
+        using (ExecutionContext.SuppressFlow())
+            return Task.Run(operation, CancellationToken.None);
     }
 
     private async Task RunSharedProbeAsync(
@@ -165,9 +178,7 @@ public sealed class DockerDaemonRuntimeOperationAdmissionGate(
         {
             // A caller may stop waiting, but it must not cancel process-wide admission evidence used by
             // other callers. DockerDaemonProbe enforces its own bounded physical-operation timeout.
-            var (status, decision) = await Task.Run(
-                    () => ProbeDecisionAsync(CancellationToken.None),
-                    CancellationToken.None)
+            var (status, decision) = await ProbeDecisionAsync(CancellationToken.None)
                 .ConfigureAwait(false);
             var completedAtTimestamp = Stopwatch.GetTimestamp();
             LogTransition(status);
