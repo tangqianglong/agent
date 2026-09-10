@@ -759,6 +759,26 @@ async function completeJob(jobId, knownJob = null, generation = eventStreamGener
   }
 }
 
+function validateCancellationReceipt(receipt, expectedJobId) {
+  const error = new Error('取消回执的状态、身份或协议字段无效；请先查询 Job 状态，不要重复提交取消。');
+  error.name = 'CancellationReceiptContractError';
+  const job = receipt?.body;
+  const response = receipt?.response;
+  try {
+    validateJobSnapshot(job, expectedJobId);
+  } catch (snapshotError) {
+    if (snapshotError?.name === 'JobSnapshotContractError') throw error;
+    throw snapshotError;
+  }
+  const disposition = response?.headers?.get('Cancellation-Disposition');
+  const replayed = response?.headers?.get('Idempotency-Replayed');
+  if (response?.status !== 200 || typeof job.cancellationRequested !== 'boolean'
+    || !['Accepted', 'ExactReplay', 'TerminalReplay'].includes(disposition)
+    || replayed !== (disposition === 'ExactReplay' ? 'true' : 'false')) throw error;
+  // Local cancellation can return TerminalReplay while the Job is still running.
+  return { job, disposition };
+}
+
 async function cancelCurrentJob() {
   if (jobAssignmentPending || !currentJobId || !running || jobCancellation) return;
   // Cancellation belongs to this run/credential lifecycle, not its reconnecting SSE stream.
@@ -768,12 +788,29 @@ async function cancelCurrentJob() {
     && running && !jobAssignmentPending && currentJobId === cancellation.jobId;
   elements.cancelButton.disabled = true;
   try {
-    await fetchJson(`/api/jobs/${cancellation.jobId}/cancel`, { method: 'POST', deferUnauthorized: true });
+    const receipt = await fetchJson(`/api/jobs/${cancellation.jobId}/cancel`, {
+      method: 'POST', deferUnauthorized: true, includeResponse: true
+    });
     if (!ownsCancellation()) return;
-    // Keep ownership after acknowledgement to prevent duplicate mutations until lifecycle reset.
-    elements.logText.textContent = '已发送取消信号，正在安全停止并回滚未完成的集成。';
+    const { job, disposition } = validateCancellationReceipt(receipt, cancellation.jobId);
+    const prefix = {
+      Accepted: '服务端已受理取消请求',
+      ExactReplay: '服务端返回同一取消请求的历史回执',
+      TerminalReplay: '服务端返回取消请求的现有状态'
+    }[disposition];
+    const suffix = job.isTerminal
+      ? `Job 当前快照已终止（${job.status}），此回执不代表本次取消执行了回滚。`
+      : 'Job 尚未终止，停止与回滚结果需等待最终状态确认。';
+    // Retain mutation ownership and read-side recovery; only status reads finalize the Job.
+    elements.logText.textContent = `${prefix}；${suffix}`;
   } catch (error) {
     if (!ownsCancellation()) return;
+    if (error?.name === 'CancellationReceiptContractError') {
+      // A malformed success may already have mutated the server. Do not offer a duplicate POST.
+      elements.logText.textContent = '取消回执无法确认；请求可能已被处理。已保留 Job 恢复信息，请先重新连接查询状态，不会自动重复取消。';
+      notify(error.message, true);
+      return;
+    }
     jobCancellation = null;
     elements.cancelButton.disabled = false;
     if (error?.status === 401) {
@@ -810,7 +847,7 @@ async function readResponseBody(response) {
   try { return JSON.parse(text); } catch { return { detail: '服务端返回了无效的 JSON 响应。' }; }
 }
 
-async function fetchJson(url, { deferUnauthorized = false, ...options } = {}) {
+async function fetchJson(url, { deferUnauthorized = false, includeResponse = false, ...options } = {}) {
   const response = await apiFetch(url, options);
   const body = await readResponseBody(response);
   if (!response.ok) {
@@ -818,7 +855,7 @@ async function fetchJson(url, { deferUnauthorized = false, ...options } = {}) {
     if (response.status === 401 && !deferUnauthorized) invalidateCredentialForResponse(response, 'Bearer 凭据无效或已轮换。');
     throw apiError(response, body);
   }
-  return body;
+  return includeResponse ? { body, response } : body;
 }
 
 function renderResult(result) {

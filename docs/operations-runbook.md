@@ -5617,8 +5617,9 @@ credentials/cancellation requests, HTTP and network failures, duplicate submits,
 explicit retry and current same-Job stream reconnection. Prior152tests and the
 shared harness remain unchanged. Fixtures execute the actual HTTP helpers with
 fake responses and record SSE attachments; they are not real-browser, live HTTP
-or server cancellation acceptance. Cancellation-disposition interpretation,
-response-schema validation and ambiguous mutation recovery remain separate gaps.
+or server cancellation acceptance. Cancellation-disposition interpretation and
+receipt validation are addressed below in Round569; ambiguous mutation recovery
+remains separate work.
 
 NuGet direct/transitive audit policy, lockfiles, Replay tuple and server mutation
 contracts are unchanged. The passing browser subset is not full repository or
@@ -5657,8 +5658,55 @@ the complete actual browser script, real HTTP helper functions with fake respons
 and simulated DOM/timers, not a running browser or live backend. Static checks
 also compare the declared8Job/12Run enum values, without executing .NET.
 
-Create/retry/cancel mutation response schemas, ambiguous submission recovery,
-full nested-result validation and late conversation rendering remain separate
-work. NuGet audit configuration and23lockfiles, Replay tuple, server contracts
+At Round568, mutation schemas remained separate work; cancellation receipts are
+addressed below in Round569. Create/retry schemas, ambiguous submission recovery,
+full nested-result validation and late conversation rendering remain separate work. NuGet audit configuration and23lockfiles, Replay tuple, server contracts
 and cancellation/SSE ownership rules are unchanged. This passing subset does not
 resolve the full runtime, supply-chain, archive quota or hosted acceptance gaps.
+
+
+### Cancellation receipt validation and truthful acknowledgement (Round569)
+
+A successful cancellation POST is not proof of stopped execution or rollback.
+The browser now explicitly retains the response metadata, validates it after
+cancellation ownership checks, and requires the checked-in controller contract:
+HTTP200, a matching validated Job snapshot, a boolean `cancellationRequested`,
+`Cancellation-Disposition` in Accepted/ExactReplay/TerminalReplay, and
+`Idempotency-Replayed` exactly true for ExactReplay and false otherwise. Missing,
+combined, noncanonical or inconsistent header values fail closed. The HTTP helper
+still returns only the body by default; its metadata opt-in is not a fetch option.
+HTTP404 with ExactReplay remains a failure, not a successful Job receipt.
+
+The UI distinguishes acceptance, a historical exact receipt, and an existing-state
+receipt. For nonterminal snapshots it says final stopping/rollback results still
+need confirmation; for terminal snapshots it reports the declared state without
+attributing rollback to this request. It does not render a result, clear recovery
+keys, finalize the Job or start another request from the mutation receipt. Final
+state remains the responsibility of the separately validated read-side lifecycle.
+In particular, `CancelLocalAsync` can return TerminalReplay with a still-running
+Job and `cancellationRequested=false`; the browser must not infer terminal state
+from that disposition or reject the actual local-manager shape. Backend semantics
+are unchanged and not runtime-qualified in this round.
+
+A malformed2xx receipt is uncertain: the server may already have processed the
+request. The browser keeps the cancellation ownership token and disabled cancel
+button, retains active/last Job recovery and credentials, warns the operator to
+query state, and neither retries POST nor starts an automatic GET/reconnect. An
+existing SSE stream may continue; stop/reconnect of the same Job stream does not
+revoke cancellation ownership. A lifecycle or credential replacement can revoke
+it, permitting a subsequent explicit cancellation, not an automatic retry.
+Obsolete receipts have no UI/auth/recovery effects. Existing current401 handling
+and explicit HTTP/network-failure retries are preserved. This does not solve
+ambiguous transport failures, full nested-result trust, or create/retry receipts.
+
+The production Node test entry includes96new receipt cases plus368prior tests.
+Coverage includes all3dispositions across8Job states,29invalid receipt variants
+at both header/body delay points, lifecycle/credential races, stream ownership,
+metadata opt-in and replayed404. Legacy cancellation/assignment fixtures now use
+HTTP200 with proper Job/disposition/replay fields; cancellation success-message
+assertions reflect the truthful wording, retaining their behavioral assertions.
+These tests execute the actual app script and HTTP helpers with fake responses,
+DOM and timers; they are not a browser session, .NET run or live HTTP acceptance.
+NuGet direct/transitive audit policy,23lockfiles, Replay tuple and server/model
+contracts are unchanged. This is a passing bounded subset, not full acceptance:
+repository/local contract NOT passed; live production acceptance pending.

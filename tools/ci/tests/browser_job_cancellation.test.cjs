@@ -1,13 +1,13 @@
 const assert = require('node:assert/strict');
-const { test, harness, deferred, flush, oldJob, newJob } = require('./browser_control_plane_harness.cjs');
-const successLog = '已发送取消信号，正在安全停止并回滚未完成的集成。';
+const { test, harness, deferred, flush, oldJob, newJob, jobSnapshot } = require('./browser_control_plane_harness.cjs');
+const successLog = '服务端已受理取消请求；Job 尚未终止，停止与回滚结果需等待最终状态确认。';
 const unauthorizedLog = '取消请求未获认证；后台 Job 未取消。重新连接凭据后可再次取消。';
 const initialCredential = 'initial-test-credential-not-sent-to-network';
 const replacementCredential = 'replacement-test-credential-not-sent-to-network';
 
 function jsonResponse(status, body) {
   return { ok: status >= 200 && status < 300, status,
-    headers: new Headers({ 'content-type': 'application/json' }),
+    headers: new Headers({ 'content-type': 'application/json', 'Cancellation-Disposition': 'Accepted', 'Idempotency-Replayed': 'false' }),
     text: async () => JSON.stringify(body) };
 }
 
@@ -43,7 +43,7 @@ function cancellationHarness() {
     return () => {
       if (outcome === 'network') pending.reject(new Error('fixture transport failure'));
       else {
-        const body = status === 200 ? { jobId: requestedJobId, status: 'running', isTerminal: false, cancellationRequested: true } : { detail: `fixture HTTP ${status}` };
+        const body = status === 200 ? { ...jobSnapshot(requestedJobId), cancellationRequested: true } : { detail: `fixture HTTP ${status}` };
         pending.resolve(phase === 'headers' ? jsonResponse(status, body) : JSON.stringify(body));
       }
     };

@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { test, harness, deferred, flush, oldJob, newJob } = require('./browser_control_plane_harness.cjs');
+const { test, harness, deferred, flush, oldJob, newJob, jobSnapshot } = require('./browser_control_plane_harness.cjs');
 const activeKey = 'coding-agent:active-job';
 const lastKey = 'coding-agent:last-job';
 
@@ -31,7 +31,10 @@ function submissionHarness(operation = 'create', phase = 'headers') {
       return { ...jsonResponse(202, {}), text: () => pending.promise };
     }
     if (url === '/api/models') return jsonResponse(200, { selectedModelAvailable: true, selectedModelId: 'fixture' });
-    if (url.endsWith('/cancel')) return jsonResponse(202, {});
+    if (url.endsWith('/cancel')) return {
+      ...jsonResponse(200, { ...jobSnapshot(newJob), cancellationRequested: true }),
+      headers: new Headers({ 'content-type': 'application/json', 'Cancellation-Disposition': 'Accepted', 'Idempotency-Replayed': 'false' })
+    };
     throw new Error(`Unexpected request ${url}`);
   };
   const start = () => operation === 'retry'
