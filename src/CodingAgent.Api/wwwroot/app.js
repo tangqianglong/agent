@@ -809,6 +809,80 @@ function applyProgress(progress) {
   elements.sideStatus.textContent = status.includes('cancel') ? '正在取消' : '执行中';
 }
 
+// Validate the fields consumed by this presentation, not unused approval/export metadata.
+// Older projections may omit display fields; absence is never successful validation evidence.
+function validateResultPresentation(result) {
+  const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const text = value => typeof value === 'string';
+  const boolean = value => typeof value === 'boolean';
+  const int32 = value => Number.isInteger(value) && value >= -2147483648 && value <= 2147483647;
+  const count = value => int32(value) && value >= 0;
+  const nullable = check => value => value === null || check(value);
+  const fields = (value, keys, check) => keys.every(key => !Object.hasOwn(value, key) || check(value[key]));
+  const list = check => value => Array.isArray(value) && value.every(check);
+  const strings = list(text);
+  const timestamp = value => text(value)
+    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+    && Number.isFinite(Date.parse(value));
+  const file = value => record(value) && ['Create', 'Update', 'Delete'].includes(value.operation)
+    && fields(value, ['filePath', 'unifiedDiff', 'reason'], text);
+  const patch = value => record(value) && fields(value, ['workItemId', 'authorRole', 'summary'], text)
+    && fields(value, ['changes'], list(file));
+  const step = value => record(value) && fields(value, ['title', 'description', 'requiredRole'], text)
+    && fields(value, ['acceptanceCriteria'], strings);
+  const plan = value => record(value) && fields(value, ['goal', 'summary'], text)
+    && fields(value, ['steps'], list(step)) && fields(value, ['assumptions', 'risks'], strings);
+  const issue = value => record(value) && fields(value, ['filePath', 'problem', 'suggestion'], text);
+  const review = value => record(value) && boolean(value.approved)
+    && fields(value, ['reviewerRole', 'summary'], text) && fields(value, ['issues'], list(issue));
+  const score = value => record(value) && fields(value, ['candidateId'], text)
+    && fields(value, ['totalScore'], int32);
+  const candidate = value => record(value) && fields(value, ['candidateId', 'strategy'], text)
+    && fields(value, ['isValid'], boolean) && fields(value, ['deterministicScore'], Number.isFinite)
+    && fields(value, ['validationErrors'], strings);
+  const selection = value => record(value) && fields(value, ['workItemId', 'selectedCandidateId', 'summary'], text)
+    && fields(value, ['attempt'], count) && fields(value, ['usedFallback'], boolean)
+    && fields(value, ['scores'], list(score)) && fields(value, ['candidates'], list(candidate));
+  const command = value => record(value)
+    && ['Succeeded', 'Failed', 'TimedOut', 'Cancelled', 'Rejected', 'Skipped'].includes(value.status)
+    && boolean(value.isSuccess) && value.isSuccess === (value.status === 'Succeeded')
+    && fields(value, ['exitCode'], nullable(int32))
+    && fields(value, ['fileName', 'arguments', 'standardOutput', 'standardError', 'duration'], text);
+  const validation = value => record(value) && fields(value, ['restore', 'build', 'test'], nullable(command))
+    && fields(value, ['qualityGates'], nullable(gates => record(gates) && Object.values(gates).every(nullable(command))))
+    && fields(value, ['isSuccessful'], successful => boolean(successful) && successful === validationEvidenceSucceeded(value));
+  const statuses = ['Pending', 'Planning', 'Developing', 'Reviewing', 'Validating', 'Integrating',
+    'AwaitingApproval', 'Succeeded', 'Failed', 'TimedOut', 'Cancelled', 'MaxIterationsExceeded'];
+  if (!record(result) || !isConversationGuid(result.runId, true) || !statuses.includes(result.status)
+    || !fields(result, ['conversationId'], value => isConversationGuid(value, true))
+    || !fields(result, ['startedAt'], timestamp) || !fields(result, ['completedAt'], nullable(timestamp))
+    || !fields(result, ['reviewIterations', 'buildFixIterations', 'llmCalls'], count)
+    || !fields(result, ['plan'], nullable(plan)) || !fields(result, ['changes'], list(patch))
+    || !fields(result, ['reviews'], list(review)) || !fields(result, ['patchSelections'], list(selection))
+    || !fields(result, ['validation'], nullable(validation))) {
+    const error = new Error('Job 结果的显示结构或质量证据无效；已保留恢复信息，请检查服务端协议后重新连接。');
+    error.name = 'JobSnapshotContractError';
+    throw error;
+  }
+  return result;
+}
+
+function commandSucceeded(command) {
+  return command?.status === 'Succeeded' && command.isSuccess === true;
+}
+
+function validationEvidenceSucceeded(validation) {
+  const gates = validation?.qualityGates;
+  return commandSucceeded(validation?.restore) && commandSucceeded(validation?.build)
+    && commandSucceeded(validation?.test) && gates !== null && typeof gates === 'object'
+    && !Array.isArray(gates) && Object.values(gates).every(commandSucceeded);
+}
+
+function resultSucceeded(result) {
+  return result?.status === 'Succeeded' && result.validation?.isSuccessful === true
+    && validationEvidenceSucceeded(result.validation);
+}
+
 // Read-side snapshots must match the requested resource before any terminal/UI effects.
 // Enum spelling follows AgentJobsController's System.Text.Json string-enum contract.
 function validateJobSnapshot(job, expectedJobId) {
@@ -833,6 +907,7 @@ function validateJobSnapshot(job, expectedJobId) {
     error.name = 'JobSnapshotContractError';
     throw error;
   }
+  if (job.result !== null) validateResultPresentation(job.result);
   return job;
 }
 
@@ -860,7 +935,7 @@ async function completeJob(jobId, knownJob = null, generation = eventStreamGener
     if (!job.isTerminal) return;
     removeTabState('coding-agent:active-job');
     const result = job.result;
-    const succeeded = String(job.status).toLowerCase() === 'succeeded' && result;
+    const succeeded = job.status === 'Succeeded' && resultSucceeded(result);
     stopRunUi(Boolean(succeeded));
     if (result) {
       currentResult = result;
@@ -1048,7 +1123,8 @@ async function fetchJson(url, { deferUnauthorized = false, includeResponse = fal
 }
 
 function renderResult(result) {
-  const succeeded = isSucceeded(result.status) && result.validation?.isSuccessful !== false;
+  validateResultPresentation(result);
+  const succeeded = resultSucceeded(result);
   elements.empty.classList.add('hidden');
   elements.results.classList.remove('hidden');
   const banner = $('#resultBanner');
@@ -1166,7 +1242,7 @@ function renderMetrics(result) {
   const steps = safeArray(result.plan?.steps).length;
   const candidateTotal = safeArray(result.patchSelections).reduce((sum, selection) => sum + safeArray(selection.candidates).length, 0);
   const metrics = [
-    ['运行状态', statusText(result.status), result.validation?.isSuccessful ? '质量门禁通过' : '查看详细结果'],
+    ['运行状态', statusText(result.status), resultSucceeded(result) ? '质量门禁通过' : '查看详细结果'],
     ['计划任务', steps, '模块化工作项'],
     ['候选方案', candidateTotal, `${safeArray(result.patchSelections).length} 次 Patch 选优`],
     ['文件变更', fileCount, `${safeArray(result.changes).length} 个 Patch 集合`],
@@ -1230,7 +1306,7 @@ function renderChanges(changeSets) {
       </header>
       ${safeArray(patch.changes).map(file => `
         <details class="file-patch">
-          <summary><span class="operation ${String(file.operation || '').toLowerCase()}">${escapeHtml(file.operation)}</span><span>${escapeHtml(file.filePath)}</span><small>查看 DIFF ＋</small></summary>
+          <summary><span class="operation ${['Create', 'Update', 'Delete'].includes(file.operation) ? file.operation.toLowerCase() : 'unknown'}">${escapeHtml(file.operation)}</span><span>${escapeHtml(file.filePath)}</span><small>查看 DIFF ＋</small></summary>
           <pre class="diff">${escapeHtml(file.unifiedDiff || file.reason || '无 Diff 内容')}</pre>
         </details>`).join('')}
     </article>`).join('') : '<p>没有产生代码变更。</p>';
@@ -1248,12 +1324,13 @@ function renderReviews(reviews) {
 }
 
 function renderValidation(validation) {
-  const commands = [['Restore', validation.restore], ['Build', validation.build], ['Test', validation.test]];
+  const commands = [['Restore', validation.restore], ['Build', validation.build], ['Test', validation.test]]
+    .concat(Object.entries(validation.qualityGates || {}));
   $('#validationCards').innerHTML = commands.map(([name, command]) => {
-    if (!command) return `<article class="validation-card"><header class="validation-head"><h3>${name}</h3><span>SKIPPED</span></header><pre class="command-output">没有执行记录</pre></article>`;
-    const success = command.isSuccess === true || isSucceeded(command.status);
+    if (!command) return `<article class="validation-card"><header class="validation-head"><h3>${escapeHtml(name)}</h3><span class="failed">NOT RUN</span></header><pre class="command-output">没有执行记录</pre></article>`;
+    const success = commandSucceeded(command);
     const output = [command.standardOutput, command.standardError].filter(Boolean).join('\n');
-    return `<article class="validation-card"><header class="validation-head"><h3>${name}</h3><span class="${success ? '' : 'failed'}">${escapeHtml(command.status)}</span></header><div class="validation-meta"><span>EXIT ${command.exitCode ?? '-'}</span><span>${escapeHtml(command.duration || '')}</span></div><pre class="command-output">${escapeHtml(output || `${command.fileName || ''} ${command.arguments || ''}`)}</pre></article>`;
+    return `<article class="validation-card"><header class="validation-head"><h3>${escapeHtml(name)}</h3><span class="${success ? '' : 'failed'}">${escapeHtml(command.status)}</span></header><div class="validation-meta"><span>EXIT ${escapeHtml(command.exitCode ?? '-')}</span><span>${escapeHtml(command.duration || '')}</span></div><pre class="command-output">${escapeHtml(output || `${command.fileName || ''} ${command.arguments || ''}`)}</pre></article>`;
   }).join('');
 }
 

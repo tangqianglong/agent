@@ -16,9 +16,9 @@ function result(marker = privateText) {
   return { ...terminal().result, conversationId: conversation, llmCalls: 7,
     plan: { summary: marker, steps: [{ title: marker, description: marker, requiredRole: 'Developer', acceptanceCriteria: [marker] }], assumptions: [marker], risks: [marker] },
     patchSelections: [{ workItemId: marker, summary: marker, candidates: [], scores: [] }],
-    changes: [{ authorRole: 'Developer', summary: marker, changes: [{ operation: 'Modify', filePath: marker, unifiedDiff: marker }] }],
+    changes: [{ authorRole: 'Developer', summary: marker, changes: [{ operation: 'Update', filePath: marker, unifiedDiff: marker }] }],
     reviews: [{ approved: true, summary: marker, issues: [{ filePath: marker, problem: marker, suggestion: marker }] }],
-    validation: { isSuccessful: true, restore: command, build: command, test: command } };
+    validation: { isSuccessful: true, restore: command, build: command, test: command, qualityGates: {} } };
 }
 function setup() {
   const h = harness();

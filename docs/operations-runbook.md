@@ -5936,3 +5936,54 @@ Preserve23NuGet locks, direct/transitive vulnerability audit policy, Replay tupl
 and server/model contracts. Passing this bounded browser/static subset does not
 resolve known full-suite failures or archive quota/hosted CI restrictions.
 repository/local contract NOT passed; live production acceptance pending.
+
+
+### Rendered-result preflight and quality evidence (Round574)
+
+Every Job snapshot reader now validates nested fields consumed by the console
+before accepting a result, clearing active recovery or changing result/UI state.
+The direct result renderer repeats this synchronous preflight. Wrong containers,
+null array entries, scalar coercions, noncanonical file operations, inconsistent
+command flags, invalid numeric/date display values or conflicting validation
+aggregates raise a fixed JobSnapshotContractError. Active/last recovery and prior
+result containers remain intact; the console does not fall back from a corrupt
+active response to unrelated history. A corrected, newly owned read can recover.
+Existing credential, SSE, cancellation and submission-journal ownership remains.
+
+This is a rendered-field contract, not validation of every AgentRunResult field:
+unused approval/export metadata, candidate patch bodies, module metadata and
+unrendered test statistics are outside this preflight. Older projections may omit
+display-only fields; omitted validation is unknown, never success. Present rendered
+collections must have the expected shape. Unknown string/numeric operation enums
+are rejected (the server declares Create/Update/Delete, not Modify). Nullable
+commands, null quality dictionaries/entries and empty dictionaries follow the
+server ValidationSummary evidence semantics; absence is shown as NOT RUN rather
+than inventing a Skipped execution.
+
+A success banner, completion toast/sidebar and positive quality metric require
+Succeeded Run status plus explicit, consistent IsSuccessful evidence: Restore,
+Build and Test must each have Succeeded status and true IsSuccess, and every
+additional quality-gate command must pass. A false aggregate contradicting complete
+passing evidence is rejected too. Extra gates are now visible, including failure
+status/output. Gate names, command exit-code HTML and other displayed strings are
+escaped; operation CSS classes come from a fixed allowlist. The API's nullable
+Int32 ExitCode and PatchOperation enum constrain the wire types: these rendering
+hardening tests do not demonstrate authenticated, end-to-end exploitable XSS.
+
+Native-app Node regressions cover all four GET readers, direct preflight, recovery
+preservation, false-green prevention, signed Int32 exit codes, nullable negative
+server results, additional gate display, escaping and obsolete reads. They use fake
+DOM/HTTP/storage, not a real browser. The shared fake classList toggle does not model
+the force argument; tests use text/status/HTML evidence rather than claiming browser
+DOM equivalence. Preflight prevents data-shape rendering faults; it is not a general
+DOM-failure rollback mechanism, payload byte/time budget, server authorization or
+resource admission control. Real browser/live acceptance remains pending.
+
+The credential-isolation fixture was corrected from nonexistent Modify to Update
+and now supplies the server's empty qualityGates dictionary; prior behavioral
+assertions are unchanged. No server/model, NuGet lock/audit policy, Replay tuple or
+production OTLP factory change. No build/restore, fresh NuGet audit or live
+acceptance is claimed. Known full-suite failures, archive quota restriction and
+hosted CI payment/spending restriction remain separate. Passing this browser/static
+subset does not mean repository-wide or production acceptance.
+repository/local contract NOT passed; live production acceptance pending.
