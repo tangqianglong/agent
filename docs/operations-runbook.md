@@ -5367,3 +5367,43 @@ Keep the existing 20 Windows TLS failures mandatory and visible. This increment
 does not repair the worker's 21 previously observed strict inbound-control-frame
 failures and does not change the production transport factory. Repository/local
 contract NOT passed; live production acceptance pending.
+
+
+## Experimental worker startup budget (Round561)
+
+Experimental bridge startup now uses one five-second budget for initialization
+writing and readiness, instead of starting the readiness timeout only after a
+potentially blocked write. Caller cancellation can reject creation before runtime
+launch and can stop the initialization/readiness wait. Deadline expiry remains a
+failure; a late write or ready result cannot turn it into successful startup.
+
+Ending a wait is not proof that initialization I/O has stopped. The bridge retains
+the actual initialization task, observes its outcome and the readiness outcome,
+and joins them during cleanup before disposing streams, semaphores or lifetime
+state. Its existing cleanup wait remains bounded; an operation that does not
+settle remains owned by the background cleanup rather than being labeled clean.
+The startup budget does not bound synchronous runtime hashing/process creation,
+and the existing disposal wait can add time after startup failure. It is not a
+universal five-second process-launch-and-reclamation guarantee.
+
+WorkerStartupBudgetTests use controlled one-shot time to exercise timeout, caller
+and lifetime cancellation, one shared budget, late completion and failure
+propagation. The existing26 frame-buffer ownership cases remain mandatory.
+The explicit test-executable --worker-startup-process-probe additionally uses an
+operator-supplied already-pinned Node runtime and a synthetic no-network fixture
+that stalls stdin, delays draining without becoming ready, or announces a fixed
+ready marker. The fixture does not parse JSON or replace the unqualified worker.
+The retained-write mode uses a controlled pending task on a real owned bridge to
+prove cleanup waits for initialization custody; it is not a claim of kernel I/O
+that remained blocked after child exit. The probe may stop only the child whose
+parent marker, creation time and executable identity it has verified.
+
+Local fault probes reproduced both startup stalls on the unchanged parent-commit
+bridge and terminated each owned child. The candidate timed out both faults and
+returned process/resource counts to zero; normal startup/disposal passed. Omitting
+the initialization join is separately detected by the retained-write probe.
+These are explicit qualification probes, not automatic Node installation or a
+production transport switch. Complete IPC/runtime supply-chain qualification, the
+21 known inbound-control-frame failures,20 mandatory Windows TLS failures and
+live platform acceptance remain unresolved. Repository/local contract NOT passed;
+live production acceptance pending.

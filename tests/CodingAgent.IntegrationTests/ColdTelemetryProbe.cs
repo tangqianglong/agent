@@ -20,6 +20,9 @@ internal static class ColdTelemetryProbe
 
     public static async Task<int> Main(string[] args)
     {
+        if (args.Length > 0 && args[0] == "--worker-startup-process-probe")
+            return await WorkerStartupProcessProbe.RunAsync(args);
+
         if (args.Length > 0 && args[0] == "--sql-terminal-abort-telemetry-probe")
             return await SqlServerTerminalAbortTelemetryTests.RunColdProbeAsync(args);
 

@@ -23,6 +23,7 @@ internal sealed class NodeHttpHandler : HttpMessageHandler
     private readonly object _lifecycle = new();
     private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private Task? _cleanup;
+    private Task _startupWrite = Task.CompletedTask;
     private int _activeOperations, _resourcesDisposed, _exitObserved;
     private static int _liveResources;
     internal static int LiveResources => Volatile.Read(ref _liveResources);
@@ -63,15 +64,20 @@ internal sealed class NodeHttpHandler : HttpMessageHandler
         _reader = ReadFramesAsync(); _stderr = DrainErrorAsync();
     }
     internal static async Task<NodeHttpHandler> CreateAsync(string node, string script, string scratch,
-        Uri origin, string version, string ca, string cert, string key)
+        Uri origin, string version, string ca, string cert, string key, CancellationToken cancellationToken = default)
     {
         ValidateUri(origin);
         if (origin.AbsolutePath != "/" || version is not ("TLSv1.2" or "TLSv1.3")) throw new ArgumentException("Invalid epoch.");
+        cancellationToken.ThrowIfCancellationRequested();
         var handler = new NodeHttpHandler(node, script, scratch, origin);
         try
         {
-            await handler.WriteAsync(new { kind = "init", origin = origin.GetLeftPart(UriPartial.Authority), version, ca, cert, key }).ConfigureAwait(false);
-            await handler._ready.Task.WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); return handler;
+            await WorkerStartupBudget.InitializeAsync(
+                token => handler._startupWrite = handler.WriteAsync(
+                    new { kind = "init", origin = origin.GetLeftPart(UriPartial.Authority), version, ca, cert, key }, token),
+                handler._ready.Task, TimeSpan.FromSeconds(5), TimeProvider.System,
+                handler._lifetime.Token, cancellationToken).ConfigureAwait(false);
+            return handler;
         }
         catch { handler.Dispose(); throw; }
     }
@@ -272,7 +278,8 @@ internal sealed class NodeHttpHandler : HttpMessageHandler
         // Never dispose a semaphore/CTS/Process underneath an in-flight user.
         // Dispose has a bounded wait, but cleanup stays alive if a foreign content
         // stream ignores cancellation. That is a failure, not a falsely clean exit.
-        await Task.WhenAll(_reader, _stderr, _drained.Task).ConfigureAwait(false);
+        await Task.WhenAll(_reader, _stderr, _drained.Task,
+            ObserveStartupOutcomeAsync(_startupWrite), ObserveStartupOutcomeAsync(_ready.Task)).ConfigureAwait(false);
         await _worker.WaitForExitAsync().ConfigureAwait(false);
         lock (_lifecycle)
         {
@@ -282,6 +289,13 @@ internal sealed class NodeHttpHandler : HttpMessageHandler
             Volatile.Write(ref _resourcesDisposed, 1);
             Interlocked.Decrement(ref _liveResources);
         }
+    }
+    private static async Task ObserveStartupOutcomeAsync(Task operation)
+    {
+        // CreateAsync has already surfaced failure or timeout. Cleanup still owns
+        // the real write/readiness outcomes; a timed-out waiter is not settled I/O.
+        try { await operation.ConfigureAwait(false); }
+        catch (Exception) { }
     }
     protected override void Dispose(bool disposing)
     {
