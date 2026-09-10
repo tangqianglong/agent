@@ -20,6 +20,9 @@
 
   <ItemGroup>
     <Compile Include="..\Shared\RepositoryTestPaths.cs" Link="RepositoryTestPaths.cs" />
+    <!-- Compile the experimental bridge only for its isolated, process-free contracts. -->
+    <Compile Include="..\..\tools\experimental\otlp-http-worker\NodeHttpHandler.cs" Link="ExperimentalOtlp\NodeHttpHandler.cs" />
+    <Compile Include="..\..\tools\experimental\otlp-http-worker\WorkerControlFrameWriter.cs" Link="ExperimentalOtlp\WorkerControlFrameWriter.cs" />
   </ItemGroup>
 
   <ItemGroup>

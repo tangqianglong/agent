@@ -5331,3 +5331,39 @@ Keep the 16 raw TLS1.2 presentation tests and four independent roots-only peer t
 mandatory even when Windows failures are reproduced on the unchanged baseline.
 Do not suppress them or reclassify failures as acceptance. Repository/local contract
 NOT passed; live production acceptance pending.
+
+
+## Experimental IPC outgoing buffer ownership (Round560)
+
+The experimental Node HTTP bridge and its shared control-frame writer are compiled
+only into the integration-test project, not into the production Agent assembly or
+package. This is an isolated qualification increment, not an enabled transport.
+Do not point production credentials or traffic at it. The worker's inbound JSON
+admission, complete IPC schemas/lifecycle, runtime/script supply chain and actual
+exporter/platform qualification remain incomplete.
+
+The outgoing writer now acquires its semaphore before serializing a frame. An
+already-canceled or queued-and-canceled sender does not create a serialized copy.
+Once a byte array is returned by serialization, the writer owns it until its
+finally block clears it before releasing the acquired permit, including oversized
+frames, cancellation during serialization, stream acquisition failure, partial
+I/O failure and successful dispatch. Any exception after I/O begins invokes the
+broken-worker callback; an ambiguous partial frame is not deliberately reused.
+Callback failure still executes the clearing/release finally. These guarantees
+cover returned byte arrays only, not immutable credential strings or serializer
+internals. They do not establish complete process-memory secret erasure.
+
+The 2 MiB frame limit, LF delimiter, TLS trust/identity/authority policy and Replay
+tuple are unchanged. The process-free WorkerControlFrameWriterTests exercise the
+real bridge's pre-I/O admission without construction and instrument the writer
+with synthetic buffers and partial-write streams. The frozen 26 cases passed
+after the fix. Restoring the original bridge and mechanically extracted original
+writer reproduced the same 16 failures; omitting zeroization produced 17 failures;
+restoring the candidate passed all 26 again. These negative controls are local
+regression evidence, not TLS wire, live collector, memory-dump or production
+acceptance evidence.
+
+Keep the existing 20 Windows TLS failures mandatory and visible. This increment
+does not repair the worker's 21 previously observed strict inbound-control-frame
+failures and does not change the production transport factory. Repository/local
+contract NOT passed; live production acceptance pending.
