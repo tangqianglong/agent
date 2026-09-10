@@ -1,6 +1,6 @@
 # Malformed HTTP request-body error boundary
 
-Updated: 2026-09-08 (round526).
+Updated: 2026-09-10 (round580; original boundary established in round526).
 
 ## Defect and scope
 
@@ -26,7 +26,7 @@ exceptions are not silently claimed as transport parsing failures.
 - Never invoke the endpoint after a malformed-body pre-read failure.
 - Rethrow the same exception if a response has already started.
 - Preserve IO, cancellation, disposed-stream, 431 and 500 failure identity.
-- Preserve existing 408/413/415 behavior, encoding admission, server/body limits,
+- Preserve pre-read 408/413 and encoding 415 behavior, encoding admission, server/body limits,
   memory threshold, scratch rental size and original-stream ownership.
 - Always restore the original request stream and dispose framework-owned memory/
   spill buffers. Return fully cleared rentals, including dirty bytes from a read
@@ -42,7 +42,7 @@ normal request-aborted handling is retained. It does not sanitize all Kestrel/
 server logs, reinterpret malformed JSON model-binding errors, or extend local
 HTTP/1.1 evidence to HTTP/2, HTTP/3, IIS, proxies or production deployment.
 
-## Executable validation contract
+## Original round526 executable validation contract
 
 The new fixture froze after one manually corrected EOF newline reported by the
 verify-only formatter; the failed formatter receipt is retained. Frozen build
@@ -73,6 +73,43 @@ The actual locally installed runtime and real Kestrel tests establish the defect
 No framework/package upgrade, certificate/protocol workaround or remote call was
 needed by the regression tests; all wire traffic stays on local loopback.
 
+## Round580: downstream 408/413 attribution
+
+The original phase guard applied only to 400. After successfully reading and
+rewinding a valid body, a downstream endpoint/dependency could still throw a
+`BadHttpRequestException(408)` or `(413)` that this middleware swallowed. It
+cleared the endpoint response, replaced its status/body, and recorded a false
+`request-body-rate-timeout` or `streamed-too-large` rejection. This is a proven
+error-attribution/response-preservation defect, not an established admission or
+request-size bypass.
+
+Both public 408/413 catch filters now require pre-read to be incomplete, matching
+the existing 400 filter. Once the body is admitted, the original downstream
+exception propagates unchanged without rewriting response state or recording a
+body rejection. The private byte-counting exception can only originate from the
+owned pre-read stream; its handling is unchanged. No byte/rate limit, metric reason,
+server option, cancellation handling, disposal or Replay contract is changed.
+
+The frozen regression matrix covers downstream 400/408/413 with empty, memory
+and spill-file bodies and both started/unstarted responses. It checks exception
+identity, status/content-type/header/body preservation, zero rejection events,
+original-stream restoration and ownership, disposed framework buffers, removed
+spill files and fully cleared pool returns. Expanded pre-read 408/413 controls
+check sanitized ProblemDetails plus exactly one bounded reason measurement;
+started pre-read 400/408/413 controls still propagate without rewriting or counting.
+The metric observer records measurements, never throws assertions inside the
+production-isolated callback, and uses execution-context ownership plus the
+existing nonparallel metric-test collection.
+
+On unchanged production, 6 regressions failed and 41 controls passed; each failure
+was an unstarted downstream 408/413 that became a false transport rejection.
+After the two-filter fix, the same 47 frozen cases and 117 related cases passed
+(164 total, zero failures/skips). Build and verify-only formatting passed. The
+47 cases are a subset of 164, not additional results. Existing actual local Kestrel
+malformed-framing tests remain in that fixture; no new real-wire 408/413 claim is
+made from the deterministic stream fault injection.
+
 Overall: **repository/local contract NOT passed; live production acceptance pending**.
-The fourteen inherited Unit failures and real hosted/SQL/Azure/Kubernetes/OIDC/
-Sigstore/GHCR acceptance remain unresolved.
+The latest historical full .NET run has 20 TLS presentation failures and 532
+NotExecuted tests; those are not resolved by this scoped fix. Hosted and real
+SQL/Azure/Kubernetes/OIDC/Sigstore/GHCR acceptance remain incomplete.

@@ -1,4 +1,6 @@
 using System.Buffers;
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Json;
@@ -7,6 +9,7 @@ using System.Text;
 using System.Text.Json;
 using CodingAgent.Api.Configuration;
 using CodingAgent.Api.Middleware;
+using CodingAgent.Application.Observability;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
@@ -15,6 +18,7 @@ using Xunit.Abstractions;
 
 namespace CodingAgent.IntegrationTests;
 
+[Collection(WorkerMetricsCollection.Name)]
 public sealed class MalformedRequestBodyBoundaryTests(ITestOutputHelper output)
 {
     private const string Canary = "SYNTHETIC_PRIVATE_BODY_526";
@@ -77,30 +81,60 @@ public sealed class MalformedRequestBodyBoundaryTests(ITestOutputHelper output)
         source.AssertBufferDisposed();
     }
 
-    [Theory]
-    [InlineData(408)]
-    [InlineData(413)]
-    public async Task ExistingTransportRejections_KeepTheirStatusAndCleanup(int status)
+    public static IEnumerable<object[]> TransportRejectionCases()
     {
-        using var source = new FailingBody(31, new BadHttpRequestException(Canary, status));
+        foreach (var status in new[] { 408, 413 })
+            foreach (var length in new[] { 0, 31, 70_000 })
+                yield return [status, length];
+    }
+
+    [Theory]
+    [MemberData(nameof(TransportRejectionCases))]
+    public async Task ExistingTransportRejections_KeepTheirStatusAndCleanup(int status, int length)
+    {
+        using var observer = new BodyRejectionObserver();
+        using var source = new FailingBody(length, new BadHttpRequestException(Canary, status));
         var context = Context(source);
         var pool = new TrackingPool();
+        source.ObserveFailure = () => ObserveBufferedBody(context, length > 65_536);
         var middleware = Middleware(_ => throw new InvalidOperationException("must not reach endpoint"), pool);
         await middleware.InvokeAsync(context);
         Assert.Equal(status, context.Response.StatusCode);
         Assert.Same(source, context.Request.Body);
-        Assert.DoesNotContain(Canary, Encoding.UTF8.GetString(((MemoryStream)context.Response.Body).ToArray()));
+        Assert.True(source.CanRead);
+        source.AssertBufferDisposed();
         pool.AssertSettled();
+        Assert.Equal("application/problem+json", context.Response.ContentType);
+        var body = Encoding.UTF8.GetString(((MemoryStream)context.Response.Body).ToArray());
+        Assert.DoesNotContain(Canary, body);
+        using var problem = JsonDocument.Parse(body);
+        Assert.Equal(status, problem.RootElement.GetProperty("status").GetInt32());
+        Assert.Equal(Correlation, problem.RootElement.GetProperty("correlationId").GetString());
+        var measurement = Assert.Single(observer.Measurements);
+        Assert.Equal(1, measurement.Value);
+        var tag = Assert.Single(measurement.Tags);
+        Assert.Equal("reason", tag.Key);
+        Assert.Equal(status == 408 ? "request-body-rate-timeout" : "streamed-too-large", tag.Value);
     }
 
-    [Fact]
-    public async Task StartedResponse_BadRequestIsRethrownWithoutRewritingResponse()
+    public static IEnumerable<object[]> StartedResponseCases()
     {
-        var failure = new BadHttpRequestException(Canary, 400);
-        using var source = new FailingBody(31, failure);
+        foreach (var status in new[] { 400, 408, 413 })
+            foreach (var length in new[] { 0, 31, 70_000 })
+                yield return [status, length];
+    }
+
+    [Theory]
+    [MemberData(nameof(StartedResponseCases))]
+    public async Task StartedResponse_BadRequestIsRethrownWithoutRewritingResponse(int status, int length)
+    {
+        using var observer = new BodyRejectionObserver();
+        var failure = new BadHttpRequestException(Canary, status);
+        using var source = new FailingBody(length, failure);
         var context = Context(source);
         context.Features.Set<IHttpResponseFeature>(new StartedResponseFeature());
         var pool = new TrackingPool();
+        source.ObserveFailure = () => ObserveBufferedBody(context, length > 65_536);
         var middleware = Middleware(_ => throw new InvalidOperationException("must not reach endpoint"), pool);
         Assert.True(context.Response.HasStarted);
 
@@ -109,38 +143,66 @@ public sealed class MalformedRequestBodyBoundaryTests(ITestOutputHelper output)
         Assert.Equal("preserved", context.Response.Headers["X-Sentinel"]);
         Assert.Equal(0, context.Response.Body.Length);
         Assert.Same(source, context.Request.Body);
+        Assert.True(source.CanRead);
+        source.AssertBufferDisposed();
         pool.AssertSettled();
+        Assert.Empty(observer.Measurements);
+    }
+
+    public static IEnumerable<object[]> DownstreamFailureCases()
+    {
+        foreach (var status in new[] { 400, 408, 413 })
+            foreach (var length in new[] { 0, 31, 70_000 })
+                foreach (var started in new[] { false, true })
+                    yield return [status, length, started];
     }
 
     [Theory]
-    [InlineData(0)]
-    [InlineData(31)]
-    [InlineData(70_000)]
-    public async Task DownstreamBadRequest_IsNotClaimedAsMalformedTransport(int length)
+    [MemberData(nameof(DownstreamFailureCases))]
+    public async Task DownstreamBadRequest_IsNotClaimedAsTransportFailure(int status, int length, bool started)
     {
+        using var observer = new BodyRejectionObserver();
         using var source = new MemoryStream(new byte[length]);
         var context = Context(source);
+        if (started) context.Features.Set<IHttpResponseFeature>(new StartedResponseFeature());
         var pool = new TrackingPool();
-        var failure = new BadHttpRequestException(Canary, 400);
+        var failure = new BadHttpRequestException(Canary, status);
         var calls = 0;
+        FileBufferingReadStream? buffered = null;
         string? tempFile = null;
+        var responseBytes = Encoding.UTF8.GetBytes("endpoint-owned-response");
         var middleware = Middleware(ctx =>
         {
             calls++;
-            var buffered = ObserveBufferedBody(ctx, length > 65_536);
+            buffered = ObserveBufferedBody(ctx, length > 65_536);
             tempFile = buffered.TempFileName;
             Assert.Equal(0, buffered.Position);
             Assert.Equal(length, buffered.Length);
+            Assert.Equal(started, ctx.Response.HasStarted);
+            ctx.Response.StatusCode = 202;
+            ctx.Response.ContentType = "text/plain";
+            ctx.Response.Headers["X-Sentinel"] = "preserved";
+            ctx.Response.Body.Write(responseBytes);
             throw failure;
         }, pool);
 
-        Assert.Same(failure, await Record.ExceptionAsync(() => middleware.InvokeAsync(context)));
+        var observed = await Record.ExceptionAsync(() => middleware.InvokeAsync(context));
         Assert.Equal(1, calls);
-        Assert.Equal(0, context.Response.Body.Length);
         Assert.Same(source, context.Request.Body);
         Assert.True(source.CanRead);
+        Assert.NotNull(buffered);
+        Assert.False(buffered.CanRead);
         pool.AssertSettled();
         if (tempFile is not null) Assert.False(File.Exists(tempFile));
+        output.WriteLine($"DOWNSTREAM580 status={status} length={length} started={started} " +
+            $"sameException={ReferenceEquals(failure, observed)} responseStatus={context.Response.StatusCode} " +
+            $"rejectionCount={observer.Measurements.Count}");
+        Assert.Same(failure, observed);
+        Assert.Equal(202, context.Response.StatusCode);
+        Assert.Equal("text/plain", context.Response.ContentType);
+        Assert.Equal("preserved", context.Response.Headers["X-Sentinel"]);
+        Assert.Equal(responseBytes, ((MemoryStream)context.Response.Body).ToArray());
+        Assert.Empty(observer.Measurements);
     }
 
     [Theory]
@@ -288,6 +350,39 @@ public sealed class MalformedRequestBodyBoundaryTests(ITestOutputHelper output)
     private sealed class EmptyServices : IServiceProvider
     {
         public object? GetService(Type serviceType) => null;
+    }
+
+    private sealed class BodyRejectionObserver : IDisposable
+    {
+        private static readonly AsyncLocal<Guid> Owner = new();
+        private readonly Guid _previousOwner = Owner.Value;
+        private readonly MeterListener _listener = new();
+        public ConcurrentQueue<(long Value, KeyValuePair<string, object?>[] Tags)> Measurements { get; } = new();
+
+        public BodyRejectionObserver()
+        {
+            var owner = Guid.NewGuid();
+            Owner.Value = owner;
+            _listener.InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Meter.Name == AgentDiagnostics.SourceName &&
+                    instrument.Name == AgentDiagnostics.HttpRequestBodyRejectionMetricName)
+                    listener.EnableMeasurementEvents(instrument);
+            };
+            _listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+            {
+                // Record only this request's execution context; never assert inside a
+                // callback whose exception production intentionally isolates.
+                if (Owner.Value == owner) Measurements.Enqueue((value, tags.ToArray()));
+            });
+            _listener.Start();
+        }
+
+        public void Dispose()
+        {
+            _listener.Dispose();
+            Owner.Value = _previousOwner;
+        }
     }
 
     private sealed class TrackingPool : ArrayPool<byte>

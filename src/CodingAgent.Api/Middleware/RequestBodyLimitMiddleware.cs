@@ -104,14 +104,16 @@ public sealed class RequestBodyLimitMiddleware
 
             await RejectAsync(context, StatusCodes.Status413PayloadTooLarge, StreamedTooLargeReason);
         }
-        catch (BadHttpRequestException exception) when (exception.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        catch (BadHttpRequestException exception) when (
+            !bodyReadCompleted && exception.StatusCode == StatusCodes.Status413PayloadTooLarge)
         {
             if (context.Response.HasStarted)
                 throw;
 
             await RejectAsync(context, StatusCodes.Status413PayloadTooLarge, StreamedTooLargeReason);
         }
-        catch (BadHttpRequestException exception) when (exception.StatusCode == StatusCodes.Status408RequestTimeout)
+        catch (BadHttpRequestException exception) when (
+            !bodyReadCompleted && exception.StatusCode == StatusCodes.Status408RequestTimeout)
         {
             if (context.Response.HasStarted)
                 throw;
