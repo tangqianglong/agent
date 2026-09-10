@@ -393,14 +393,34 @@ def resource_exists(command: Sequence[str]) -> bool:
 def cleanup(container: str, builder: str) -> None:
     validate_name(container, "BuildKit container")
     validate_name(builder, "Buildx builder")
-    if resource_exists(("docker", "buildx", "inspect", builder)):
-        run(("docker", "buildx", "rm", builder))
-    if resource_exists(("docker", "container", "inspect", container)):
-        run(("docker", "container", "rm", "--force", container))
-    if resource_exists(("docker", "buildx", "inspect", builder)):
-        raise BoundaryError(f"Remote Buildx builder survived explicit cleanup: {builder}")
-    if resource_exists(("docker", "container", "inspect", container)):
-        raise BoundaryError(f"Explicit BuildKit container survived cleanup: {container}")
+    # Remote builder metadata and the privileged daemon have independent lifetimes.
+    # One operational failure must not strand the other resource or skip its final
+    # absence check. Unknown state never authorizes removing that resource.
+    failures: list[str] = []
+    try:
+        if resource_exists(("docker", "buildx", "inspect", builder)):
+            run(("docker", "buildx", "rm", builder))
+    except (BoundaryError, OSError, subprocess.SubprocessError):
+        failures.append("builder cleanup")
+    try:
+        if resource_exists(("docker", "container", "inspect", container)):
+            run(("docker", "container", "rm", "--force", container))
+    except (BoundaryError, OSError, subprocess.SubprocessError):
+        failures.append("container cleanup")
+    try:
+        if resource_exists(("docker", "buildx", "inspect", builder)):
+            failures.append(f"Remote Buildx builder survived explicit cleanup: {builder}")
+    except (BoundaryError, OSError, subprocess.SubprocessError):
+        failures.append("builder absence verification")
+    try:
+        if resource_exists(("docker", "container", "inspect", container)):
+            failures.append(f"Explicit BuildKit container survived cleanup: {container}")
+    except (BoundaryError, OSError, subprocess.SubprocessError):
+        failures.append("container absence verification")
+    if failures:
+        # Preserve any earlier failure even if a later inventory proves absence.
+        # Never include raw daemon/CLI diagnostics, exception arguments or paths.
+        raise BoundaryError("Remote BuildKit cleanup failed: " + "; ".join(failures)) from None
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:

@@ -329,7 +329,7 @@ class RemoteBuildkitBoundaryTests(unittest.TestCase):
 
     def test_cleanup_fails_if_builder_survives(self) -> None:
         with mock.patch.object(
-            remote_buildkit, "resource_exists", side_effect=(True, False, True)
+            remote_buildkit, "resource_exists", side_effect=(True, False, True, False)
         ), mock.patch.object(remote_buildkit, "run"):
             with self.assertRaisesRegex(remote_buildkit.BoundaryError, "survived explicit cleanup"):
                 remote_buildkit.cleanup(

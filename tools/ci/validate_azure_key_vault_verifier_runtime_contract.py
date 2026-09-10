@@ -642,6 +642,25 @@ def validate_remote_buildkit_helper(source: str, collector: str) -> None:
         'return name in inventory_names(result.stdout, builder=builder)',
     ):
         require(source, fragment, context)
+    cleanup = source.partition("def cleanup(")[2].partition("\ndef parse_args(")[0]
+    for fragment in (
+        'failures: list[str] = []',
+        'failures.append("builder cleanup")',
+        'failures.append("container cleanup")',
+        'failures.append("builder absence verification")',
+        'failures.append("container absence verification")',
+        'failures.append(f"Remote Buildx builder survived explicit cleanup: {builder}")',
+        'failures.append(f"Explicit BuildKit container survived cleanup: {container}")',
+        'if failures:',
+        'raise BoundaryError("Remote BuildKit cleanup failed: " + "; ".join(failures)) from None',
+    ):
+        require(cleanup, fragment, context)
+    require_count(cleanup, 'except (BoundaryError, OSError, subprocess.SubprocessError):\n        failures.append(', 4, context)
+    require_count(cleanup, 'if resource_exists(("docker", "buildx", "inspect", builder)):', 2, context)
+    require_count(cleanup, 'if resource_exists(("docker", "container", "inspect", container)):', 2, context)
+    require_count(cleanup, 'raise BoundaryError(', 1, context)
+    require_before(cleanup, 'failures.append("container absence verification")', 'if failures:', context)
+    reject(cleanup, 'return', context)
     reject(source, "--allow-insecure-entitlement=", context)
     reject(source, "subprocess.run(", context)
     for fragment in (

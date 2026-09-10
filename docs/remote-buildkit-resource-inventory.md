@@ -48,6 +48,35 @@ tests reject removal of those requirements. Existing daemon image/digest,
 privilege/network/restart requirements and Linux descriptor-based evidence custody
 are unchanged.
 
+## Cleanup fault isolation
+
+Remote Buildx metadata and the explicit privileged BuildKit daemon have independent
+lifetimes. The remote driver's removal method does not stop that daemon. A builder
+lookup/removal failure must therefore not prevent the separately observed container
+from being removed, or prevent either final absence inventory from being checked.
+
+Cleanup validates both names before any command, then independently attempts builder
+cleanup, container cleanup, builder absence verification and container absence
+verification. Expected boundary, OS and subprocess errors are retained as fixed,
+redacted stage labels. Unknown initial inventory never authorizes deletion of that
+resource. A survivor is also recorded. After all four stages, any recorded failure
+still causes nonzero exit, even if a removal failed after taking effect and later
+inventory proves absence. This is best-effort teardown with a **fail-closed result**,
+not permission to continue publishing after an operational error.
+
+There are no automatic deletion retries or new shell/force options. Existing per-
+command budgets remain in force; the sequence can use four inventory and two removal
+budgets, not one shared 300-second total. Process termination, cancellation and
+programming errors can still interrupt the sequence; this is not guaranteed cleanup
+after SIGKILL or runner loss. Point-in-time name/ownership limitations below remain.
+
+Deterministic collector-boundary simulations exercise all 63 nonempty combinations
+of six command failure points, malformed inventories, OS/subprocess/budget errors,
+independent final checks, already-absent resources, survivors, redaction and removal
+with an uncertain result. Three release Gates retain their existing checks and add
+cleanup-isolation mutation controls. These simulations do not replace real Docker
+failure injection or live release-runner acceptance.
+
 ## Limits and acceptance
 
 The Docker executable, daemon, local context and builder store remain trusted.
@@ -82,3 +111,7 @@ reference, not an added runtime pin or a claim about the installed runner CLI.
 - Docker CLI v29.3.1 formatter: untruncated primary/alias names and JSON record LF.
   https://github.com/docker/cli/blob/v29.3.1/cli/command/formatter/container.go
   https://github.com/docker/cli/blob/v29.3.1/cli/command/formatter/formatter.go
+- Buildx v0.36.1 remote driver: removal is a no-op for the separately managed daemon.
+  https://github.com/docker/buildx/blob/v0.36.1/driver/remote/driver.go
+- Buildx v0.36.1 builder removal: client-store and driver operations can fail.
+  https://github.com/docker/buildx/blob/v0.36.1/commands/rm.go

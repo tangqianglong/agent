@@ -151,8 +151,13 @@ class InventoryTests(unittest.TestCase):
             with self.subTest(phase=failed_phase), mock.patch.object(gate, "run", side_effect=execute):
                 with self.assertRaises(gate.BoundaryError):
                     gate.cleanup(CONTAINER, BUILDER)
-                self.assertEqual(phase, failed_phase + 1)
-                self.assertEqual(calls[-1], BUILDERS if failed_phase % 2 == 0 else CONTAINERS)
+                self.assertEqual(phase, 4)
+                self.assertEqual(calls[-2:], [BUILDERS, CONTAINERS])
+                if failed_phase == 0:
+                    self.assertNotIn(("docker", "buildx", "rm", BUILDER), calls)
+                    self.assertIn(("docker", "container", "rm", "--force", CONTAINER), calls)
+                if failed_phase == 1:
+                    self.assertNotIn(("docker", "container", "rm", "--force", CONTAINER), calls)
 
     def test_cleanup_accepts_genuinely_absent_resources(self):
         with mock.patch.object(gate, "run", side_effect=(
