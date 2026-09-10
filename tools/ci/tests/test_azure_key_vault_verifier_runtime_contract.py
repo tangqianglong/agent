@@ -856,6 +856,7 @@ class AzureVerifierRuntimeContractMutationTests(unittest.TestCase):
         contract.RELEASE_WORKFLOW_PATH,
         contract.PRODUCTION_CI_PATH,
         contract.REMOTE_BUILDKIT_HELPER_PATH,
+        contract.BOUNDED_BUILDKIT_COLLECTOR_PATH,
     )
 
     def copy_contract(self, root: Path) -> None:

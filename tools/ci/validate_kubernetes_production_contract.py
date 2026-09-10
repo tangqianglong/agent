@@ -3145,7 +3145,9 @@ def validate_workspace_csi_lifecycle_contract(sources: dict[str, str]) -> None:
         require(document, "provenance/SBOM attestation bundle", f"{key} CSI probe release documentation")
 
 
-def validate_remote_buildkit_boundary(source: str, helper: str, expected_count: int, context: str) -> None:
+def validate_remote_buildkit_boundary(
+    source: str, helper: str, expected_count: int, context: str, *, collector: str
+) -> None:
     for forbidden in (
         "driver: docker-container",
         "driver-opts:",
@@ -3202,10 +3204,25 @@ def validate_remote_buildkit_boundary(source: str, helper: str, expected_count: 
         'os.fsync(file_fd)',
         'os.fsync(directory_fd)',
         'Refusing to replace pre-existing BuildKit evidence',
-        'shell=False',
+        'result = run_bounded(',
+        'MAX_COMMAND_OUTPUT_BYTES = 4 * 1024 * 1024',
+        'COMMAND_TIMEOUT_SECONDS = 300',
+        'timeout=COMMAND_TIMEOUT_SECONDS, maximum=MAX_COMMAND_OUTPUT_BYTES',
+        'result = run(BUILDER_INVENTORY if builder else CONTAINER_INVENTORY, check=False)',
+        'return name in inventory_names(result.stdout, builder=builder)',
     ):
         require(helper, fragment, helper_context)
     reject(helper, "--allow-insecure-entitlement=", helper_context)
+    reject(helper, "subprocess.run(", helper_context)
+    for fragment in (
+        "shell=False", "stdin=subprocess.DEVNULL", "close_fds=True",
+        "if len(data) > self.maximum - len(self.buffers[fd]):",
+        "raise BoundedProcessError(capture.reason)",
+        "deadline = loop.time() + timeout", "if loop.time() >= deadline:",
+        "transport.close()",
+    ):
+        require(collector, fragment, "remote BuildKit bounded subprocess collector")
+
 
 def validate_csi_probe_release_supply_chain_contract(sources: dict[str, str]) -> None:
     workflow = sources["csi_probe_release_workflow"]
@@ -3245,6 +3262,7 @@ def validate_csi_probe_release_supply_chain_contract(sources: dict[str, str]) ->
         sources["remote_buildkit_helper"],
         2,
         "CSI probe independent builders",
+        collector=sources["bounded_process_capture"],
     )
     require_count(build, BUILD_PUSH_ACTION, 2, "CSI probe independent builds")
     for fragment in (

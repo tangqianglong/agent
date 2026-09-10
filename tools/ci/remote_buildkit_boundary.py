@@ -19,6 +19,11 @@ import sys
 from pathlib import Path
 from typing import Sequence
 
+if __package__:
+    from .bounded_verifier_process import BoundedProcessError, run_bounded
+else:
+    from bounded_verifier_process import BoundedProcessError, run_bounded
+
 BUILDKIT_IMAGE = (
     "moby/buildkit:v0.32.2@"
     "sha256:28a898719c18a33f4e8000685287fa36fd0dd9560c6440227d3a732d79bb41d8"
@@ -34,23 +39,32 @@ CONTAINER_ID = re.compile(r"^[0-9a-f]{64}$")
 EVIDENCE_COMPONENT = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$")
 
 
+# Complete diagnostics per pipe, never a truncated success. The trusted Docker
+# CLI remains responsible for its own internal allocations and descendants.
+MAX_COMMAND_OUTPUT_BYTES = 4 * 1024 * 1024
+COMMAND_TIMEOUT_SECONDS = 300
+CONTAINER_INVENTORY = ("docker", "container", "ls", "--all", "--no-trunc", "--format", "{{json .Names}}")
+BUILDER_INVENTORY = ("docker", "buildx", "ls", "--no-trunc", "--format", "json")
+INVENTORY_CONTAINER_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*(?:/[A-Za-z0-9][A-Za-z0-9_.-]*)?$")
+
+
 class BoundaryError(RuntimeError):
     """Raised when the explicit remote BuildKit boundary is not satisfied."""
 
 
 def run(command: Sequence[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        list(command),
-        check=check,
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-        errors="strict",
-        shell=False,
-        timeout=300,
-    )
+    try:
+        result = run_bounded(
+            list(command), cwd=Path.cwd(), env=dict(os.environ),
+            timeout=COMMAND_TIMEOUT_SECONDS, maximum=MAX_COMMAND_OUTPUT_BYTES,
+        )
+        stdout = result.stdout.decode("utf-8", errors="strict")
+        stderr = result.stderr.decode("utf-8", errors="strict")
+    except (BoundedProcessError, UnicodeDecodeError):
+        raise BoundaryError("BuildKit command failed its complete bounded UTF-8 execution contract.") from None
+    if check and result.returncode != 0:
+        raise BoundaryError(f"BuildKit command failed (exit code {result.returncode}).")
+    return subprocess.CompletedProcess(list(command), result.returncode, stdout, stderr)
 
 
 def validate_name(value: str, label: str) -> str:
@@ -59,17 +73,9 @@ def validate_name(value: str, label: str) -> str:
     return value
 
 
-def inspect_container(name: str) -> tuple[int, str, str]:
-    result = run(("docker", "container", "inspect", name), check=False)
-    return result.returncode, result.stdout, result.stderr
-
-
 def require_absent(name: str) -> None:
-    code, _stdout, stderr = inspect_container(name)
-    if code == 0:
+    if resource_exists(("docker", "container", "inspect", name)):
         raise BoundaryError(f"Refusing to reuse pre-existing BuildKit container {name}.")
-    if code != 1:
-        raise BoundaryError(f"Unable to establish BuildKit container absence: {stderr.strip()}")
 
 
 def write_github_output(path: Path, container: str) -> None:
@@ -314,13 +320,74 @@ def capture(container: str, builder: str, workspace: Path, evidence_dir: Path, l
         write_evidence(workspace, evidence_dir, filename, result.stdout + result.stderr)
 
 
+def inventory_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for key, value in pairs:
+        if key in result:
+            raise BoundaryError("Docker resource inventory contains duplicate JSON keys.")
+        result[key] = value
+    return result
+
+
+def reject_inventory_constant(_value: str) -> None:
+    raise BoundaryError("Docker resource inventory contains a non-JSON constant.")
+
+
+def inventory_names(payload: str, *, builder: bool) -> set[str]:
+    # Docker formatter emits one JSON value and LF per complete record. Empty
+    # container inventory is legitimate; Buildx always includes a context builder.
+    if not payload:
+        if builder:
+            raise BoundaryError("Buildx resource inventory unexpectedly contains no builders.")
+        return set()
+    if not payload.endswith("\n"):
+        raise BoundaryError("Docker resource inventory has incomplete record framing.")
+    names: set[str] = set()
+    for line in payload[:-1].split("\n"):
+        try:
+            record = json.loads(line, object_pairs_hook=inventory_object,
+                                parse_constant=reject_inventory_constant)
+        except (ValueError, RecursionError):
+            raise BoundaryError("Docker resource inventory is not complete strict JSON.") from None
+        if builder:
+            if (not isinstance(record, dict) or type(record.get("Current")) is not bool
+                    or not isinstance(record.get("Name"), str) or not record["Name"]
+                    or any(ord(c) < 32 or ord(c) == 127 or 0xD800 <= ord(c) <= 0xDFFF
+                           for c in record["Name"])):
+                raise BoundaryError("Buildx resource inventory has an invalid builder record.")
+            # The JSON formatter emits builders only, unlike name templates that
+            # also emit node names. Err/Nodes affect health, not name membership.
+            record_names = [record["Name"]]
+        else:
+            if not isinstance(record, str):
+                raise BoundaryError("Docker resource inventory has an invalid container record.")
+            # --no-trunc Names includes primary name and optional parent/link
+            # aliases. An alias suffix must never match a primary resource name.
+            record_names = record.split(",")
+            if (any(INVENTORY_CONTAINER_NAME.fullmatch(name) is None for name in record_names)
+                    or sum("/" not in name for name in record_names) != 1):
+                raise BoundaryError("Docker resource inventory has ambiguous container names.")
+        for name in record_names:
+            if name in names:
+                raise BoundaryError("Docker resource inventory contains duplicate resource names.")
+            names.add(name)
+    return names
+
+
 def resource_exists(command: Sequence[str]) -> bool:
-    result = run(command, check=False)
-    if result.returncode == 0:
-        return True
-    if result.returncode == 1:
-        return False
-    raise BoundaryError(f"Resource inspection failed ({result.returncode}): {result.stderr.strip()}")
+    command = tuple(command)
+    if len(command) != 4 or command[:3] not in (
+        ("docker", "buildx", "inspect"), ("docker", "container", "inspect")
+    ):
+        raise BoundaryError("Resource inspection command is outside the reviewed inventory contract.")
+    name = validate_name(command[3], "Docker resource")
+    builder = command[1] == "buildx"
+    result = run(BUILDER_INVENTORY if builder else CONTAINER_INVENTORY, check=False)
+    # A failed inspect/list cannot distinguish missing from socket, permission,
+    # context or daemon failure. Only a complete successful inventory proves absence.
+    if result.returncode != 0:
+        raise BoundaryError(f"Docker resource inventory failed (exit code {result.returncode}).")
+    return name in inventory_names(result.stdout, builder=builder)
 
 
 def cleanup(container: str, builder: str) -> None:

@@ -28,6 +28,7 @@ UPLOAD_ACTION = "actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0
 LOGIN_ACTION = "docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9"
 BUILDX_ACTION = "docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f"
 REMOTE_BUILDKIT_HELPER_PATH = Path("tools/ci/remote_buildkit_boundary.py")
+BOUNDED_BUILDKIT_COLLECTOR_PATH = Path("tools/ci/bounded_verifier_process.py")
 BUILD_PUSH_ACTION = "docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8"
 ATTEST_ACTION = "actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6"
 COSIGN_ACTION = "sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6"
@@ -608,7 +609,7 @@ def validate_remote_buildkit_job(source: str, role: str, context: str) -> None:
     reject(verify_script, "${{", f"{verify_title} shell script")
 
 
-def validate_remote_buildkit_helper(source: str) -> None:
+def validate_remote_buildkit_helper(source: str, collector: str) -> None:
     context = "remote BuildKit boundary helper"
     for fragment in (
         'BUILDKIT_COMMAND = ("--log-format=text",)',
@@ -633,10 +634,25 @@ def validate_remote_buildkit_helper(source: str) -> None:
         'os.fsync(file_fd)',
         'os.fsync(directory_fd)',
         'Refusing to replace pre-existing BuildKit evidence',
-        'shell=False',
+        'result = run_bounded(',
+        'MAX_COMMAND_OUTPUT_BYTES = 4 * 1024 * 1024',
+        'COMMAND_TIMEOUT_SECONDS = 300',
+        'timeout=COMMAND_TIMEOUT_SECONDS, maximum=MAX_COMMAND_OUTPUT_BYTES',
+        'result = run(BUILDER_INVENTORY if builder else CONTAINER_INVENTORY, check=False)',
+        'return name in inventory_names(result.stdout, builder=builder)',
     ):
         require(source, fragment, context)
     reject(source, "--allow-insecure-entitlement=", context)
+    reject(source, "subprocess.run(", context)
+    for fragment in (
+        "shell=False", "stdin=subprocess.DEVNULL", "close_fds=True",
+        "if len(data) > self.maximum - len(self.buffers[fd]):",
+        "raise BoundedProcessError(capture.reason)",
+        "deadline = loop.time() + timeout", "if loop.time() >= deadline:",
+        "transport.close()",
+    ):
+        require(collector, fragment, "remote BuildKit bounded subprocess collector")
+
 
 def validate_release_workflow(source: str) -> None:
     context = "protected Azure verifier image release workflow"
@@ -1087,7 +1103,10 @@ def validate(repository_root: Path) -> None:
     validate_entrypoint(read_text(root, ENTRYPOINT_PATH))
     validate_runtime_workflow(read_text(root, RUNTIME_WORKFLOW_PATH))
     validate_release_workflow(read_text(root, RELEASE_WORKFLOW_PATH))
-    validate_remote_buildkit_helper(read_text(root, REMOTE_BUILDKIT_HELPER_PATH))
+    validate_remote_buildkit_helper(
+        read_text(root, REMOTE_BUILDKIT_HELPER_PATH),
+        read_text(root, BOUNDED_BUILDKIT_COLLECTOR_PATH),
+    )
     validate_production_ci(read_text(root, PRODUCTION_CI_PATH))
 
 

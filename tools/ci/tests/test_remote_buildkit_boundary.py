@@ -26,7 +26,8 @@ SPEC = importlib.util.spec_from_file_location("remote_buildkit_boundary", HELPER
 assert SPEC is not None and SPEC.loader is not None
 remote_buildkit = importlib.util.module_from_spec(SPEC)
 sys.modules[SPEC.name] = remote_buildkit
-SPEC.loader.exec_module(remote_buildkit)
+with mock.patch.object(sys, "path", [str(HELPER_PATH.parent), *sys.path]):
+    SPEC.loader.exec_module(remote_buildkit)
 
 
 def completed(
@@ -66,26 +67,19 @@ class RemoteBuildkitBoundaryTests(unittest.TestCase):
                 patcher.start()
                 self.addCleanup(patcher.stop)
 
-    def test_run_is_shell_free_bounded_and_stdin_closed(self) -> None:
-        result = completed(("docker", "version"), stdout="ok\n")
-        with mock.patch.object(remote_buildkit.subprocess, "run", return_value=result) as run:
-            self.assertIs(remote_buildkit.run(("docker", "version")), result)
+    def test_run_delegates_to_bounded_collector_with_reviewed_limits(self) -> None:
+        result = subprocess.CompletedProcess(["docker", "version"], 0, b"ok\n", b"")
+        with mock.patch.object(remote_buildkit, "run_bounded", return_value=result) as run:
+            observed = remote_buildkit.run(("docker", "version"))
+        self.assertEqual((observed.returncode, observed.stdout, observed.stderr), (0, "ok\n", ""))
         run.assert_called_once_with(
-            ["docker", "version"],
-            check=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            encoding="utf-8",
-            errors="strict",
-            shell=False,
-            timeout=300,
+            ["docker", "version"], cwd=Path.cwd(), env=dict(os.environ),
+            timeout=300, maximum=4 * 1024 * 1024,
         )
 
     def test_start_uses_exact_digest_network_and_daemon_command(self) -> None:
         container = "coding-agent-primary-buildkit-123-1"
-        inspect = ("docker", "container", "inspect", container)
+        inspect = remote_buildkit.CONTAINER_INVENTORY
         create = (
             "docker",
             "run",
@@ -101,13 +95,13 @@ class RemoteBuildkitBoundaryTests(unittest.TestCase):
             "--log-format=text",
         )
         side_effect = (
-            completed(inspect, returncode=1, stderr="not found\n"),
+            completed(inspect),
             completed(create, stdout="a" * 64 + "\n"),
         )
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary).resolve() / "github-output"
             with mock.patch.object(
-                remote_buildkit.subprocess, "run", side_effect=side_effect
+                remote_buildkit, "run", side_effect=side_effect
             ) as run:
                 remote_buildkit.start(container, output)
             self.assertEqual(output.read_text(encoding="utf-8"), f"container={container}\n")
@@ -118,9 +112,9 @@ class RemoteBuildkitBoundaryTests(unittest.TestCase):
 
     def test_start_refuses_preexisting_container(self) -> None:
         container = "coding-agent-primary-buildkit-123-1"
-        inspect = ("docker", "container", "inspect", container)
+        inspect = remote_buildkit.CONTAINER_INVENTORY
         with tempfile.TemporaryDirectory() as temporary, mock.patch.object(
-            remote_buildkit, "run", return_value=completed(inspect, stdout="[]")
+            remote_buildkit, "run", return_value=completed(inspect, stdout=json.dumps(container) + "\n")
         ) as run:
             with self.assertRaisesRegex(remote_buildkit.BoundaryError, "Refusing to reuse"):
                 remote_buildkit.start(container, Path(temporary).resolve() / "output")
@@ -131,7 +125,7 @@ class RemoteBuildkitBoundaryTests(unittest.TestCase):
             remote_buildkit,
             "run",
             side_effect=(
-                completed(("inspect",), returncode=1),
+                completed(remote_buildkit.CONTAINER_INVENTORY),
                 completed(("run",), stdout="not-a-container-id\n"),
             ),
         ):

@@ -373,9 +373,21 @@ def validate_remote_buildkit_helper(root: Path) -> None:
         '"allow-insecure-entitlement"',
         '"network.host"',
         '"security.insecure"',
-        'stdin=subprocess.DEVNULL',
-        'shell=False',
-        'timeout=300',
+        'from .bounded_verifier_process import BoundedProcessError, run_bounded',
+        'from bounded_verifier_process import BoundedProcessError, run_bounded',
+        'MAX_COMMAND_OUTPUT_BYTES = 4 * 1024 * 1024',
+        'COMMAND_TIMEOUT_SECONDS = 300',
+        'result = run_bounded(',
+        'timeout=COMMAND_TIMEOUT_SECONDS, maximum=MAX_COMMAND_OUTPUT_BYTES',
+        'except (BoundedProcessError, UnicodeDecodeError)',
+        'if check and result.returncode != 0:',
+        '"docker", "container", "ls", "--all", "--no-trunc", "--format", "{{json .Names}}"',
+        '"docker", "buildx", "ls", "--no-trunc", "--format", "json"',
+        'result = run(BUILDER_INVENTORY if builder else CONTAINER_INVENTORY, check=False)',
+        'if result.returncode != 0:',
+        'return name in inventory_names(result.stdout, builder=builder)',
+        'object_pairs_hook=inventory_object',
+        'parse_constant=reject_inventory_constant',
         '"run",\n            "--detach",\n            "--pull=always"',
         '"--privileged"',
         '"--network",\n            "bridge"',
@@ -404,6 +416,19 @@ def validate_remote_buildkit_helper(root: Path) -> None:
     ):
         require(helper, fragment, context)
     reject(helper, "--allow-insecure-entitlement=", context)
+
+    reject(helper, "subprocess.run(", context)
+    reject(helper, "result.returncode == 1", context)
+    collector = (root / "tools/ci/bounded_verifier_process.py").read_text(encoding="utf-8")
+    for fragment in (
+        "stdin=subprocess.DEVNULL", "shell=False", "close_fds=True",
+        "if len(data) > self.maximum - len(self.buffers[fd]):",
+        "raise BoundedProcessError(capture.reason)",
+        "deadline = loop.time() + timeout",
+        "if loop.time() >= deadline:",
+        "transport.close()",
+    ):
+        require(collector, fragment, "remote BuildKit bounded subprocess collector")
 
 
 def validate_release_artifact_custody_helper(root: Path) -> None:
