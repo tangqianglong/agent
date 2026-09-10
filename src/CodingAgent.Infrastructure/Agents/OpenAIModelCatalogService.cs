@@ -1,3 +1,4 @@
+using System.Collections.Immutable;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -251,12 +252,13 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
             selection.ModelId,
             models.Contains(selection.ModelId, StringComparer.OrdinalIgnoreCase),
             selection.Reason,
-            models,
+            // The shared cached record must not publish writable collections or backing aliases.
+            models.ToImmutableList(),
             completedAt)
         {
             RoleSelections = Enum.GetValues<AgentModelPurpose>()
                 .Where(purpose => purpose != AgentModelPurpose.General)
-                .ToDictionary(
+                .ToImmutableDictionary(
                     purpose => purpose.ToString(),
                     purpose => OpenAIModelRouter.Route(
                         _options,
