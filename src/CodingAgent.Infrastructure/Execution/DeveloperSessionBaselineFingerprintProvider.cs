@@ -29,6 +29,14 @@ public sealed class DeveloperSessionBaselineFingerprintProvider(AgentOptions opt
 {
     private const string FingerprintVersion = "developer-session-baseline/v1";
 
+    private readonly ArrayPool<byte> _bufferPool = ArrayPool<byte>.Shared;
+
+    internal DeveloperSessionBaselineFingerprintProvider(AgentOptions options, ArrayPool<byte> bufferPool)
+        : this(options)
+    {
+        _bufferPool = bufferPool ?? throw new ArgumentNullException(nameof(bufferPool));
+    }
+
     public short SchemaVersion => 1;
 
     public async Task<string> ComputeAsync(string workspaceRoot, CancellationToken cancellationToken)
@@ -59,7 +67,7 @@ public sealed class DeveloperSessionBaselineFingerprintProvider(AgentOptions opt
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         AppendUtf8(hash, FingerprintVersion);
         long totalBytes = 0;
-        var buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
+        var buffer = _bufferPool.Rent(128 * 1024);
         try
         {
             foreach (var item in files)
@@ -111,7 +119,9 @@ public sealed class DeveloperSessionBaselineFingerprintProvider(AgentOptions opt
         }
         finally
         {
-            ArrayPool<byte>.Shared.Return(buffer);
+            // Erase the entire rental while we still own it, even when Return drops it or throws.
+            CryptographicOperations.ZeroMemory(buffer);
+            _bufferPool.Return(buffer);
         }
     }
 
