@@ -21,6 +21,94 @@ public sealed class FileToolSecurityTests : IDisposable
         _sut = new FileTool(validator, new ProjectIndexer(options), options);
     }
 
+    public static IEnumerable<object[]> PuttyPrivateKeyInputs()
+    {
+        foreach (var version in new[] { "2", "3", "999" })
+            foreach (var encryption in new[] { "none", "aes256-cbc" })
+                foreach (var codec in Enumerable.Range(0, 6))
+                    yield return [version, encryption, codec];
+    }
+
+    internal static Encoding PuttyTestEncoding(int codec) => codec switch
+    {
+        0 => new UTF8Encoding(false, true),
+        1 => new UTF8Encoding(true, true),
+        2 => new UnicodeEncoding(false, true, true),
+        3 => new UnicodeEncoding(true, true, true),
+        4 => new UTF32Encoding(false, true, true),
+        _ => new UTF32Encoding(true, true, true)
+    };
+
+    internal static string PuttyTestContent(string version, string encryption, int codec)
+    {
+        // Deliberately invalid, non-base64 material: never a usable private key.
+        var header = $"PuTTY-User-Key-File-{version}: ssh-ed25519";
+        if (codec % 2 != 0) header = header.ToLowerInvariant();
+        return "class OwnedSyntheticPuttyCanary607 { }\n/* 世界 🌍\n" + new string('x', 1024) +
+               $"\n{header}\nEncryption: {encryption}\nPublic-Lines: 1\n!invalid-public!\n" +
+               "Private-Lines: 1\n!invalid-private!\nPrivate-MAC: !invalid-mac!\n*/";
+    }
+
+    [Theory]
+    [MemberData(nameof(PuttyPrivateKeyInputs))]
+    public async Task PuttyPrivateKey_ReadHashAndSearchDenyDisguisedContent(string version, string encryption, int codec)
+    {
+        const string relative = "readable.md";
+        var content = PuttyTestContent(version, encryption, codec);
+        var path = Path.Combine(_project, relative);
+        await File.WriteAllTextAsync(path, content, PuttyTestEncoding(codec));
+        var before = await File.ReadAllBytesAsync(path);
+        Assert.False(SensitiveFilePolicy.IsSensitiveRelativePath(relative));
+
+        var read = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            _sut.ReadFileAsync(_project, relative, CancellationToken.None));
+        var hash = await Assert.ThrowsAsync<UnauthorizedAccessException>(() =>
+            _sut.ComputeFileHashAsync(_project, relative, CancellationToken.None));
+        foreach (var error in new[] { read, hash })
+        {
+            Assert.Equal("File content is sensitive and cannot be sent to the model.", error.Message);
+            Assert.Null(error.InnerException);
+            Assert.Empty(error.Data);
+            Assert.DoesNotContain("OwnedSyntheticPuttyCanary607", error.ToString(), StringComparison.Ordinal);
+            Assert.DoesNotContain(_project, error.ToString(), StringComparison.OrdinalIgnoreCase);
+        }
+        Assert.Empty(await _sut.SearchFilesAsync(_project, "OwnedSyntheticPuttyCanary607", 10, CancellationToken.None));
+        Assert.Equal(before, await File.ReadAllBytesAsync(path));
+    }
+
+    [Theory]
+    [InlineData("identity.ppk")]
+    [InlineData("IDENTITY.PPK")]
+    [InlineData("nested/identity.PpK")]
+    [InlineData("nested/README.ppk")]
+    public async Task PuttyPrivateKey_PathPolicyHidesOpaqueKeyFiles(string relative)
+    {
+        var path = Path.Combine(_project, relative);
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        const string content = "OwnedOpaquePutty607";
+        await File.WriteAllTextAsync(path, content);
+        Assert.False(SensitiveFilePolicy.ContainsSensitiveContent(content));
+        Assert.True(SensitiveFilePolicy.IsSensitiveRelativePath(relative));
+        Assert.DoesNotContain(relative, await _sut.ListFilesAsync(_project, CancellationToken.None));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => _sut.ReadFileAsync(_project, relative, CancellationToken.None));
+        await Assert.ThrowsAsync<UnauthorizedAccessException>(() => _sut.ComputeFileHashAsync(_project, relative, CancellationToken.None));
+        Assert.Empty(await _sut.SearchFilesAsync(_project, content, 10, CancellationToken.None));
+        Assert.Equal(content, await File.ReadAllTextAsync(path));
+    }
+
+    [Theory]
+    [InlineData("ssh-ed25519 !synthetic-public-not-base64! comment")]
+    [InlineData("---- BEGIN SSH2 PUBLIC KEY ----\n!synthetic-public!\n---- END SSH2 PUBLIC KEY ----")]
+    [InlineData("Use PuTTYgen to keep private material outside this repository.")]
+    public async Task PuttyPrivateKey_PublicKeysAndOrdinaryDocumentationRemainReadable(string content)
+    {
+        await File.WriteAllTextAsync(Path.Combine(_project, "public.md"), content);
+        Assert.False(SensitiveFilePolicy.ContainsSensitiveContent(content));
+        Assert.Equal(content, await _sut.ReadFileAsync(_project, "public.md", CancellationToken.None));
+        Assert.Equal(Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(content))),
+            await _sut.ComputeFileHashAsync(_project, "public.md", CancellationToken.None));
+    }
+
     public static IEnumerable<object[]> PrivateArmorInputs()
     {
         foreach (var label in new[] { "PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "RSA PRIVATE KEY", "DSA PRIVATE KEY", "EC PRIVATE KEY", "OPENSSH PRIVATE KEY", "PGP PRIVATE KEY BLOCK" })

@@ -209,6 +209,43 @@ public sealed class UserController(UserService service)
         await Assert.ThrowsAnyAsync<IOException>(() =>
             new ProjectIndexer(new AgentOptions()).BuildIndexAsync(missing, CancellationToken.None));
     }
+    [Theory]
+    [MemberData(nameof(FileToolSecurityTests.PuttyPrivateKeyInputs), MemberType = typeof(FileToolSecurityTests))]
+    public async Task PuttyPrivateKey_IndexRedactsBeforePreviewAndSemanticAnalysis(string version, string encryption, int codec)
+    {
+        const string relative = "src/Disguised.cs";
+        const string canary = "OwnedSyntheticPuttyCanary607";
+        var path = Path.Combine(_root, relative);
+        await File.WriteAllTextAsync(path, FileToolSecurityTests.PuttyTestContent(version, encryption, codec),
+            FileToolSecurityTests.PuttyTestEncoding(codec));
+        var before = await File.ReadAllBytesAsync(path);
+        var sut = new ProjectIndexer(new AgentOptions { MaxIndexedFileCharacters = 128 });
+
+        var index = await sut.BuildIndexAsync(_root, CancellationToken.None);
+
+        var file = Assert.Single(index.Files, item => item.RelativePath == relative);
+        Assert.True(file.IsSensitive);
+        Assert.False(file.IsContentTruncated);
+        Assert.Equal("[SENSITIVE CONTENT REDACTED FROM LLM CONTEXT]", file.Content);
+        Assert.DoesNotContain(index.Symbols, item => item.RelativePath == relative);
+        Assert.DoesNotContain(index.SymbolReferences, item => item.RelativePath == relative);
+        Assert.Empty(await sut.SearchAsync(index, canary, 10, CancellationToken.None));
+        Assert.DoesNotContain(canary, System.Text.Json.JsonSerializer.Serialize(index), StringComparison.Ordinal);
+        Assert.Equal(before, await File.ReadAllBytesAsync(path));
+    }
+
+    [Theory]
+    [InlineData("identity.ppk")]
+    [InlineData("README.PPK")]
+    public async Task PuttyPrivateKey_IndexOmitsOpaqueKeyPathsIncludingReadmeShortcut(string relative)
+    {
+        var path = Path.Combine(_root, relative);
+        await File.WriteAllTextAsync(path, "OwnedOpaquePutty607");
+        var index = await new ProjectIndexer(new AgentOptions()).BuildIndexAsync(_root, CancellationToken.None);
+        Assert.DoesNotContain(index.Files, item => item.RelativePath == relative);
+        Assert.Equal("OwnedOpaquePutty607", await File.ReadAllTextAsync(path));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_root)) Directory.Delete(_root, true);

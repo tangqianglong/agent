@@ -9,7 +9,10 @@ internal static class SensitiveFilePolicy
         // Armor uses a space in PRIVATE KEY, unlike the legacy privatekey marker.
         // Match the label suffix for algorithm/encryption variants and BEGIN/END-only
         // fragments. Admission must not depend on a filename or successful key decoding.
-        "private key-----", "private key block-----"];
+        "private key-----", "private key block-----",
+        // PuTTY PPK is not PEM: deny its versioned header even in renamed files,
+        // encrypted keys or incomplete fragments, without parsing private material.
+        "putty-user-key-file-"];
 
     public static bool ContainsSensitiveContent(string content) =>
         SensitiveMarkers.Any(marker => content.Contains(marker, StringComparison.OrdinalIgnoreCase));
@@ -21,7 +24,7 @@ internal static class SensitiveFilePolicy
     }
 
     private static readonly IReadOnlySet<string> SensitiveExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    { ".pem", ".key", ".pfx", ".p12" };
+    { ".pem", ".key", ".pfx", ".p12", ".ppk" };
 
     private static readonly IReadOnlySet<string> SensitiveFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
