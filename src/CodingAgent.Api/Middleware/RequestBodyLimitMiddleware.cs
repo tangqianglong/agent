@@ -54,6 +54,8 @@ public sealed class RequestBodyLimitMiddleware
 
         if (!CanHaveBody(context))
         {
+            // Propagating cancellation to body reads cannot guard the bodyless path.
+            context.RequestAborted.ThrowIfCancellationRequested();
             await _next(context);
             return;
         }
@@ -85,6 +87,8 @@ public sealed class RequestBodyLimitMiddleware
 
             bufferedBody.Position = 0;
             bodyReadCompleted = true;
+            // Successful EOF does not prove that a custom stream honored cancellation.
+            context.RequestAborted.ThrowIfCancellationRequested();
             await _next(context);
         }
         catch (BadHttpRequestException exception) when (
