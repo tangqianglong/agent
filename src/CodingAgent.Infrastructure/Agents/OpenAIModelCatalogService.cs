@@ -22,6 +22,7 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
     private static readonly TimeSpan DefaultCancellationGrace = TimeSpan.FromSeconds(1);
 
     private readonly OpenAIOptions _options;
+    private readonly string _apiKey;
     private readonly OpenAIEndpointDescriptor _endpoint;
     private readonly HttpClient _httpClient;
     private readonly ILogger<OpenAIModelCatalogService> _logger;
@@ -95,6 +96,8 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
         options.ValidateProductionRanges();
 
         _options = options;
+        // Bind credentials to the frozen endpoint; rotation requires a new service instance.
+        _apiKey = options.ApiKey;
         _endpoint = endpoint;
         _logger = logger;
         _requestTimeout = requestTimeout ?? TimeSpan.FromSeconds(options.RequestTimeoutSeconds);
@@ -191,11 +194,11 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
 
     private async Task<OpenAIModelCatalog> RefreshCoreAsync(CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(_options.ApiKey))
+        if (string.IsNullOrWhiteSpace(_apiKey))
             throw new InvalidOperationException("OpenAI:ApiKey is not configured.");
 
         using var request = new HttpRequestMessage(HttpMethod.Get, _endpoint.ModelsEndpoint);
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
 
         using var response = await _httpClient.SendAsync(

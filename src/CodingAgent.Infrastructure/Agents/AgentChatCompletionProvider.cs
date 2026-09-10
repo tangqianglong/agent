@@ -44,7 +44,7 @@ internal interface IAgentKernelFactory
 
 internal sealed class AgentKernelFactory : IAgentKernelFactory
 {
-    private readonly OpenAIOptions _options;
+    private readonly string _apiKey;
     private readonly OpenAIEndpointDescriptor _endpoint;
     private readonly OpenAITransportDescriptor _transport;
     private readonly ILogger<OpenAICompatibilityHandler> _compatibilityLogger;
@@ -103,7 +103,8 @@ internal sealed class AgentKernelFactory : IAgentKernelFactory
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(compatibilityLogger);
         ArgumentNullException.ThrowIfNull(primaryHandlerFactory);
-        _options = options;
+        // All lazily created model clients share this factory's endpoint/credential binding.
+        _apiKey = options.ApiKey;
         _endpoint = endpoint;
         _transport = transport;
         _compatibilityLogger = compatibilityLogger;
@@ -115,7 +116,7 @@ internal sealed class AgentKernelFactory : IAgentKernelFactory
 
     public AgentKernelInstance Create(string modelId, string selectionReason)
     {
-        if (string.IsNullOrWhiteSpace(_options.ApiKey))
+        if (string.IsNullOrWhiteSpace(_apiKey))
             throw new InvalidOperationException("OpenAI:ApiKey is not configured.");
         if (string.IsNullOrWhiteSpace(modelId))
             throw new InvalidOperationException("No model was selected for the coding agent.");
@@ -148,7 +149,7 @@ internal sealed class AgentKernelFactory : IAgentKernelFactory
                 Endpoint = _endpoint.ClientEndpoint
             };
 
-            var openAIClient = new OpenAIClient(new ApiKeyCredential(_options.ApiKey), clientOptions);
+            var openAIClient = new OpenAIClient(new ApiKeyCredential(_apiKey), clientOptions);
             var builder = Kernel.CreateBuilder();
             builder.AddOpenAIChatCompletion(modelId, openAIClient);
 
