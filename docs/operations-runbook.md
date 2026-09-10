@@ -5434,3 +5434,38 @@ missing/invalid metadata, every phase/volume and use of the platform bit. It is
 not evidence from a real read-only Linux mount or a hosted runner. That runtime
 acceptance remains pending. The Python mount-flag contract is documented at
 <https://docs.python.org/3/library/os.html#os.statvfs>.
+
+
+## Pushed-image evidence: strict bounded JSON admission
+
+The existing release pushed-sandbox gate reads Docker image-inspect evidence
+through `tools/ci/validate_pushed_image_reference.py`. Admission is limited to
+4 MiB of UTF-8 JSON and 64 nested object/array containers, counting the root
+array. The byte limit bounds the actual binary read; the nesting check runs
+before JSON materialization and ignores delimiters inside escaped strings.
+Malformed/unsupported JSON, duplicate decoded member names at any depth
+(including unused metadata), non-standard NaN/Infinity constants and floating
+point overflow to infinity are rejected. Identical duplicate values are not an
+exception. Failure diagnostics for these parse checks do not echo keys/values.
+
+The existing exact-reference, Linux/amd64 and image-identity checks and the
+`coding-agent-pushed-image-reference-evidence/v1` output schema are unchanged.
+Rejected input exits nonzero and retains `validationPassed=false` with the
+expected immutable subject, not a successful image projection. If writing a
+success receipt fails, the attempted failure receipt also resets that flag and
+removes the image projection. A second persistence failure remains fatal; no
+receipt durability is claimed when the filesystem cannot accept the write.
+
+The regression module `tools/ci/tests/test_pushed_image_evidence_json.py` is
+included by the existing production/release unittest discovery. It checks
+nested/escaped duplicates, numeric and resource limits, string escaping,
+unchanged valid evidence, existing identity rejection and CLI failure receipts.
+The Python JSON reference documents the default last-value behavior and the
+`object_pairs_hook`, `parse_constant` and `parse_float` controls used here:
+<https://docs.python.org/3.12/library/json.html>.
+
+These checks do not authenticate an inspect file, eliminate filesystem races,
+verify registry content or replace Docker runtime tests, artifact custody,
+GHCR/OIDC/Sigstore validation or production acceptance. Do not raise a bound or
+weaken parsing to make unexpected release evidence pass: investigate the input
+and runner first. NuGet direct/transitive audit and Replay are unchanged.
