@@ -90,7 +90,12 @@ for (const action of ['connect', 'clear']) {
         h.document.querySelector('#apiKeyInput').value = replacementCredential;
         await h.context.connectApiCredential();
       } else {
+        // Wait for discovery itself, not a fixed count of text()-specific ticks.
+        const loadModelCatalog = h.context.loadModelCatalog;
+        let discovery;
+        h.context.loadModelCatalog = (...args) => (discovery = loadModelCatalog(...args));
         h.context.clearApiCredential();
+        await discovery;
         await flush();
       }
       assert.equal(h.cancelDisabled(), false, 'new credentials must not inherit a permanently disabled cancel button');
@@ -135,7 +140,8 @@ for (const outcome of [200, 401, 503, 'network']) {
 for (const outcome of [200, 401, 409, 503, 'network']) {
   test(`current cancel (${outcome}) preserves acknowledgement, authentication and explicit retry semantics`, async () => {
     const h = cancellationHarness();
-    const settle = h.queue(outcome);
+    // A transport rejection before headers is distinct from an incomplete body.
+    const settle = h.queue(outcome, outcome === 'network' ? 'headers' : 'body');
     const cancelling = h.context.cancelCurrentJob();
     await flush();
     assert.equal(h.cancelDisabled(), true);

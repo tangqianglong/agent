@@ -63,6 +63,9 @@ let lastEventSequence = 0;
 const submissionJournalKey = 'coding-agent:submission-journal';
 const responseCredentialGenerations = new WeakMap();
 const maximumSseEventCharacters = 1024 * 1024;
+// Interactive-console budgets, not a claim that every server-configured Job fits.
+const maximumHttpResponseBytes = 16 * 1024 * 1024;
+const httpResponseBodyTimeoutMilliseconds = 30000;
 const eventStreamConnectTimeoutMilliseconds = 15000;
 const eventStreamInactivityTimeoutMilliseconds = 30000;
 
@@ -630,7 +633,7 @@ async function consumeJobEvents(jobId, generation) {
         window.clearTimeout.bind(window));
       inactivityWatchdog.arm();
       if (!response.ok) {
-        const body = await readResponseBody(response);
+        const body = await readResponseBody(response, controller.signal);
         throw apiError(response, body, `实时事件连接失败：HTTP ${response.status}`);
       }
       const contentType = response.headers.get('content-type');
@@ -953,7 +956,7 @@ async function completeJob(jobId, knownJob = null, generation = eventStreamGener
       elements.logText.textContent = '最终状态读取已暂停；后台 Job 未取消。重新连接后将继续恢复。';
       return;
     }
-    if (error?.name === 'JobSnapshotContractError') {
+    if (error?.name === 'JobSnapshotContractError' || error?.name === 'HttpResponseContractError') {
       stopJobEvents();
       elements.logText.textContent = '最终 Job 状态响应无效；读取已暂停，后台 Job 未取消。';
       notify(error.message, true);
@@ -1012,8 +1015,8 @@ async function cancelCurrentJob() {
     elements.logText.textContent = `${prefix}；${suffix}`;
   } catch (error) {
     if (!ownsCancellation()) return;
-    if (error?.name === 'CancellationReceiptContractError') {
-      // A malformed success may already have mutated the server. Do not offer a duplicate POST.
+    if (error?.name === 'CancellationReceiptContractError' || error?.incompleteResponse === true) {
+      // An incomplete body or malformed success may already have mutated the server. Do not repeat POST.
       elements.logText.textContent = '取消回执无法确认；请求可能已被处理。已保留 Job 恢复信息，请先重新连接查询状态，不会自动重复取消。';
       notify(error.message, true);
       return;
@@ -1103,17 +1106,100 @@ function showRunError(error) {
   notify(error.message, true);
 }
 
-async function readResponseBody(response) {
-  const contentType = response.headers.get('content-type') || '';
-  const text = await response.text();
-  if (!text) return {};
-  if (!contentType.includes('json')) return { detail: text };
-  try { return JSON.parse(text); } catch { return { detail: '服务端返回了无效的 JSON 响应。' }; }
+function httpResponseReadError(name, message, retryable = true) {
+  const error = new Error(message);
+  error.name = name;
+  error.incompleteResponse = true;
+  error.retryable = retryable;
+  // Never attach HTTP header status: a partial rejection is not a complete receipt.
+  return error;
+}
+
+async function readResponseBody(response, signal) {
+  const ownedErrors = new WeakSet();
+  const readError = (...args) => { const error = httpResponseReadError(...args); ownedErrors.add(error); return error; };
+  const contractError = () => readError(
+    'HttpResponseContractError', 'HTTP 响应超过 16 MiB，或响应流不是有效的 UTF-8 字节流。', false);
+  const timeoutError = () => readError(
+    'HttpResponseTimeoutError', 'HTTP 响应正文在 30 秒内未读取完成。');
+  const deadline = performance.now() + httpResponseBodyTimeoutMilliseconds;
+  let reader = null;
+  let completed = false;
+  let failure = null;
+  let pendingReject = null;
+  const fail = error => { failure ??= error; pendingReject?.(failure); };
+  const abort = () => fail(readError('AbortError', 'HTTP 响应读取已取消。'));
+  const check = () => {
+    if (performance.now() >= deadline) fail(timeoutError());
+    if (failure) throw failure;
+  };
+  const timer = window.setTimeout(() => fail(timeoutError()), httpResponseBodyTimeoutMilliseconds);
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) abort();
+  try {
+    check();
+    if (response.body === null) return {};
+    if (!response.body || typeof response.body.getReader !== 'function') throw contractError();
+    reader = response.body.getReader();
+    let bytes = new Uint8Array(0);
+    let size = 0;
+    while (true) {
+      check();
+      // One pending rejection slot, not Promise.race against a forever-pending
+      // abort promise on every chunk. Settle even if a reader ignores cancellation.
+      const packet = await new Promise((resolve, reject) => {
+        pendingReject = reject;
+        Promise.resolve(reader.read()).then(resolve, reject);
+      });
+      pendingReject = null;
+      check();
+      if (!packet || typeof packet.done !== 'boolean') throw contractError();
+      if (packet.done) { completed = true; break; }
+      const value = packet.value;
+      if (!(value instanceof Uint8Array) || value.byteLength > maximumHttpResponseBytes - size) throw contractError();
+      const needed = size + value.byteLength;
+      if (needed > bytes.byteLength) {
+        const grown = new Uint8Array(Math.min(maximumHttpResponseBytes, Math.max(16384, needed, bytes.byteLength * 2)));
+        grown.set(bytes.subarray(0, size));
+        bytes = grown;
+      }
+      bytes.set(value, size);
+      size = needed;
+    }
+    let text;
+    try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, size)); }
+    catch { throw contractError(); }
+    check();
+    if (!text) return {};
+    const contentType = response.headers.get('content-type') || '';
+    if (!contentType.includes('json')) return { detail: text };
+    let body;
+    try { body = JSON.parse(text); }
+    catch { body = { detail: '服务端返回了无效的 JSON 响应。' }; }
+    check();
+    return body;
+  } catch (error) {
+    if (failure) throw failure;
+    if (ownedErrors.has(error)) throw error;
+    throw httpResponseReadError('HttpResponseReadError', 'HTTP 响应正文未完整读取，无法确认服务端结果。');
+  } finally {
+    pendingReject = null;
+    window.clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
+    if (reader) {
+      if (!completed) {
+        try { Promise.resolve(reader.cancel()).catch(() => {}); } catch { /* Best effort, never await cleanup. */ }
+      }
+      try { reader.releaseLock(); } catch { /* Preserve the original read outcome. */ }
+    } else if (signal?.aborted) {
+      try { Promise.resolve(response.body?.cancel()).catch(() => {}); } catch { /* No reader acquired. */ }
+    }
+  }
 }
 
 async function fetchJson(url, { deferUnauthorized = false, includeResponse = false, ...options } = {}) {
   const response = await apiFetch(url, options);
-  const body = await readResponseBody(response);
+  const body = await readResponseBody(response, options.signal);
   if (!response.ok) {
     // Generation-owned status callers must fence before applying authentication effects.
     if (response.status === 401 && !deferUnauthorized) invalidateCredentialForResponse(response, 'Bearer 凭据无效或已轮换。');
@@ -1418,7 +1504,7 @@ async function restoreTabState() {
         invalidateCredentialForError(error, 'Bearer 凭据无效或已轮换。');
         return false;
       }
-      if (error?.name === 'JobSnapshotContractError') {
+      if (error?.name === 'JobSnapshotContractError' || error?.incompleteResponse === true) {
         notify(error.message, true);
         return false; // Do not hide a corrupt active response behind unrelated history.
       }
@@ -1445,7 +1531,7 @@ async function restoreTabState() {
     if (!isCurrentRestore()) return false;
     if (error?.status === 401) invalidateCredentialForError(error, 'Bearer 凭据无效或已轮换。');
     else if (error?.status === 404) removeTabState('coding-agent:last-job');
-    else if (error?.name === 'JobSnapshotContractError') notify(error.message, true);
+    else if (error?.name === 'JobSnapshotContractError' || error?.incompleteResponse === true) notify(error.message, true);
   }
   return false;
 }

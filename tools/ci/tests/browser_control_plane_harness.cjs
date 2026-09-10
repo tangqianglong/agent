@@ -70,9 +70,29 @@ function harness({ initialStorage = [], activateInitialJob = true, configureStor
   const context = vm.createContext({
     document, window, CodingAgentSseEventContract: contract,
     fetch: () => new Promise(() => {}), // Startup health request remains inert.
-    TextEncoder, TextDecoder, AbortController, Headers, URL, Uint8Array, crypto: webcrypto
+    TextEncoder, TextDecoder, AbortController, Headers, URL, Uint8Array, performance, crypto: webcrypto
   });
   appScript.runInContext(context);
+  // Legacy HTTP fixtures supply a deferred text() instead of a browser stream.
+  // Adapt only those fixtures; explicit body (including null), native streams and
+  // their cancellation/deadline tests pass through untouched. Production never
+  // falls back to text(). Keep the old text method for exact-parent controls.
+  const nativeReadResponseBody = context.readResponseBody;
+  context.readResponseBody = (response, ...options) => {
+    if (response && !('body' in response) && typeof response.text === 'function') {
+      let consumed = false;
+      const reader = {
+        async read() {
+          if (consumed) return { done: true };
+          consumed = true;
+          return { done: false, value: encoder.encode(await response.text()) };
+        },
+        cancel: async () => {}, releaseLock() {}
+      };
+      response.body = { getReader: () => reader };
+    }
+    return nativeReadResponseBody(response, ...options);
+  };
   const nativeFetchJson = context.fetchJson;
   const nativeRenderResult = context.renderResult;
   context.renderResult = result => rendered.push(result);

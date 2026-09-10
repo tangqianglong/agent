@@ -5987,3 +5987,60 @@ acceptance is claimed. Known full-suite failures, archive quota restriction and
 hosted CI payment/spending restriction remain separate. Passing this browser/static
 subset does not mean repository-wide or production acceptance.
 repository/local contract NOT passed; live production acceptance pending.
+
+
+### Console HTTP response-body resource boundary (Round575)
+
+The shared console reader for model discovery, Job status/results, conversation
+GETs, create/retry/cancel receipts and non-success SSE responses now consumes a
+ReadableStream, never an unbounded Response.text() fallback. It accepts at most
+16 MiB (16,777,216) of actual delivered bytes, independent of absent, inaccurate
+or compressed Content-Length. A geometrically grown byte buffer is capped at that
+budget rather than retaining a list of arbitrarily many tiny chunks. UTF-8 must
+be valid, including across byte boundaries; malformed UTF-8 and non-byte streams
+fail closed. Empty bodies, bounded non-JSON detail and malformed-JSON presentation
+retain their previous policy. Normal successful SSE streams keep their separate
+existing protocol, frame, watchdog and Replay contracts.
+
+A non-resetting 30-second deadline starts at body-reader entry, after HTTP headers.
+A timer settles a stalled read even if cancellation is ignored; monotonic checks
+also catch deadlines during continuously ready reads and at EOF/decoding/JSON
+completion. This is not a general header/connect timeout, nor preemption of
+synchronous decoding/JSON parsing or a whole-browser heap quota. General request
+header deadlines, concurrency admission and operator handling of server-configured
+results larger than the interactive-console budget remain open work. The API can
+legitimately produce larger results; exceeding this UI budget does not mean the
+Job failed, and operators must not resubmit it merely to obtain a smaller result.
+
+Failed/aborted reads cancel upstream and release the reader without awaiting
+potentially hung cancellation; timers and external abort listeners are removed.
+External exception text, abort reasons and forged status/receipt markers are not
+trusted. Incomplete reads never acquire the HTTP header status of a complete
+rejection. Create/retry retain the durable pending submission journal; cancel
+retains its lifecycle-owned disabled state and asks for a read-side status check,
+not a duplicate POST. A complete HTTP rejection still follows its established
+policy. Pre-header transport failure handling is unchanged, including cancellation
+retry behavior; extending uncertainty handling to that boundary needs separate
+review. Existing credential/Job/result ownership fences still discard stale work.
+
+Permanent byte/UTF-8 failures stop automatic SSE/status retry; incomplete active
+recovery never falls back to unrelated history or deletes its active reference.
+Timeouts remain transient for live read-side recovery; neither failure invents a
+terminal Job result. Conversation replacement propagates abort through the shared
+reader, without letting late body completion overwrite the successor view.
+
+Tests execute the actual app with fake DOM/storage/timers and real WHATWG
+Response/ReadableStream cases, not a live browser. Legacy text-only fixtures are
+adapted to one byte chunk in the test harness only, preserving Response identity
+and deferred-body races. Explicit body/null fixtures bypass that adapter. Credential
+clear tests await model discovery rather than assuming a fixed number of text()
+microtasks; the old network-retry case now explicitly rejects before headers,
+while new incomplete-body tests require retained cancellation ownership. No prior
+behavioral assertion was relaxed. Byte/deadline/mutation/stale-owner regressions
+are included by the production CI's canonical Node entry point.
+
+No server/model, 23 NuGet lockfiles, direct/transitive vulnerability audit policy,
+Replay tuple or production OTLP factory change. No build/restore, fresh audit,
+real-browser or live production acceptance is implied by this subset. Existing
+full-suite failures, archive quota excess and hosted CI restrictions remain.
+repository/local contract NOT passed; live production acceptance pending.
