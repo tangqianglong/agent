@@ -5710,3 +5710,59 @@ DOM and timers; they are not a browser session, .NET run or live HTTP acceptance
 NuGet direct/transitive audit policy,23lockfiles, Replay tuple and server/model
 contracts are unchanged. This is a passing bounded subset, not full acceptance:
 repository/local contract NOT passed; live production acceptance pending.
+
+
+### Create/retry receipt validation and uncertain submission (Round570)
+
+Before adopting a new Job, the browser validates the actual submission controller
+contract:HTTP202, canonical boolean Idempotency-Replayed, and a valid Job envelope
+with a GUID, declared status, consistent terminal flag and valid result header.
+The new ID is server-assigned, not a previously known identity. Create additionally
+requires a null parent and task/project/requested-conversation echoes matching the
+captured submission payload. Retry requires a new successor GUID and ParentJobId
+matching the requested predecessor, rather than comparing against editable form
+fields. Request task/project must be strings and conversation must be null or a
+GUID; nullable conversation follows the declared model and is not written over
+existing conversation recovery. Server-generated conversations and GUID casing
+remain supported. Unknown metadata and authoritative approval/commit policy
+overrides are allowed. This is envelope/correlation validation, not cryptographic
+request attestation or full nested-result/request validation. Response Location
+is not followed; API routes are built only from the validated GUID.
+
+A submission owns its effects via a token independent of its SSE generation.
+Start/stop/rebind of the run lifecycle revokes that token. Obsolete success,
+protocol errors and401responses cannot replace a newer Job, write conversation
+state, clear recovery, stop a newer submission or invalidate its credentials.
+Validation happens before conversation writes, beginJob or success notification.
+Credential replacement retains pending submission ownership so an already-created
+Job is not lost merely because authentication was rotated; existing credential-
+generation checks still control401invalidation. Same-Job stream stop alone also
+does not revoke the pending mutation. A terminal202replay is an accepted snapshot,
+not proof that the UI should finalize directly; read-side recovery remains separate.
+
+Malformed2xx is uncertain, not a confirmed rejection. The page reports submission
+state as unconfirmed, stops its elapsed animation, and keeps running/pending with
+run/cancel disabled. It retains historical Job/conversation keys and cannot POST
+another create/retry/cancel or reconnect the historical Job. It neither adopts an
+unvalidated ID nor automatically GETs, reconnects or retries. Credential rotation
+does not reopen this uncertain submission. Operators must reconcile backend state
+through controlled operations before an explicit lifecycle reset or retry.
+
+The uncertainty lock is currently in-memory and is NOT durable across page reload
+or another tab. It is not an idempotency key, exactly-once mechanism or complete
+unknown-submission recovery protocol. Existing HTTP/network-error behavior is
+unchanged; ambiguous transport/body-read failures, persistent mutation receipts,
+full nested-result validation and late conversation fetches need separate work.
+The console's production source-identity/source-binding submission integration
+also needs investigation; this round does not claim the UI is production accepted.
+
+The production Node entry now includes199new submission cases plus464prior tests:
+all8Job statuses with both replay flags for create/retry,26invalid variants at
+header/body delays for both operations, request correlation/lineage, stale and
+replacement ownership, nullable/generated conversations and server-policy changes.
+Shared fixtures and prior assignment success bodies now include the actual Job,
+parent, request/conversation and replay header shapes; behavioral assertions remain.
+These are actual app/helper VM tests with fake HTTP, DOM and timers, not browser,
+.NET or live-server acceptance. NuGet direct/transitive audit policy,23lockfiles,
+Replay tuple, server contracts and previous cancellation/read-side contracts are
+unchanged. repository/local contract NOT passed; live production acceptance pending.

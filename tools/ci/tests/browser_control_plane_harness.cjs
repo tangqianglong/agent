@@ -127,4 +127,9 @@ function terminal(jobId = oldJob) {
   return jobSnapshot(jobId, 'Succeeded', { runId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', status: 'Succeeded' });
 }
 
-module.exports = { test, harness, deferred, flush, streamFixture, response, frame, chunk, terminal, jobSnapshot, oldJob, newJob, encoder };
+function submissionJob(jobId = newJob, parentJobId = null, conversationId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') {
+  return { ...jobSnapshot(jobId, 'Queued'), parentJobId,
+    request: { task: 'test task', projectPath: 'fixture-project', conversationId } };
+}
+
+module.exports = { test, harness, deferred, flush, streamFixture, response, frame, chunk, terminal, jobSnapshot, submissionJob, oldJob, newJob, encoder };

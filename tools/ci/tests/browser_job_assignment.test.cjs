@@ -1,11 +1,11 @@
 const assert = require('node:assert/strict');
-const { test, harness, deferred, flush, oldJob, newJob, jobSnapshot } = require('./browser_control_plane_harness.cjs');
+const { test, harness, deferred, flush, oldJob, newJob, jobSnapshot, submissionJob } = require('./browser_control_plane_harness.cjs');
 const activeKey = 'coding-agent:active-job';
 const lastKey = 'coding-agent:last-job';
 
 function jsonResponse(status, body) {
   return { ok: status >= 200 && status < 300, status,
-    headers: new Headers({ 'content-type': 'application/json' }),
+    headers: new Headers({ 'content-type': 'application/json', 'Idempotency-Replayed': 'false' }),
     text: async () => JSON.stringify(body) };
 }
 
@@ -39,7 +39,7 @@ function submissionHarness(operation = 'create', phase = 'headers') {
   };
   const start = () => operation === 'retry'
     ? h.context.retryLastJob() : h.context.runAgent({ preventDefault() {} });
-  const settle = (status = 202, body = { jobId: newJob }) => {
+  const settle = (status = 202, body = submissionJob(newJob, operation === 'retry' ? oldJob : null)) => {
     assert.ok(phase === 'headers' || status === 202);
     pending.resolve(phase === 'headers' ? jsonResponse(status, body) : JSON.stringify(body));
   };
@@ -148,7 +148,7 @@ for (const operation of ['create', 'retry']) {
       h.context.fetch = async (url, options) => {
         assert.equal(url, `/api/jobs/${oldJob}/retry`);
         assert.equal(options.method, 'POST');
-        return jsonResponse(202, { jobId: newJob });
+        return jsonResponse(202, submissionJob(newJob, oldJob));
       };
       await h.context.retryLastJob();
       assert.equal(h.evaluate('running'), true);
@@ -191,9 +191,9 @@ test('pending request still completes normally after duplicate create and retry 
   await h.context.runAgent({ preventDefault() {} });
   await h.context.retryLastJob();
   assert.equal(h.requests.length, 1);
-  h.settle(202, { jobId: newJob, request: { conversationId: 'conversation-fixture' } });
+  h.settle(202, submissionJob());
   await submitting;
-  assert.equal(h.document.querySelector('#conversationIdInput').value, 'conversation-fixture');
-  assert.equal(h.storage.get('coding-agent:conversation-id'), 'conversation-fixture');
+  assert.equal(h.document.querySelector('#conversationIdInput').value, 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
+  assert.equal(h.storage.get('coding-agent:conversation-id'), 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb');
   assert.equal(h.streams.length, 1);
 });

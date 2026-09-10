@@ -45,6 +45,7 @@ let elapsedTimer = null;
 let running = false;
 let currentJobId = null;
 let jobAssignmentPending = false;
+let jobSubmission = null;
 let jobCancellation = null;
 let currentStage = 'planning';
 let completingJob = null;
@@ -315,6 +316,7 @@ function setStage(stage, finalState) {
 }
 
 function startRunUi() {
+  jobSubmission = null;
   // Retain the historical Job for explicit retries, but revoke its active ownership.
   jobAssignmentPending = true;
   jobCancellation = null;
@@ -341,6 +343,7 @@ function startRunUi() {
 }
 
 function stopRunUi(succeeded) {
+  jobSubmission = null;
   jobCancellation = null;
   jobAssignmentPending = false;
   running = false;
@@ -375,24 +378,32 @@ async function runAgent(event) {
   if (!payload.task || !payload.projectPath) return notify('请填写需求和项目路径。', true);
 
   startRunUi();
+  const submission = { payload, parentJobId: null };
+  jobSubmission = submission;
+  const ownsSubmission = () => jobSubmission === submission && running && jobAssignmentPending;
   try {
-    const body = await fetchJson('/api/jobs', {
+    const receipt = await fetchJson('/api/jobs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
+      body: JSON.stringify(payload),
+      deferUnauthorized: true, includeResponse: true
     });
-    if (body.request?.conversationId) {
+    if (!ownsSubmission()) return;
+    const body = validateSubmissionReceipt(receipt, submission);
+    if (body.request.conversationId) {
       elements.conversationId.value = body.request.conversationId;
       writeTabState('coding-agent:conversation-id', body.request.conversationId);
     }
     beginJob(body);
     notify(`后台任务已创建：${body.jobId}`);
   } catch (error) {
-    showRunError(error);
+    if (!ownsSubmission()) return;
+    showSubmissionError(error);
   }
 }
 
 function beginJob(job) {
+  jobSubmission = null;
   jobCancellation = null;
   currentJobId = job.jobId;
   jobAssignmentPending = false;
@@ -824,10 +835,64 @@ async function cancelCurrentJob() {
 async function retryLastJob() {
   if (!currentJobId || running) return notify('没有可重试的 Job。', true);
   startRunUi();
+  const submission = { parentJobId: currentJobId };
+  jobSubmission = submission;
+  const ownsSubmission = () => jobSubmission === submission && running && jobAssignmentPending;
   try {
-    const body = await fetchJson(`/api/jobs/${currentJobId}/retry`, { method: 'POST' });
+    const receipt = await fetchJson(`/api/jobs/${submission.parentJobId}/retry`, {
+      method: 'POST', deferUnauthorized: true, includeResponse: true
+    });
+    if (!ownsSubmission()) return;
+    const body = validateSubmissionReceipt(receipt, submission);
     beginJob(body);
-  } catch (error) { showRunError(error); }
+  } catch (error) {
+    if (!ownsSubmission()) return;
+    showSubmissionError(error);
+  }
+}
+
+function validateSubmissionReceipt(receipt, submission) {
+  const error = new Error('提交回执的状态、Job、重试来源或会话信息无效；请先核对后台任务，不要重复提交。');
+  error.name = 'SubmissionReceiptContractError';
+  const job = receipt?.body;
+  const response = receipt?.response;
+  try {
+    // The new Job ID is server-assigned; validate its envelope before using it in routes or storage.
+    validateJobSnapshot(job, job?.jobId);
+  } catch (snapshotError) {
+    if (snapshotError?.name === 'JobSnapshotContractError') throw error;
+    throw snapshotError;
+  }
+  const guid = value => typeof value === 'string' && value.length === 36
+    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+  const sameGuid = (left, right) => guid(left) && guid(right) && left.toLowerCase() === right.toLowerCase();
+  const request = job.request;
+  if (response?.status !== 202 || !['true', 'false'].includes(response?.headers?.get('Idempotency-Replayed'))
+    || !request || typeof request !== 'object' || Array.isArray(request)
+    || typeof request.task !== 'string' || typeof request.projectPath !== 'string'
+    || (request.conversationId !== null && !guid(request.conversationId))) throw error;
+  if (submission.parentJobId === null) {
+    const payload = submission.payload;
+    // Server policy may override approval/commit settings; correlate only unchanged request identity fields.
+    if (job.parentJobId !== null || request.task !== payload.task || request.projectPath !== payload.projectPath
+      || (payload.conversationId !== null && !sameGuid(request.conversationId, payload.conversationId))) throw error;
+  } else if (!sameGuid(job.parentJobId, submission.parentJobId) || sameGuid(job.jobId, submission.parentJobId)) {
+    throw error;
+  }
+  return job;
+}
+
+function showSubmissionError(error) {
+  if (error?.name !== 'SubmissionReceiptContractError') return showRunError(error);
+  // Unknown successful submission is not a rejection: retain the pending lock and historical recovery.
+  window.clearInterval(elapsedTimer);
+  elements.runButton.innerHTML = '<span class="button-icon">?</span><span>提交结果待核对</span><small>不要重复提交</small>';
+  elements.sideStatus.textContent = '提交状态待确认';
+  elements.sideStatusText.textContent = '无法确认后台是否已创建 Job';
+  elements.logText.textContent = '提交回执无法确认；服务端可能已创建任务。已保留历史恢复信息，请先核对后台状态，不要重复提交。';
+  elements.empty.classList.remove('hidden');
+  elements.empty.innerHTML = '<span class="empty-glyph">?</span><h2>提交结果待核对</h2><p>请通过受控运维流程核对后台任务，当前页面不会自动重复提交。</p>';
+  notify(error.message, true);
 }
 
 function showRunError(error) {
