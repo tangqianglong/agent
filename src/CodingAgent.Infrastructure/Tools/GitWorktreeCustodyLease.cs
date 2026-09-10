@@ -611,7 +611,7 @@ internal sealed class GitWorktreeCustodyLease : IGitWorktreeCustodyLease
                 while (true)
                 {
                     guard.EnsureAcquisitionReadersHealthy();
-                    var line = await process.StandardOutput.ReadLineAsync(deadline.Token);
+                    var line = await GitCustodyReadinessLineReader.ReadAsync(process.StandardOutput, deadline.Token);
                     if (line is null)
                     {
                         throw new GitWorktreeCustodyUnavailableException(
@@ -622,7 +622,7 @@ internal sealed class GitWorktreeCustodyLease : IGitWorktreeCustodyLease
                 }
 
                 // Hand stdout to exactly one continuous reader after readiness;
-                // never overlap it with the prepare response ReadLineAsync above.
+                // never overlap it with the bounded prepare response reader above.
                 guard._outputTask = ReadBoundedAsync(process.StandardOutput);
                 guard.EnsureAcquisitionReadersHealthy();
                 if (guard.HasExited || !File.Exists(lockPath))
