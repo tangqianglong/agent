@@ -457,7 +457,11 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         while (true)
         {
             if (snapshot.Status == LlmOperationStatus.Verified)
-                return ReadVerifiedResponse<T>(snapshot, definition.ParserVersion);
+            {
+                var value = ReadVerifiedResponse<T>(snapshot, definition.ParserVersion);
+                cancellationToken.ThrowIfCancellationRequested();
+                return value;
+            }
 
             if (snapshot.Status == LlmOperationStatus.ManualRecovery)
                 throw new DurableOperationUnknownDispatchException(
@@ -689,9 +693,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                             new AggregateException(ex, checkpointException));
                     }
 
-                    _logger.LogWarning(
+                    TryLog(() => _logger.LogWarning(
                         "Durable LLM route {ModelId} rejected structured output (HTTP {StatusCode}); dispatch {DispatchNo} may safely fall back.",
-                        definition.RouteModelId, ex.StatusCode, authorization.DispatchNo);
+                        definition.RouteModelId, ex.StatusCode, authorization.DispatchNo));
                     continue;
                 }
                 catch (HttpOperationException ex) when (IsDefinitiveHttpFailure(ex))
@@ -823,9 +827,10 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                         $"Provider returned durable LLM dispatch {authorization.DispatchNo}, but its raw response could not be checkpointed.", ex);
                 }
 
-                _logger.LogInformation(
+                TryLog(() => _logger.LogInformation(
                     "Durable agent model response checkpointed: purpose={Purpose}, responseType={ResponseType}, model={ModelId}, operation={OperationId}, dispatch={DispatchNo}.",
-                    purpose, responseType, definition.RouteModelId, operationId, authorization.DispatchNo);
+                    purpose, responseType, definition.RouteModelId, operationId, authorization.DispatchNo));
+                cancellationToken.ThrowIfCancellationRequested();
             }
             finally
             {
@@ -852,9 +857,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         {
             if (raw.Length > _options.MaxResponseCharacters)
             {
-                _logger.LogWarning(
+                TryLog(() => _logger.LogWarning(
                     "Durable LLM dispatch {DispatchNo} contains {ResponseCharacters} raw characters, above the configured limit {MaximumCharacters}.",
-                    dispatch.DispatchNo, raw.Length, _options.MaxResponseCharacters);
+                    dispatch.DispatchNo, raw.Length, _options.MaxResponseCharacters));
                 return await _operationStore.RecordRejectedAsync(
                     lease, snapshot.OperationId, dispatch.DispatchNo,
                     "local_response_limit", RawResponseTooLargeCode, cancellationToken);
@@ -865,9 +870,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                     parsed, DurableLlmPayloadLimits.MaximumParsedResponseCharacters,
                     out var canonical, out var canonicalCharacters))
             {
-                _logger.LogWarning(
+                TryLog(() => _logger.LogWarning(
                     "Durable LLM dispatch {DispatchNo} canonicalized to {ResponseCharacters} characters, above the durable parsed-response limit {MaximumCharacters}.",
-                    dispatch.DispatchNo, canonicalCharacters, DurableLlmPayloadLimits.MaximumParsedResponseCharacters);
+                    dispatch.DispatchNo, canonicalCharacters, DurableLlmPayloadLimits.MaximumParsedResponseCharacters));
                 return await _operationStore.RecordRejectedAsync(
                     lease, snapshot.OperationId, dispatch.DispatchNo,
                     "local_response_limit", CanonicalResponseTooLargeCode, cancellationToken);
@@ -888,9 +893,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException)
         {
-            _logger.LogWarning(ex,
+            TryLog(() => _logger.LogWarning(ex,
                 "Durable LLM dispatch {DispatchNo} failed local JSON verification; raw response remains checkpointed.",
-                dispatch.DispatchNo);
+                dispatch.DispatchNo));
             return await _operationStore.RecordRejectedAsync(
                 lease, snapshot.OperationId, dispatch.DispatchNo,
                 "local_json_verification", JsonValidationRejectedCode, cancellationToken);
@@ -935,9 +940,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
             throw new DurableOperationIntegrityException(
                 $"Verified durable LLM operation {snapshot.OperationId} is not canonical under {CanonicalJsonV1.VersionName}.");
 
-        _logger.LogInformation(
+        TryLog(() => _logger.LogInformation(
             "Durable LLM cache hit: operation={OperationId}, responseType={ResponseType}, providerCalls=0.",
-            snapshot.OperationId, typeof(T).Name);
+            snapshot.OperationId, typeof(T).Name));
         return value;
     }
 
@@ -1299,9 +1304,10 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                     throw new JsonException(
                         $"模型响应 {content.Length} 字符，超过上限 {_options.MaxResponseCharacters}。");
 
-                _logger.LogInformation(
+                TryLog(() => _logger.LogInformation(
                     "Agent model completed: purpose={Purpose}, responseType={ResponseType}, model={ModelId}, attempt={Attempt}.",
-                    purpose, typeof(T).Name, completion.ModelId, attempt + 1);
+                    purpose, typeof(T).Name, completion.ModelId, attempt + 1));
+                cancellationToken.ThrowIfCancellationRequested();
                 return DeserializeJsonResponse<T>(content);
             }
             catch (HttpOperationException ex) when (
@@ -1311,9 +1317,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 useStructuredOutput = false;
                 Interlocked.Exchange(ref _structuredOutputUnsupported, 1);
                 correction = "\n\n当前模型端点不支持 response_format。请严格只返回一个完整 JSON 对象，不要使用 Markdown，不要添加解释。";
-                _logger.LogWarning(
+                TryLog(() => _logger.LogWarning(
                     "模型 {ModelId} 拒绝 JSON Schema（HTTP {StatusCode}），已降级为提示词 JSON 模式。",
-                    completion.ModelId, ex.StatusCode);
+                    completion.ModelId, ex.StatusCode));
                 if (attempt < _options.JsonRetryCount)
                     await DelayBeforeRetryAsync(attempt, cancellationToken);
             }
@@ -1321,11 +1327,11 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 completion is not null && FindRequestBufferAdmissionRejected(ex) is not null)
             {
                 var admission = FindRequestBufferAdmissionRejected(ex)!;
-                _logger.LogError(
+                TryLog(() => _logger.LogError(
                     "模型 {ModelId} 的 provider 请求未取得进程级 request buffer 容量（{AdmissionFailure}）；" +
                     "已在任何网络派发前拒绝并停止自动重试。",
                     completion.ModelId,
-                    admission.Failure);
+                    admission.Failure));
                 throw new InvalidOperationException(
                     "模型请求未取得进程级 transport buffer 容量；已在网络派发前拒绝并停止自动重试。",
                     ex);
@@ -1334,12 +1340,12 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 completion is not null && FindRequestBodyLimitExceeded(ex) is not null)
             {
                 var bodyLimit = FindRequestBodyLimitExceeded(ex)!;
-                _logger.LogError(
+                TryLog(() => _logger.LogError(
                     "模型 {ModelId} 的 provider 请求超过冻结的 {MaximumBytes} 字节正文上限（至少观察到 {ObservedBytes} 字节）；" +
                     "已在任何网络派发前拒绝并停止自动重试。",
                     completion.ModelId,
                     bodyLimit.MaximumBytes,
-                    bodyLimit.ObservedBytes);
+                    bodyLimit.ObservedBytes));
                 throw new InvalidOperationException(
                     "模型请求超过冻结的 transport 正文上限；已在网络派发前拒绝并停止自动重试。",
                     ex);
@@ -1348,11 +1354,11 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 completion is not null && FindResponseBufferAdmissionRejected(ex) is not null)
             {
                 var admission = FindResponseBufferAdmissionRejected(ex)!;
-                _logger.LogError(
+                TryLog(() => _logger.LogError(
                     "模型 {ModelId} 的 provider 响应未取得进程级 response buffer 容量（{AdmissionFailure}）；" +
                     "provider 可能已执行或计费，已停止自动重试。",
                     completion.ModelId,
-                    admission.Failure);
+                    admission.Failure));
                 throw new InvalidOperationException(
                     "模型响应未取得进程级缓冲容量；远端执行和计费状态不能由本地准入结果证明，已停止自动重试。",
                     ex);
@@ -1361,21 +1367,21 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 completion is not null && FindResponseBodyLimitExceeded(ex) is not null)
             {
                 var bodyLimit = FindResponseBodyLimitExceeded(ex)!;
-                _logger.LogError(
+                TryLog(() => _logger.LogError(
                     "模型 {ModelId} 的 provider 响应超过冻结的 {MaximumBytes} 字节正文上限（至少观察到 {ObservedBytes} 字节）；" +
                     "已主动中止读取并停止自动重试。",
                     completion.ModelId,
                     bodyLimit.MaximumBytes,
-                    bodyLimit.ObservedBytes);
+                    bodyLimit.ObservedBytes));
                 throw new InvalidOperationException(
                     "模型响应超过冻结的 transport 正文上限；已停止自动重试。",
                     ex);
             }
             catch (ProviderRequestHardDeadlineExceededException ex) when (completion is not null)
             {
-                _logger.LogError(
+                TryLog(() => _logger.LogError(
                     "模型 {ModelId} 超过硬截止时间且 provider 请求仍未结算；已停止自动重试，避免未知请求重复派发。",
-                    completion.ModelId);
+                    completion.ModelId));
                 throw new InvalidOperationException(
                     "模型请求超过硬截止时间且结果未知；为避免重复派发，已停止自动重试。",
                     ex);
@@ -1383,9 +1389,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
             catch (OperationCanceledException ex) when (
                 completion is not null && !cancellationToken.IsCancellationRequested)
             {
-                _logger.LogError(
+                TryLog(() => _logger.LogError(
                     "模型 {ModelId} 在 provider 响应被观察前取消；远端结果未知，已停止自动重试。",
-                    completion.ModelId);
+                    completion.ModelId));
                 throw new InvalidOperationException(
                     "模型请求在响应被观察前取消且远端结果未知；为避免重复派发，已停止自动重试。",
                     ex);
@@ -1393,10 +1399,10 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
             catch (HttpOperationException ex) when (
                 completion is not null && !providerResponseObserved)
             {
-                _logger.LogError(
+                TryLog(() => _logger.LogError(
                     "模型 {ModelId} 在 provider 响应被观察前返回 HTTP {StatusCode}；远端执行结果未获幂等证明，已停止自动重试。",
                     completion.ModelId,
-                    ex.StatusCode);
+                    ex.StatusCode));
                 throw new InvalidOperationException(
                     "模型请求在响应被观察前失败且远端结果没有幂等证明；为避免重复派发，已停止自动重试。",
                     ex);
@@ -1406,9 +1412,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 !providerResponseObserved &&
                 ex is not OperationCanceledException and not AgentBudgetExceededException)
             {
-                _logger.LogError(
+                TryLog(() => _logger.LogError(
                     "模型 {ModelId} 在 provider 响应被观察前失败；远端结果未知，已停止自动重试。",
-                    completion.ModelId);
+                    completion.ModelId));
                 throw new InvalidOperationException(
                     "模型请求在响应被观察前失败且远端结果未知；为避免重复派发，已停止自动重试。",
                     ex);
@@ -1422,9 +1428,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 excludedModels.Add(completion.ModelId);
                 correction = "\n\n上一次输出未通过严格 JSON 合同。请只返回一个根 JSON 对象；不要使用 Markdown 或解释，不要添加未知/重复字段，并保持字段名和枚举值的精确大小写。";
                 if (attempt < _options.JsonRetryCount)
-                    _logger.LogWarning(ex,
+                    TryLog(() => _logger.LogWarning(ex,
                         "模型 {ModelId} 的完整响应已观察但本地输出校验失败；下次重试将自主切换备用模型。",
-                        completion.ModelId);
+                        completion.ModelId));
             }
         }
 
@@ -1590,7 +1596,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         }
         catch
         {
-            // Telemetry and logging must never break concurrency ownership or dispatch accounting.
+            // Diagnostics must never drive retries, durable recovery, concurrency ownership, or dispatch accounting.
         }
     }
 
