@@ -51,7 +51,7 @@ internal sealed class AgentReadinessCoordinator : IDisposable
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<AgentReadinessCoordinator> _logger;
     private readonly TimeSpan _hardDeadline;
-    private readonly Func<TimeSpan, Task> _deadlineDelay;
+    private readonly Func<TimeSpan, ReadinessDeadline> _deadlineFactory;
     private readonly Meter _meter;
     private readonly ReadinessMetricPublisher _metricPublisher;
     private readonly Counter<long> _executions;
@@ -77,7 +77,7 @@ internal sealed class AgentReadinessCoordinator : IDisposable
             options,
             timeProvider,
             logger,
-            delay => Task.Delay(delay, timeProvider, CancellationToken.None),
+            delay => ReadinessDeadline.Start(delay, timeProvider),
             applicationLifetime?.ApplicationStopping
                 ?? throw new ArgumentNullException(nameof(applicationLifetime)))
     {
@@ -90,12 +90,29 @@ internal sealed class AgentReadinessCoordinator : IDisposable
         ILogger<AgentReadinessCoordinator> logger,
         Func<TimeSpan, Task> deadlineDelay,
         CancellationToken applicationStopping = default)
+        : this(runner, options, timeProvider, logger, AdaptDeadline(deadlineDelay), applicationStopping)
+    {
+    }
+
+    private static Func<TimeSpan, ReadinessDeadline> AdaptDeadline(Func<TimeSpan, Task> deadlineDelay)
+    {
+        ArgumentNullException.ThrowIfNull(deadlineDelay);
+        return delay => new ReadinessDeadline(deadlineDelay(delay));
+    }
+
+    private AgentReadinessCoordinator(
+        IAgentReadinessCheckRunner runner,
+        AgentReadinessOptions options,
+        TimeProvider timeProvider,
+        ILogger<AgentReadinessCoordinator> logger,
+        Func<TimeSpan, ReadinessDeadline> deadlineFactory,
+        CancellationToken applicationStopping)
     {
         ArgumentNullException.ThrowIfNull(runner);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(timeProvider);
         ArgumentNullException.ThrowIfNull(logger);
-        ArgumentNullException.ThrowIfNull(deadlineDelay);
+        ArgumentNullException.ThrowIfNull(deadlineFactory);
 
         _runner = runner;
         _timeProvider = timeProvider;
@@ -104,7 +121,7 @@ internal sealed class AgentReadinessCoordinator : IDisposable
         _maximumConcurrentWaiters = options.MaximumConcurrentWaiters;
         if (_maximumConcurrentWaiters is < 1 or > 1024)
             throw new ArgumentOutOfRangeException(nameof(options), "MaximumConcurrentWaiters must be between 1 and 1024.");
-        _deadlineDelay = deadlineDelay;
+        _deadlineFactory = deadlineFactory;
 
         _meter = new Meter(MeterName, MeterVersion);
         try
@@ -197,9 +214,13 @@ internal sealed class AgentReadinessCoordinator : IDisposable
 
         try
         {
-            var flight = GetOrStartFlight();
+            var flight = GetOrStartFlight(out var deadlineCleanupPending);
             if (flight is null)
                 return CreateApplicationStoppingReport();
+            if (deadlineCleanupPending)
+                return Volatile.Read(ref _applicationStopping) != 0
+                    ? CreateApplicationStoppingReport()
+                    : CreateSyntheticReport(FailureDescription, TimeSpan.Zero);
 
             var report = await flight.Report.Task.WaitAsync(cancellationToken);
             return Volatile.Read(ref _applicationStopping) != 0
@@ -224,8 +245,9 @@ internal sealed class AgentReadinessCoordinator : IDisposable
         }
     }
 
-    private ReadinessFlight? GetOrStartFlight()
+    private ReadinessFlight? GetOrStartFlight(out bool deadlineCleanupPending)
     {
+        deadlineCleanupPending = false;
         lock (_flightSync)
         {
             ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
@@ -233,7 +255,10 @@ internal sealed class AgentReadinessCoordinator : IDisposable
             if (_applicationStopping != 0)
                 return null;
             if (_flight is not null)
+            {
+                deadlineCleanupPending = _flight.ClosedForNewWaiters;
                 return _flight;
+            }
 
             var flight = new ReadinessFlight(new ReadinessCancellationController(_logger, _logDispatcher));
             _flight = flight;
@@ -268,8 +293,8 @@ internal sealed class AgentReadinessCoordinator : IDisposable
             physicalExecution = Task.Run(
                 () => ExecutePhysicalReadinessAsync(cancellation.Token),
                 CancellationToken.None);
-            var deadline = _deadlineDelay(_hardDeadline)
-                ?? throw new InvalidOperationException("The readiness deadline source returned no task.");
+            flight.Deadline = _deadlineFactory(_hardDeadline);
+            var deadline = flight.Deadline.Completion;
             var completed = await Task.WhenAny(physicalExecution, deadline);
 
             if (ReferenceEquals(completed, deadline))
@@ -325,6 +350,10 @@ internal sealed class AgentReadinessCoordinator : IDisposable
         }
         finally
         {
+            // Start disposal off the response path, including providers that block synchronously
+            // before returning their ValueTask. The same operation is joined once, never retried.
+            var deadlineRelease = flight.Deadline?.ReleaseAsync() ?? Task.CompletedTask;
+            ObserveFutureFault(deadlineRelease);
             if (physicalExecution is not null)
                 await ObservePhysicalExecutionSettlementAsync(physicalExecution);
             if (physicalExecutionStarted)
@@ -341,7 +370,19 @@ internal sealed class AgentReadinessCoordinator : IDisposable
                     exception.GetType().FullName));
             }
 
-            ClearFlight(flight);
+            try
+            {
+                await deadlineRelease.ConfigureAwait(false);
+                ClearFlight(flight);
+            }
+            catch (Exception exception)
+            {
+                // A failed dispose cannot prove ownership was released. Keep the bounded slot
+                // fail closed until restart rather than retrying disposal or allocating timers.
+                TryLog(() => _logger.LogCritical(
+                    "Readiness deadline resources could not be released because {ExceptionType} was thrown; admission remains closed.",
+                    exception.GetType().FullName));
+            }
         }
     }
 
@@ -492,8 +533,18 @@ internal sealed class AgentReadinessCoordinator : IDisposable
         // Close signalling and join any first cancellation operation before the fast path clears
         // the slot too. ApplicationStopping may have signalled while the physical result settled.
         await flight.Cancellation.ReleaseAfterExecutionSettlementAsync();
+        var deadlineRelease = flight.Deadline?.ReleaseAsync() ?? Task.CompletedTask;
+        lock (_flightSync)
+        {
+            // Already-admitted callers may receive this fresh result without waiting for an
+            // untrusted timer's disposal. Later callers must not reuse it as cached Healthy.
+            flight.ClosedForNewWaiters = true;
+            if (deadlineRelease.IsCompletedSuccessfully)
+                ClearFlight(flight);
+            CompleteFlight(flight, result.Report, result.Outcome, duration);
+        }
+        await deadlineRelease.ConfigureAwait(false);
         ClearFlight(flight);
-        CompleteFlight(flight, result.Report, result.Outcome, duration);
     }
 
     private void CompleteFlight(
@@ -636,8 +687,56 @@ internal sealed class AgentReadinessCoordinator : IDisposable
     private sealed class ReadinessFlight(ReadinessCancellationController cancellation)
     {
         public ReadinessCancellationController Cancellation { get; } = cancellation;
+        public ReadinessDeadline? Deadline { get; set; }
+        // Accessed only under _flightSync; distinct from the report for admitted waiters.
+        public bool ClosedForNewWaiters { get; set; }
         public TaskCompletionSource<HealthReport> Report { get; } =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    private sealed class ReadinessDeadline
+    {
+        private readonly object _sync = new();
+        private readonly ITimer? _timer;
+        private Task? _release;
+
+        public ReadinessDeadline(Task completion, ITimer? timer = null)
+        {
+            Completion = completion
+                ?? throw new InvalidOperationException("The readiness deadline source returned no task.");
+            _timer = timer;
+        }
+
+        public Task Completion { get; }
+
+        public static ReadinessDeadline Start(TimeSpan delay, TimeProvider timeProvider)
+        {
+            // Match Task.Delay's timer boundary: do not capture request AsyncLocals in a
+            // scheduled timer. Restore only suppression owned here, never the caller's.
+            if (ExecutionContext.IsFlowSuppressed())
+                return CreateTimer(delay, timeProvider);
+            using (ExecutionContext.SuppressFlow())
+                return CreateTimer(delay, timeProvider);
+        }
+
+        private static ReadinessDeadline CreateTimer(TimeSpan delay, TimeProvider timeProvider)
+        {
+            var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var timer = timeProvider.CreateTimer(
+                static state => ((TaskCompletionSource)state!).TrySetResult(),
+                completion, delay, Timeout.InfiniteTimeSpan);
+            return new ReadinessDeadline(completion.Task, timer);
+        }
+
+        public Task ReleaseAsync()
+        {
+            lock (_sync)
+            {
+                return _release ??= _timer is null
+                    ? Task.CompletedTask // The legacy manual-task seam owns no timer.
+                    : Task.Run(async () => await _timer.DisposeAsync().ConfigureAwait(false));
+            }
+        }
     }
 
     private sealed class ReadinessCancellationController
