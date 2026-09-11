@@ -19,6 +19,9 @@ public sealed class SourceIntegrationFingerprintProvider(
     private const string PatchSetVersion = "source-patch-set/v1";
     private const string TreeVersion = "source-affected-tree/v1";
     private const int MaximumAffectedPaths = 10_000;
+    private const int EncodingChunkCharacters = 1024;
+    private const int EncodingScratchBytes = 4096;
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
 
     public SourceIntegrationFingerprint Create(IReadOnlyList<CodePatch> patches)
     {
@@ -242,12 +245,47 @@ public sealed class SourceIntegrationFingerprintProvider(
             return;
         }
 
-        var bytes = Encoding.UTF8.GetBytes(value);
-        hash.AppendData([1]);
-        Span<byte> length = stackalloc byte[4];
-        System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(length, bytes.Length);
-        hash.AppendData(length);
-        hash.AppendData(bytes);
+        Span<byte> scratch = stackalloc byte[EncodingScratchBytes];
+        try
+        {
+            // Validate the entire field before admitting its header. Replacement fallback
+            // would give malformed UTF-16 the identity of valid U+FFFD text. Keep the v1
+            // null marker + UTF-8 byte length + payload framing identical for valid input.
+            var byteCount = StrictUtf8.GetByteCount(value);
+            hash.AppendData([1]);
+            Span<byte> length = stackalloc byte[4];
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(length, byteCount);
+            hash.AppendData(length);
+
+            if (value.Length <= EncodingChunkCharacters)
+            {
+                var written = StrictUtf8.GetBytes(value.AsSpan(), scratch);
+                hash.AppendData(scratch[..written]);
+                return;
+            }
+
+            // A per-field encoder carries a high surrogate across chunk boundaries;
+            // do not independently encode slices or allocate a whole-field byte array.
+            var encoder = StrictUtf8.GetEncoder();
+            var remaining = value.AsSpan();
+            while (!remaining.IsEmpty)
+            {
+                var count = Math.Min(EncodingChunkCharacters, remaining.Length);
+                var written = encoder.GetBytes(remaining[..count], scratch, flush: count == remaining.Length);
+                hash.AppendData(scratch[..written]);
+                remaining = remaining[count..];
+            }
+        }
+        catch (EncoderFallbackException)
+        {
+            // Fallback exceptions may contain source characters. Keep the existing
+            // text-hashing rejection contract without retaining the unsafe exception.
+            throw new InvalidDataException(TextContentHasher.InvalidUnicodeMessage);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(scratch);
+        }
     }
 
     private static string GetHash(IncrementalHash hash) =>
