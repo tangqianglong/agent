@@ -84,8 +84,15 @@ public sealed class GitTool : IGitTool
             cancellationToken);
     }
 
-    public async Task<bool> IsRepositoryAsync(string projectPath, CancellationToken cancellationToken) =>
-        (await _shell.ExecuteAsync(CreateCommand(projectPath, ["rev-parse", "--is-inside-work-tree"]), cancellationToken)).IsSuccess;
+    public async Task<bool> IsRepositoryAsync(string projectPath, CancellationToken cancellationToken)
+    {
+        var result = await _shell.ExecuteAsync(
+            CreateCommand(projectPath, ["rev-parse", "--is-inside-work-tree"]), cancellationToken);
+        // Git can exit successfully while reporting false (for example inside its metadata directory).
+        // Only complete, diagnostic-free affirmative evidence authorizes worktree behavior.
+        return result.IsSuccess && result.ExitCode == 0 && result.StandardError == string.Empty &&
+               result.StandardOutput is "true" or "true\n" or "true\r\n";
+    }
 
     public async Task<CommandResult> ValidateRepositorySafetyAsync(string projectPath, CancellationToken cancellationToken)
     {
