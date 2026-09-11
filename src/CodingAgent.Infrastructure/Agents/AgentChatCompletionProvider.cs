@@ -277,8 +277,23 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
                     int.MaxValue,
                     string.Empty)
             ];
-            TryLog(() => _logger.LogWarning(ex,
-                "Model discovery failed; {Purpose} is using configured fallback model {ModelId}.",
+            // Dependency exceptions can contain provider-controlled reason phrases, JSON paths,
+            // inner exceptions or credentials. Do not publish the raw object to any logging sink.
+            var failureKind = ex switch
+            {
+                HttpRequestException => "http",
+                InvalidDataException => "invalid-data",
+                JsonException => "invalid-json",
+                TaskCanceledException => "provider-canceled",
+                TimeoutException => "timeout",
+                _ => "unknown"
+            };
+            var httpStatusCode = ex is HttpRequestException { StatusCode: { } status } &&
+                (int)status is >= 100 and <= 599 ? (int?)status : null;
+            TryLog(() => _logger.LogWarning(
+                "Model discovery failed ({FailureKind}, HTTP {HttpStatusCode}); {Purpose} is using configured fallback model {ModelId}.",
+                failureKind,
+                httpStatusCode,
                 request.Purpose,
                 _options.ModelId.Trim()));
         }

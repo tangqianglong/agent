@@ -59,7 +59,11 @@ public sealed class AgentChatCompletionProviderLoggingBoundaryTests
         if (fallback)
         {
             Assert.Equal("catalog-unavailable-configured-fallback", first.SelectionReason);
-            Assert.All(entries.Where(entry => entry.Level == LogLevel.Warning), entry => Assert.Same(catalog.Failure, entry.Error));
+            Assert.All(entries.Where(entry => entry.Level == LogLevel.Warning), entry =>
+            {
+                Assert.Null(entry.Error);
+                Assert.Equal("http", entry.Fields["FailureKind"]);
+            });
         }
     }
 
@@ -102,7 +106,17 @@ public sealed class AgentChatCompletionProviderLoggingBoundaryTests
         var result = await GetAsync(provider);
         Assert.Equal("gpt-5.5", result.ModelId);
         Assert.Equal("catalog-unavailable-configured-fallback", result.SelectionReason);
-        Assert.Same(original, Assert.Single(warnings).Error);
+        var warning = Assert.Single(warnings);
+        Assert.Null(warning.Error);
+        Assert.Equal(kind switch
+        {
+            "http" => "http",
+            "data" => "invalid-data",
+            "json" => "invalid-json",
+            "task-canceled" => "provider-canceled",
+            "timeout" => "timeout",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        }, warning.Fields["FailureKind"]);
         Assert.Equal(1, kernels.Calls);
     }
 
