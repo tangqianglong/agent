@@ -29,11 +29,14 @@ public sealed class RetainedGitReferenceReaper(
     ILogger<RetainedGitReferenceReaper> logger,
     IHostApplicationLifetime? applicationLifetime = null) : BackgroundService
 {
+    // Options are shared mutable objects. Admit a private policy once, before any I/O;
+    // a later setter must not alter the bounds of an in-flight destructive sweep.
+    private readonly ReaperPolicy _policy = ReaperPolicy.Capture(options);
     private RetainedGitReferenceCursor? _resumeAfter;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        if (!options.Enabled)
+        if (!_policy.Enabled)
         {
             TryLog(() => logger.LogInformation("CommitOnly retained Git reference reaper is disabled"));
             return;
@@ -81,7 +84,7 @@ public sealed class RetainedGitReferenceReaper(
 
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(options.PollIntervalSeconds), timeProvider, stoppingToken);
+                await Task.Delay(TimeSpan.FromSeconds(_policy.PollIntervalSeconds), timeProvider, stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -92,7 +95,7 @@ public sealed class RetainedGitReferenceReaper(
 
     internal async Task<RetainedGitReferenceSweepResult> SweepAsync(CancellationToken cancellationToken)
     {
-        if (!options.Enabled)
+        if (!_policy.Enabled)
             return new RetainedGitReferenceSweepResult(0, 0, 0, 0, 0, 0, 0);
 
         var now = timeProvider.GetUtcNow();
@@ -109,9 +112,9 @@ public sealed class RetainedGitReferenceReaper(
         var integrityErrors = 0;
         RetainedGitReferenceCursor? lastExamined = null;
 
-        while (examined < options.BatchSize && !stopAfterWrappedBoundary)
+        while (examined < _policy.BatchSize && !stopAfterWrappedBoundary)
         {
-            var requested = Math.Min(options.QueryPageSize, options.BatchSize - examined);
+            var requested = Math.Min(_policy.QueryPageSize, _policy.BatchSize - examined);
             var page = await store.ListReadyAsync(cursor, now, requested, cancellationToken);
             if (page.Count == 0)
             {
@@ -158,11 +161,11 @@ public sealed class RetainedGitReferenceReaper(
                         candidate.Definition.RetentionId));
                 }
 
-                if (examined == options.BatchSize)
+                if (examined == _policy.BatchSize)
                     break;
             }
 
-            if (stopAfterWrappedBoundary || examined == options.BatchSize)
+            if (stopAfterWrappedBoundary || examined == _policy.BatchSize)
                 break;
             if (page.Count < requested)
             {
@@ -185,7 +188,7 @@ public sealed class RetainedGitReferenceReaper(
         DateTimeOffset now,
         CancellationToken cancellationToken)
     {
-        if (candidate.AttemptCount >= options.MaxAttempts)
+        if (candidate.AttemptCount >= _policy.MaxAttempts)
         {
             var marked = await store.TryMarkManualRecoveryAsync(
                 candidate.Definition.RetentionId,
@@ -196,7 +199,7 @@ public sealed class RetainedGitReferenceReaper(
             return marked ? ReconcileOutcome.ManualRecovery : ReconcileOutcome.Conflict;
         }
 
-        var dispatchRecoveryAt = now.AddSeconds(options.DispatchRecoveryDelaySeconds);
+        var dispatchRecoveryAt = now.AddSeconds(_policy.DispatchRecoveryDelaySeconds);
         var claimed = await store.TryClaimDeletionAsync(
             candidate.Definition.RetentionId,
             candidate.Revision,
@@ -225,7 +228,7 @@ public sealed class RetainedGitReferenceReaper(
             using var commandTimeout = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
                 leaseLostToken);
-            commandTimeout.CancelAfter(TimeSpan.FromSeconds(options.CommandTimeoutSeconds));
+            commandTimeout.CancelAfter(TimeSpan.FromSeconds(_policy.CommandTimeoutSeconds));
             var commandToken = commandTimeout.Token;
 
             await projectLock.EnsureActiveAsync(commandToken);
@@ -409,12 +412,12 @@ public sealed class RetainedGitReferenceReaper(
         string failureCode,
         CancellationToken cancellationToken)
     {
-        if (retained.AttemptCount >= options.MaxAttempts)
+        if (retained.AttemptCount >= _policy.MaxAttempts)
             return await MarkManualRecoveryAsync(retained, now, "attempts-exhausted", cancellationToken);
         var exponent = Math.Min(30, Math.Max(0, retained.AttemptCount - 1));
         var delaySeconds = Math.Min(
-            options.RetryMaxDelaySeconds,
-            options.RetryBaseDelaySeconds * Math.Pow(2, exponent));
+            _policy.RetryMaxDelaySeconds,
+            _policy.RetryBaseDelaySeconds * Math.Pow(2, exponent));
         var transitioned = await store.TryScheduleRetryAsync(
             retained.Definition.RetentionId,
             retained.Revision,
@@ -443,8 +446,53 @@ public sealed class RetainedGitReferenceReaper(
     private CancellationTokenSource CreateReconciliationDeadline()
     {
         var deadline = new CancellationTokenSource();
-        deadline.CancelAfter(TimeSpan.FromSeconds(options.CommandTimeoutSeconds));
+        deadline.CancelAfter(TimeSpan.FromSeconds(_policy.CommandTimeoutSeconds));
         return deadline;
+    }
+
+    private sealed record ReaperPolicy(
+        bool Enabled,
+        int PollIntervalSeconds,
+        int BatchSize,
+        int QueryPageSize,
+        int RetryBaseDelaySeconds,
+        int RetryMaxDelaySeconds,
+        int MaxAttempts,
+        int DispatchRecoveryDelaySeconds,
+        int CommandTimeoutSeconds)
+    {
+        internal static ReaperPolicy Capture(AgentCommitRetentionOptions options)
+        {
+            ArgumentNullException.ThrowIfNull(options);
+            var policy = new ReaperPolicy(
+                options.Enabled, options.PollIntervalSeconds, options.BatchSize, options.QueryPageSize,
+                options.RetryBaseDelaySeconds, options.RetryMaxDelaySeconds, options.MaxAttempts,
+                options.DispatchRecoveryDelaySeconds, options.CommandTimeoutSeconds);
+
+            // Validate the captured values (not the mutable source), including disabled
+            // instances and direct construction outside the Host's options validation.
+            if (policy.PollIntervalSeconds is < 1 or > 3_600)
+                throw new ArgumentOutOfRangeException(nameof(options.PollIntervalSeconds));
+            if (policy.BatchSize is < 1 or > 5_000)
+                throw new ArgumentOutOfRangeException(nameof(options.BatchSize));
+            if (policy.QueryPageSize is < 1 or > AgentCommitRetentionOptions.SqlMaximumPageSize)
+                throw new ArgumentOutOfRangeException(nameof(options.QueryPageSize));
+            if (policy.QueryPageSize > policy.BatchSize)
+                throw new ArgumentException("QueryPageSize must not exceed BatchSize.", nameof(options));
+            if (policy.RetryBaseDelaySeconds is < 1 or > 3_600)
+                throw new ArgumentOutOfRangeException(nameof(options.RetryBaseDelaySeconds));
+            if (policy.RetryMaxDelaySeconds < policy.RetryBaseDelaySeconds || policy.RetryMaxDelaySeconds > 86_400)
+                throw new ArgumentOutOfRangeException(nameof(options.RetryMaxDelaySeconds));
+            if (policy.MaxAttempts is < 1 or > 1_000)
+                throw new ArgumentOutOfRangeException(nameof(options.MaxAttempts));
+            if (policy.DispatchRecoveryDelaySeconds is < 1 or > 86_400)
+                throw new ArgumentOutOfRangeException(nameof(options.DispatchRecoveryDelaySeconds));
+            if (policy.CommandTimeoutSeconds is < 1 or > 300)
+                throw new ArgumentOutOfRangeException(nameof(options.CommandTimeoutSeconds));
+            if (policy.DispatchRecoveryDelaySeconds <= policy.CommandTimeoutSeconds)
+                throw new ArgumentException("DispatchRecoveryDelaySeconds must exceed CommandTimeoutSeconds.", nameof(options));
+            return policy;
+        }
     }
 
     internal static int CompareCursors(RetainedGitReferenceCursor left, RetainedGitReferenceCursor right)
