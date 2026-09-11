@@ -721,11 +721,31 @@ public sealed partial class DockerCommandExecutionBackend : ICommandExecutionBac
 
         var workingDirectory = Directory.Exists(workspace) ? workspace : Path.GetTempPath();
         var logicalCommand = new ShellCommand("docker", arguments, workingDirectory);
-        return await _runner.RunAsync(
-            _clientInvocationPolicy.CreateInvocation(arguments, workingDirectory),
+        var result = await _runner.RunAsync(
+            _clientInvocationPolicy.CreateInvocation(arguments, workingDirectory) with
+            {
+                RequireCompleteOutput = true,
+                RequireUtf8Output = true
+            },
             logicalCommand,
             cleanup: null,
             cancellationToken);
+        if (!result.IsSuccess || (result.ExitCode == 0 && result.StandardError.Length == 0))
+            return result;
+
+        // Even empty output can authorize absence, resumption, or deletion. A nominal success
+        // with diagnostics or a contradictory exit code is not authoritative evidence. Keep
+        // non-success statuses intact so cancellation, deadlines, and independent absence
+        // verification after a failed mutation retain their existing recovery semantics.
+        return new CommandResult
+        {
+            Status = CommandExecutionStatus.Failed,
+            FileName = result.FileName,
+            Arguments = result.Arguments,
+            ExitCode = result.ExitCode,
+            Duration = result.Duration,
+            StandardError = "Docker maintenance did not return clean successful evidence."
+        };
     }
 
     private static IReadOnlyList<string> SplitMaintenanceOutput(string output) =>

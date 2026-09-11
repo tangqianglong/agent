@@ -112,7 +112,11 @@ public sealed class DockerDaemonProbe : IDockerDaemonProbe
         ProcessInvocation invocation;
         try
         {
-            invocation = _clientInvocationPolicy.CreateInvocation(ProbeArguments, workingDirectory);
+            invocation = _clientInvocationPolicy.CreateInvocation(ProbeArguments, workingDirectory) with
+            {
+                RequireCompleteOutput = true,
+                RequireUtf8Output = true
+            };
         }
         catch (InvalidOperationException)
         {
@@ -135,7 +139,7 @@ public sealed class DockerDaemonProbe : IDockerDaemonProbe
         }
         if (result.Status == CommandExecutionStatus.TimedOut)
             return new DockerDaemonProbeResult(DockerDaemonProbeStatus.TimedOut);
-        if (result.Status != CommandExecutionStatus.Succeeded)
+        if (result.Status != CommandExecutionStatus.Succeeded || result.ExitCode != 0)
             return new DockerDaemonProbeResult(DockerDaemonProbeStatus.Unavailable);
         if (!string.IsNullOrEmpty(result.StandardError))
             return new DockerDaemonProbeResult(DockerDaemonProbeStatus.Unavailable);

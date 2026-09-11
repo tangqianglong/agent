@@ -403,7 +403,11 @@ public sealed partial class DockerCommandExecutionBackend
             workingDirectory,
             TimeSpan.FromSeconds(Math.Clamp(_execution.CleanupTimeoutSeconds, 1, 120)));
         return await _runner.RunAsync(
-            _clientInvocationPolicy.CreateInvocation(arguments, workingDirectory),
+            _clientInvocationPolicy.CreateInvocation(arguments, workingDirectory) with
+            {
+                RequireCompleteOutput = true,
+                RequireUtf8Output = true
+            },
             logicalCommand,
             cleanup: null,
             cancellationToken);
