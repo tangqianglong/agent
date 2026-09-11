@@ -1817,6 +1817,120 @@ public sealed class AgentJobsEndpointTests : IDisposable
     }
 
     [Theory]
+    [InlineData("parent", "healthy")]
+    [InlineData("parent", "stderr")]
+    [InlineData("tree", "stderr")]
+    [InlineData("parent", "nonzero-exit")]
+    [InlineData("tree", "nonzero-exit")]
+    [InlineData("parent", "null-exit")]
+    [InlineData("tree", "null-exit")]
+    [InlineData("parent", "extra-LF")]
+    [InlineData("tree", "extra-LF")]
+    [InlineData("parent", "zero")]
+    [InlineData("tree", "zero")]
+    [InlineData("parent", "null-output")]
+    [InlineData("tree", "null-output")]
+    public async Task GitIdentityAdmission_EndpointRecoveryRejectsUntrustedCandidateWithoutSideEffects(
+        string readerKind, string defect)
+    {
+        var temporaryRoot = Path.GetFullPath(Path.GetTempPath());
+        var fixtureRoot = Path.Combine(temporaryRoot, "coding-agent-approval-recovery");
+        var storage = Path.Combine(fixtureRoot, Guid.NewGuid().ToString("N"));
+        var git = new FakeGitTool();
+        var workspaces = new FakeWorkspaceManager();
+        var security = new AgentSecurityOptions { AllowedWorkspaceRoots = [temporaryRoot], AllowedExecutables = ["dotnet", "git"] };
+        security.CommandCapabilities["dotnet"].RequireIsolation = true;
+        Assert.True(AgentCommandCapabilityPolicyContract.IsProductionWorkerPolicy(security));
+        var backend = new ApprovalIdentityBackend(git, readerKind, defect);
+        try
+        {
+            var jobId = await CreateStoppedApprovalJobAsync(storage, git, workspaces, ApprovalIntegrationMode.CherryPick);
+            await MutatePersistedJobAsync(storage, jobId, job =>
+                PreparePersistedDecisionV2(job, AgentJobStatus.ApprovalIntegrating));
+            // Only restart evidence uses the concrete reader; initial frozen evidence is unaffected.
+            git.IdentityReader = new GitTool(new ShellTool(security, new AgentOptions(), backend));
+
+            using var factory = CreateFactory(storage, git, workspaces);
+            using var client = factory.CreateClient();
+            AgentRunJob? recovered = null;
+            for (var attempt = 0; attempt < 200; attempt++)
+            {
+                recovered = await client.GetFromJsonAsync<AgentRunJob>($"/api/jobs/{jobId}", JsonOptions);
+                if (recovered?.Status is AgentJobStatus.Succeeded or AgentJobStatus.Failed) break;
+                await Task.Delay(20);
+            }
+
+            var healthy = defect == "healthy";
+            Assert.NotNull(recovered);
+            Assert.Equal(healthy ? AgentJobStatus.Succeeded : AgentJobStatus.Failed, recovered.Status);
+            Assert.Equal(healthy ? "approved" : "recovery-required", recovered.Result?.Approval?.Decision);
+            Assert.Equal(ApprovalGitEvidence.DecisionVersion, recovered.Result?.Approval?.DecisionJournalVersion);
+            Assert.Equal(healthy ? 1 : 0, git.CherryPickCalls);
+            Assert.Equal(healthy ? 1 : 0, workspaces.DeleteCalls);
+            Assert.Equal(0, workspaces.ArchiveCalls);
+            Assert.NotEmpty(backend.Expressions);
+            if (!healthy)
+            {
+                Assert.Contains(readerKind, recovered.FailureReason);
+                Assert.Equal(readerKind == "parent" ? 1 : 2, backend.Expressions.Count);
+                Assert.DoesNotContain("HEAD", backend.Expressions);
+            }
+        }
+        finally
+        {
+            // Only this test's GUID storage; no Git repository, metadata or user directory is created/deleted.
+            Assert.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(fixtureRoot)) + Path.DirectorySeparatorChar,
+                Path.GetFullPath(storage), StringComparison.OrdinalIgnoreCase);
+            if (Directory.Exists(storage)) Directory.Delete(storage, true);
+        }
+    }
+
+    private sealed class ApprovalIdentityBackend(FakeGitTool git, string readerKind, string defect) : ICommandExecutionBackend
+    {
+        public string Name => "controlled-approval-identity";
+        public bool IsIsolated(string executable) => false;
+        public List<string> Expressions { get; } = [];
+        public Task<CommandResult> ExecuteAsync(ShellCommand command, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Assert.Equal("git", command.FileName);
+            Assert.Equal(2, command.Arguments.Count);
+            Assert.Equal("rev-parse", command.Arguments[0]);
+            Assert.True(command.ClearInheritedEnvironment);
+            Assert.True(GitCommandEnvironmentPolicy.IsAuthorized(command.EnvironmentVariables));
+            var expression = command.Arguments[1];
+            Expressions.Add(expression);
+            var candidate = new string('c', 40);
+            var integrated = new string('d', 40);
+            var identity = expression switch
+            {
+                "HEAD" => git.Head,
+                var value when value == candidate + "^" => git.CandidateParent,
+                var value when value == candidate + "^{tree}" => git.CandidateTree,
+                var value when value == integrated + "^" => git.IntegratedParent,
+                var value when value == integrated + "^{tree}" => git.IntegratedTree,
+                _ => throw new InvalidOperationException("Unexpected identity read; no mutation backend is available.")
+            };
+            var result = new CommandResult { Status = CommandExecutionStatus.Succeeded, ExitCode = 0, StandardOutput = identity + "\n" };
+            if (expression == candidate + (readerKind == "parent" ? "^" : "^{tree}"))
+            {
+                switch (defect)
+                {
+                    case "healthy": break;
+                    case "stderr": result.StandardError = "warning: object evidence incomplete"; break;
+                    case "nonzero-exit": result.ExitCode = 128; break;
+                    case "null-exit": result.ExitCode = null; break;
+                    case "extra-LF": result.StandardOutput += "\n"; break;
+                    case "zero": result.StandardOutput = new string('0', 40) + "\n"; break;
+                    case "null-output": result.StandardOutput = null!; break;
+                    default: throw new ArgumentOutOfRangeException(nameof(defect));
+                }
+            }
+            return Task.FromResult(result);
+        }
+    }
+
+    [Theory]
     [InlineData(true, false, AgentJobStatus.Succeeded)]
     [InlineData(false, false, AgentJobStatus.Failed)]
     [InlineData(true, true, AgentJobStatus.Failed)]
@@ -2670,8 +2784,11 @@ public sealed class AgentJobsEndpointTests : IDisposable
         public string IntegratedMessage { get; set; } = ApprovalGitEvidence.BuildCherryPickMessage(CandidateMessage, TargetCommit);
         public bool IntegratedHeadIsAncestor { get; set; } = true;
         public IGitTool? AncestryReader { get; set; }
-        public Task<string?> GetHeadShaAsync(string projectPath, CancellationToken cancellationToken) => Task.FromResult<string?>(Head);
+        public IGitTool? IdentityReader { get; set; }
+        public Task<string?> GetHeadShaAsync(string projectPath, CancellationToken cancellationToken) =>
+            IdentityReader?.GetHeadShaAsync(projectPath, cancellationToken) ?? Task.FromResult<string?>(Head);
         public Task<string?> GetCommitParentShaAsync(string repositoryRoot, string revision, CancellationToken cancellationToken) =>
+            IdentityReader?.GetCommitParentShaAsync(repositoryRoot, revision, cancellationToken) ??
             Task.FromResult<string?>(string.Equals(revision, IntegratedHead, StringComparison.OrdinalIgnoreCase)
                 ? IntegratedParent
                 : CandidateParent);
@@ -2685,6 +2802,7 @@ public sealed class AgentJobsEndpointTests : IDisposable
             string targetRevision,
             CancellationToken cancellationToken) => Task.FromResult(CandidateChangedFiles);
         public Task<string?> GetTreeShaAsync(string repositoryRoot, string revision, CancellationToken cancellationToken) =>
+            IdentityReader?.GetTreeShaAsync(repositoryRoot, revision, cancellationToken) ??
             Task.FromResult<string?>(revision switch
             {
                 var value when string.Equals(value, TargetCommit, StringComparison.OrdinalIgnoreCase) => CandidateTree,

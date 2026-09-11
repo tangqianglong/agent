@@ -193,8 +193,7 @@ public sealed class GitTool : IGitTool
 
     public async Task<string?> GetHeadShaAsync(string projectPath, CancellationToken cancellationToken)
     {
-        var result = await _shell.ExecuteAsync(CreateCommand(projectPath, ["rev-parse", "HEAD"]), cancellationToken);
-        return result.IsSuccess ? result.StandardOutput.Trim() : null;
+        return await ReadObjectIdentityAsync(projectPath, "HEAD", cancellationToken);
     }
 
     public async Task<string?> GetHeadCommitMessageAsync(string projectPath, CancellationToken cancellationToken)
@@ -223,18 +222,36 @@ public sealed class GitTool : IGitTool
         CancellationToken cancellationToken)
     {
         if (!IsSafeRevision(revision)) return null;
-        var result = await _shell.ExecuteAsync(
-            CreateCommand(projectPath, ["rev-parse", $"{revision}^"]),
-            cancellationToken);
-        var parent = result.StandardOutput.Trim();
-        return result.IsSuccess && IsFullObjectId(parent) ? parent.ToLowerInvariant() : null;
+        return await ReadObjectIdentityAsync(projectPath, $"{revision}^", cancellationToken);
     }
 
     public async Task<string?> GetTreeShaAsync(string projectPath, string revision, CancellationToken cancellationToken)
     {
         if (!IsSafeRevision(revision)) return null;
-        var result = await _shell.ExecuteAsync(CreateCommand(projectPath, ["rev-parse", $"{revision}^{{tree}}"]), cancellationToken);
-        return result.IsSuccess ? result.StandardOutput.Trim() : null;
+        return await ReadObjectIdentityAsync(projectPath, $"{revision}^{{tree}}", cancellationToken);
+    }
+
+    private async Task<string?> ReadObjectIdentityAsync(
+        string projectPath,
+        string expression,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var result = await _shell.ExecuteAsync(
+            CreateCommand(projectPath, ["rev-parse", expression]), cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        // Approval/recovery compares these identities to frozen evidence. A plausible
+        // stdout alone cannot authorize mutation or cleanup after an incomplete read.
+        if (result is not { IsSuccess: true, ExitCode: 0, StandardError: "", StandardOutput: { Length: >= 40 and <= 66 } })
+            return null;
+
+        var text = result.StandardOutput;
+        var objectId = text.EndsWith("\r\n", StringComparison.Ordinal) ? text[..^2]
+            : text.EndsWith('\n') ? text[..^1] : text;
+        // Accept one optional Git line ending, not arbitrary whitespace or extra rows.
+        return IsFullObjectId(objectId) && objectId.Any(ch => ch != '0')
+            ? objectId.ToLowerInvariant()
+            : null;
     }
 
     public async Task<string?> GetCurrentReferenceAsync(
