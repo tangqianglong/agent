@@ -246,6 +246,7 @@ public sealed class AgentExecutionLeaseAccessor : IAgentExecutionLeaseAccessor
 {
     private readonly AsyncLocal<ScopeState?> _current = new();
 
+    // An inherited ended scope must throw, not become null and select a non-durable fallback.
     public AgentJournalExecutionLease? Current => _current.Value?.Lease;
 
     public IDisposable Push(AgentJournalExecutionLease lease)
@@ -288,17 +289,32 @@ public sealed class AgentExecutionLeaseAccessor : IAgentExecutionLeaseAccessor
         return new Scope(this, state);
     }
 
-    private sealed record ScopeState(AgentJournalExecutionLease Lease, ScopeState? Previous);
+    private sealed class ScopeState(AgentJournalExecutionLease lease, ScopeState? previous)
+    {
+        private int _closed;
+
+        public ScopeState? Previous { get; } = previous;
+        public bool IsClosed => Volatile.Read(ref _closed) != 0;
+
+        public AgentJournalExecutionLease Lease => !IsClosed
+            ? lease
+            : throw new ObjectDisposedException(
+                nameof(AgentExecutionLeaseAccessor), "The execution lease scope has ended.");
+
+        public void Close() => Interlocked.Exchange(ref _closed, 1);
+    }
 
     private sealed class Scope(AgentExecutionLeaseAccessor owner, ScopeState state) : IDisposable
     {
-        private int _disposed;
-
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
-            if (ReferenceEquals(owner._current.Value, state))
-                owner._current.Value = state.Previous;
+            state.Close();
+            // Closure is shared, but each execution context must restore its own ambient slot.
+            if (!ReferenceEquals(owner._current.Value, state)) return;
+
+            var previous = state.Previous;
+            while (previous is not null && previous.IsClosed) previous = previous.Previous;
+            owner._current.Value = previous;
         }
     }
 }
