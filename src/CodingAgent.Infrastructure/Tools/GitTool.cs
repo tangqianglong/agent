@@ -268,12 +268,30 @@ public sealed class GitTool : IGitTool
         string projectPath,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var result = await _shell.ExecuteAsync(
             CreateCommand(projectPath, ["symbolic-ref", "-q", "HEAD"]),
             cancellationToken);
-        if (!result.IsSuccess) return null;
-        var referenceName = result.StandardOutput.Trim();
-        return IsSafeReferenceName(referenceName) ? referenceName : null;
+        cancellationToken.ThrowIfCancellationRequested();
+        return ParseCurrentBranchIdentity(result, fullReference: true);
+    }
+
+    private static string? ParseCurrentBranchIdentity(CommandResult? result, bool fullReference)
+    {
+        // Identity comparisons must not trust plausible stdout from an incomplete or
+        // contradictory execution. Keep the existing canonical-ref length policy.
+        if (result is not { Status: CommandExecutionStatus.Succeeded, ExitCode: 0, StandardError: "", StandardOutput: { Length: <= 1026 } })
+            return null;
+
+        var text = result.StandardOutput;
+        // Git emits no bytes for a detached --show-current read; a blank row is not
+        // equivalent. Only nonempty identities may have one optional line ending.
+        if (!fullReference && text.Length == 0) return string.Empty;
+        var identity = text.EndsWith("\r\n", StringComparison.Ordinal) ? text[..^2]
+            : text.EndsWith('\n') ? text[..^1] : text;
+        if (identity.Length == 0) return null;
+        var referenceName = fullReference ? identity : "refs/heads/" + identity;
+        return IsSafeBranchReferenceName(referenceName) ? identity : null;
     }
 
     public async Task<string?> GetReferenceObjectIdAsync(
@@ -724,8 +742,10 @@ public sealed class GitTool : IGitTool
 
     public async Task<string?> GetCurrentBranchAsync(string projectPath, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var result = await _shell.ExecuteAsync(CreateCommand(projectPath, ["branch", "--show-current"]), cancellationToken);
-        return result.IsSuccess ? result.StandardOutput.Trim() : null;
+        cancellationToken.ThrowIfCancellationRequested();
+        return ParseCurrentBranchIdentity(result, fullReference: false);
     }
 
     public async Task<GitWorktreeRegistration?> GetWorktreeRegistrationAsync(
