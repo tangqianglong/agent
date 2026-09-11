@@ -127,16 +127,31 @@ internal sealed class BoundedDeveloperReceiptAuthenticator : IDeveloperReceiptAu
 
     public DeveloperReceiptAuthentication Sign(
         string receiptDomain,
-        ReadOnlySpan<byte> receiptSubject) =>
-        SignAsync(receiptDomain, receiptSubject.ToArray(), CancellationToken.None)
+        ReadOnlySpan<byte> receiptSubject)
+    {
+        using var lease = AcquireSigningLease(CancellationToken.None);
+        EcdsaDeveloperReceiptAuthenticator.ValidateReceiptInput(receiptDomain, receiptSubject);
+        return SignOwnedSubjectAsync(receiptDomain, receiptSubject.ToArray(), CancellationToken.None, lease)
             .AsTask()
             .GetAwaiter()
             .GetResult();
+    }
 
     public async ValueTask<DeveloperReceiptAuthentication> SignAsync(
         string receiptDomain,
         ReadOnlyMemory<byte> receiptSubject,
         CancellationToken cancellationToken)
+    {
+        using var lease = AcquireSigningLease(cancellationToken);
+        EcdsaDeveloperReceiptAuthenticator.ValidateReceiptInput(receiptDomain, receiptSubject.Span);
+        // The provider may outlive this caller's memory lease after cancellation or a hard
+        // deadline. Snapshot bounded input before any deadline callback or provider dispatch.
+        var ownedSubject = receiptSubject.ToArray();
+        return await SignOwnedSubjectAsync(receiptDomain, ownedSubject, cancellationToken, lease)
+            .ConfigureAwait(false);
+    }
+
+    private SigningOperationLease AcquireSigningLease(CancellationToken cancellationToken)
     {
         ObjectDisposedException.ThrowIf(Volatile.Read(ref _disposed) != 0, this);
         cancellationToken.ThrowIfCancellationRequested();
@@ -151,7 +166,15 @@ internal sealed class BoundedDeveloperReceiptAuthenticator : IDeveloperReceiptAu
             throw new DeveloperReceiptAuthenticationProviderUnavailableException();
         }
 
-        using var lease = AcquireOperationLease();
+        return AcquireOperationLease();
+    }
+
+    private async ValueTask<DeveloperReceiptAuthentication> SignOwnedSubjectAsync(
+        string receiptDomain,
+        byte[] receiptSubject,
+        CancellationToken cancellationToken,
+        SigningOperationLease lease)
+    {
         var providerCancellation = new ProviderCancellationController(_logger);
         Task<DeveloperReceiptAuthentication>? operation = null;
         CancellationTokenSource? deadlineCancellation = null;
