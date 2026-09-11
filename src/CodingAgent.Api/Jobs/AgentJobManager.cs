@@ -4219,7 +4219,7 @@ public sealed class AgentJobManager : BackgroundService
                 var orchestrator = scope.ServiceProvider.GetRequiredService<IAgentOrchestrator>();
                 var reporter = new JobProgressReporter(this, state);
                 using var linkedCancellation = deferCancellationUntilSourceIntegration
-                    ? CancellationTokenSource.CreateLinkedTokenSource(executionToken, CancellationToken.None)
+                    ? CancellationTokenSource.CreateLinkedTokenSource(executionToken, state.LeaseRevocation.Token)
                     : CancellationTokenSource.CreateLinkedTokenSource(executionToken, state.Cancellation.Token);
                 var request = Clone(state.Job.Request);
                 request.ResourceOwner = state.Owner;
@@ -4608,6 +4608,8 @@ public sealed class AgentJobManager : BackgroundService
         catch (AgentJobLeaseLostException exception)
         {
             Interlocked.Exchange(ref state.LeaseLost, 1);
+            if (state.Lease is { } revokedLease) state.TryClearLease(revokedLease);
+            CancelRevokedLeaseExecution(state);
             AgentDiagnostics.TryRecordLeaseLoss();
             activity?.SetStatus(ActivityStatusCode.Error, "lease_lost");
             _logger.LogWarning(exception,
@@ -6037,7 +6039,7 @@ public sealed class AgentJobManager : BackgroundService
                 if (renewal == AgentJobLeaseRenewalStatus.CancellationRequested)
                 {
                     lock (state.SyncRoot) state.Job.CancellationRequested = true;
-                    cancellationFailure = TryCancelLeaseHeartbeatExecution(state);
+                    cancellationFailure = TryCancelManagedExecution(state);
                     if (deferCancellationUntilSourceIntegration)
                         continue;
                 }
@@ -6045,7 +6047,7 @@ public sealed class AgentJobManager : BackgroundService
                 {
                     Interlocked.Exchange(ref state.LeaseLost, 1);
                     state.TryClearLease(lease);
-                    cancellationFailure = TryCancelLeaseHeartbeatExecution(state);
+                    cancellationFailure = TryCancelManagedExecution(state, leaseRevoked: true);
                 }
                 return;
             }
@@ -6056,19 +6058,37 @@ public sealed class AgentJobManager : BackgroundService
                 if (renewalFailure is not null)
                     QueueLeaseHeartbeatFailure(state.Job.JobId, renewalFailure);
                 else if (cancellationFailure is not null)
-                    QueueLeaseHeartbeatFailure(state.Job.JobId, cancellationFailure, cancellationCallbackFailure: true);
+                    QueueLeaseHeartbeatFailure(state.Job.JobId, cancellationFailure, LeaseFailureKind.HeartbeatCancellation);
             }
         }
     }
 
-    private static AggregateException? TryCancelLeaseHeartbeatExecution(ManagedJob state)
+    private void CancelRevokedLeaseExecution(ManagedJob state)
+    {
+        var failure = TryCancelManagedExecution(state, leaseRevoked: true);
+        if (failure is not null)
+            QueueLeaseHeartbeatFailure(state.Job.JobId, failure, LeaseFailureKind.RevocationCancellation);
+    }
+
+    private static AggregateException? TryCancelManagedExecution(ManagedJob state, bool leaseRevoked = false)
+    {
+        // Source-recovery replay defers user cancellation, never loss of durable ownership.
+        // Signal revocation first; a throwing callback on either source cannot veto the other.
+        var revocationFailure = leaseRevoked ? TryCancelExecutionSource(state.LeaseRevocation) : null;
+        var cancellationFailure = TryCancelExecutionSource(state.Cancellation);
+        return revocationFailure is null ? cancellationFailure
+            : cancellationFailure is null ? revocationFailure
+            : new AggregateException(revocationFailure, cancellationFailure);
+    }
+
+    private static AggregateException? TryCancelExecutionSource(CancellationTokenSource source)
     {
         try
         {
-            state.Cancellation.Cancel();
+            source.Cancel();
             return null;
         }
-        catch (AggregateException exception) when (state.Cancellation.IsCancellationRequested)
+        catch (AggregateException exception) when (source.IsCancellationRequested)
         {
             // Cancel(false) records cancellation and invokes all callbacks before aggregating
             // their failures. A callback cannot veto that signal or terminate the worker loop.
@@ -6077,10 +6097,12 @@ public sealed class AgentJobManager : BackgroundService
         }
     }
 
+    private enum LeaseFailureKind { Renewal, HeartbeatCancellation, RevocationCancellation }
+
     private void QueueLeaseHeartbeatFailure(
-        Guid jobId, Exception exception, bool cancellationCallbackFailure = false)
+        Guid jobId, Exception exception, LeaseFailureKind kind = LeaseFailureKind.Renewal)
     {
-        // Capacity spans every run/decision heartbeat on this manager, not each failed lease.
+        // Capacity spans every heartbeat and revocation diagnostic on this manager, not each lease.
         if (Interlocked.CompareExchange(ref _leaseHeartbeatDiagnosticActive, 1, 0) != 0) return;
         try
         {
@@ -6088,7 +6110,10 @@ public sealed class AgentJobManager : BackgroundService
             {
                 try
                 {
-                    if (state.CancellationCallbackFailure)
+                    if (state.Kind == LeaseFailureKind.RevocationCancellation)
+                        state.Owner._logger.LogError(
+                            state.Exception, "Lease revocation cancellation callbacks failed for agent job {JobId}", state.JobId);
+                    else if (state.Kind == LeaseFailureKind.HeartbeatCancellation)
                         state.Owner._logger.LogError(
                             state.Exception, "Lease heartbeat cancellation callbacks failed for agent job {JobId}", state.JobId);
                     else
@@ -6104,7 +6129,7 @@ public sealed class AgentJobManager : BackgroundService
                     // A blocked provider retains the slot until its physical callback returns.
                     Volatile.Write(ref state.Owner._leaseHeartbeatDiagnosticActive, 0);
                 }
-            }, (Owner: this, JobId: jobId, Exception: exception, CancellationCallbackFailure: cancellationCallbackFailure), preferLocal: false)) return;
+            }, (Owner: this, JobId: jobId, Exception: exception, Kind: kind), preferLocal: false)) return;
         }
         catch
         {
@@ -6294,7 +6319,7 @@ public sealed class AgentJobManager : BackgroundService
                 // lease so a concurrent authority read cannot select uncommitted local progress.
                 EvictDurableProjectionAfterLeaseRejection(state);
                 state.TryClearLease(lease);
-                state.Cancellation.Cancel();
+                CancelRevokedLeaseExecution(state);
                 throw new AgentJobLeaseLostException(snapshot.Job.JobId, lease.FencingToken);
             }
             if (releaseLease) state.TryClearLease(lease);
@@ -6388,7 +6413,7 @@ public sealed class AgentJobManager : BackgroundService
 
         var firstLeaseLoss = Interlocked.Exchange(ref activeState.LeaseLost, 1) == 0;
         activeState.TryClearLease(activeLease);
-        activeState.Cancellation.Cancel();
+        CancelRevokedLeaseExecution(activeState);
         _jobs.TryUpdate(jobId, durableState, activeState);
         EvictDurableTerminalProjection(durableState, TerminalEvictionAuthorityReconcile);
         if (firstLeaseLoss)
@@ -6471,7 +6496,7 @@ public sealed class AgentJobManager : BackgroundService
             // be invoked more than once under contention.
             var firstLeaseLoss = Interlocked.Exchange(ref current.LeaseLost, 1) == 0;
             current.TryClearLease(lease);
-            current.Cancellation.Cancel();
+            CancelRevokedLeaseExecution(current);
             if (firstLeaseLoss)
             {
                 AgentDiagnostics.TryRecordLeaseLoss();
@@ -6636,6 +6661,8 @@ public sealed class AgentJobManager : BackgroundService
         public SemaphoreSlim PersistenceLock { get; } = new(1, 1);
         public SemaphoreSlim DecisionLock { get; } = decisionLock ?? new(1, 1);
         public CancellationTokenSource Cancellation { get; } = new();
+        // Managed-only signal with the same lifetime as this generation; no timer or early disposal.
+        public CancellationTokenSource LeaseRevocation { get; } = new();
         public int SlotHeld;
         public int LocalQueuedCancellationPersistencePending;
         private LeaseState? _lease;
