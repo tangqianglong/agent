@@ -1596,11 +1596,13 @@ public sealed class AgentJobManager : BackgroundService
             var executionState = authoritativeState;
             if (_usesDurableLeases)
             {
+                var claimStarted = _timeProvider.GetTimestamp();
                 var lease = await _store.TryClaimDecisionAsync(
                     jobId,
                     CreateDecisionLeaseOwner(jobId),
                     _leaseDuration,
                     executionToken);
+                lease = AdmitLeaseClaimResponse(lease, claimStarted);
                 if (lease is null)
                 {
                     return new AgentJobDecisionSubmissionResult(
@@ -1689,9 +1691,11 @@ public sealed class AgentJobManager : BackgroundService
             }
 
             var decisionOwner = CreateDecisionLeaseOwner(jobId);
+            var claimStarted = _timeProvider.GetTimestamp();
             lease = candidate is not null
                 ? await _store.TryBeginDecisionAsync(candidate, decisionOwner, _leaseDuration, cancellationToken)
                 : await _store.TryClaimDecisionAsync(jobId, decisionOwner, _leaseDuration, cancellationToken);
+            lease = AdmitLeaseClaimResponse(lease, claimStarted);
             if (lease is null)
             {
                 var refreshed = await _store.LoadJobAsync(jobId, cancellationToken);
@@ -3737,7 +3741,9 @@ public sealed class AgentJobManager : BackgroundService
             AgentJobLease? lease;
             try
             {
+                var claimStarted = _timeProvider.GetTimestamp();
                 lease = await _store.TryClaimNextAsync(workerName, _leaseDuration, stoppingToken);
+                lease = AdmitLeaseClaimResponse(lease, claimStarted);
                 claimBackoff.Reset();
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -3786,7 +3792,9 @@ public sealed class AgentJobManager : BackgroundService
             AgentJobLease? lease;
             try
             {
+                var claimStarted = _timeProvider.GetTimestamp();
                 lease = await _store.TryClaimNextDecisionAsync(leaseOwner, _leaseDuration, stoppingToken);
+                lease = AdmitLeaseClaimResponse(lease, claimStarted);
                 claimBackoff.Reset();
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -4068,6 +4076,18 @@ public sealed class AgentJobManager : BackgroundService
         _logger.LogInformation(
             "Worker is draining; approval decision lease for job {JobId} was released before side effects began",
             state.Job.JobId);
+    }
+
+    private AgentJobLease? AdmitLeaseClaimResponse(AgentJobLease? lease, long claimStarted)
+    {
+        if (lease is null) return null;
+
+        // Charge the entire provider call, including synchronous invocation and response delivery.
+        // Server LeaseExpiresAt and this process's UTC need not share a clock. A late grant can be
+        // conservatively refused: leave the durable lease/intent for expiry and fenced takeover,
+        // rather than publishing, executing, or attempting to release an untrusted claim result.
+        var elapsed = _timeProvider.GetElapsedTime(claimStarted);
+        return elapsed >= TimeSpan.Zero && elapsed < _leaseDuration ? lease : null;
     }
 
     private ManagedJob CreateManagedJob(AgentJobLease lease)
