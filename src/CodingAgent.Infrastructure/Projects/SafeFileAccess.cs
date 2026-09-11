@@ -44,9 +44,10 @@ internal static class SafePathGuard
         var relative = Path.GetRelativePath(normalizedRoot, normalizedTarget);
         if (relative == ".") return;
 
+        // Whitespace is path data: trimming can inspect a decoy and conceal an actual link.
         var segments = relative.Split(
             [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
-            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            StringSplitOptions.RemoveEmptyEntries);
         var current = normalizedRoot;
         for (var index = 0; index < segments.Length; index++)
         {
