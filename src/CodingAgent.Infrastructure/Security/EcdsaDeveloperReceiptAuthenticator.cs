@@ -248,14 +248,7 @@ public sealed class EcdsaDeveloperReceiptAuthenticator : IDeveloperReceiptAuthen
         if (signingKey is null)
             throw new InvalidOperationException("Developer receipt signer is verification-only.");
         ValidateReceiptInput(receiptDomain, receiptSubject);
-        var nowUtc = timeProvider.GetUtcNow();
-        EnsureBundleCurrentlyValid(nowUtc);
-        if (!trustedKeys.TryGetValue(signingKeyId, out var trustedKey) ||
-            IsRevoked(trustedKey, nowUtc))
-        {
-            throw new InvalidOperationException(
-                "Developer receipt signing key is not active in the current trust bundle.");
-        }
+        EnsureSigningKeyCurrentlyActive();
 
         var authentication = new DeveloperReceiptAuthentication(
             AuthenticationContractId,
@@ -264,24 +257,30 @@ public sealed class EcdsaDeveloperReceiptAuthenticator : IDeveloperReceiptAuthen
             trustBundleSequence,
             string.Empty);
         var signatureInput = CreateSignatureInput(receiptDomain, authentication, receiptSubject);
-        byte[] signature;
-        lock (signingGate)
-        {
-            ThrowIfDisposed();
-            signature = signingKey.SignData(
-                signatureInput,
-                HashAlgorithmName.SHA256,
-                DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
-        }
+        byte[]? signature = null;
         try
         {
-            if (signature.Length != 64)
-                throw new CryptographicException("Developer receipt signature has an invalid size.");
-            return authentication with { SignatureBase64 = Convert.ToBase64String(signature) };
+            lock (signingGate)
+            {
+                // Admission before waiting cannot authorize crypto after trust has expired.
+                EnsureSigningKeyCurrentlyActive();
+                signature = signingKey.SignData(
+                    signatureInput,
+                    HashAlgorithmName.SHA256,
+                    DSASignatureFormat.IeeeP1363FixedFieldConcatenation);
+                if (signature.Length != 64)
+                    throw new CryptographicException("Developer receipt signature has an invalid size.");
+                var result = authentication with { SignatureBase64 = Convert.ToBase64String(signature) };
+
+                // Crypto completion is not permission to publish under stale or disposed trust.
+                EnsureSigningKeyCurrentlyActive();
+                return result;
+            }
         }
         finally
         {
-            CryptographicOperations.ZeroMemory(signature);
+            if (signature is not null)
+                CryptographicOperations.ZeroMemory(signature);
             CryptographicOperations.ZeroMemory(signatureInput);
         }
     }
@@ -572,6 +571,21 @@ public sealed class EcdsaDeveloperReceiptAuthenticator : IDeveloperReceiptAuthen
 
     private static bool IsRevoked(TrustedPublicKey key, DateTimeOffset nowUtc) =>
         key.RevokedAtUtc is { } revokedAtUtc && nowUtc >= revokedAtUtc;
+
+    private void EnsureSigningKeyCurrentlyActive()
+    {
+        ThrowIfDisposed();
+        var nowUtc = timeProvider.GetUtcNow();
+        // A custom clock can reentrantly dispose the signer while sampling time.
+        ThrowIfDisposed();
+        EnsureBundleCurrentlyValid(nowUtc);
+        if (!trustedKeys.TryGetValue(signingKeyId, out var trustedKey) ||
+            IsRevoked(trustedKey, nowUtc))
+        {
+            throw new InvalidOperationException(
+                "Developer receipt signing key is not active in the current trust bundle.");
+        }
+    }
 
     private void EnsureBundleCurrentlyValid(DateTimeOffset nowUtc)
     {
