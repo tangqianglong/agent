@@ -12,7 +12,9 @@ using CodingAgent.Application.Configuration;
 using CodingAgent.Application.Observability;
 using CodingAgent.Application.Utilities;
 using CodingAgent.Domain.Models;
+using CodingAgent.Infrastructure.Execution;
 using CodingAgent.Infrastructure.Integration;
+using CodingAgent.Infrastructure.Tools;
 using CodingAgent.Infrastructure.Projects;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc;
@@ -1814,6 +1816,79 @@ public sealed class AgentJobsEndpointTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(true, false, AgentJobStatus.Succeeded)]
+    [InlineData(false, false, AgentJobStatus.Failed)]
+    [InlineData(true, true, AgentJobStatus.Failed)]
+    public async Task GitAncestryPolicy_EndpointRecoveryUsesRealPolicyWithoutDuplicateIntegration(
+        bool reachable, bool deny, AgentJobStatus expectedStatus)
+    {
+        var temporaryRoot = Path.GetFullPath(Path.GetTempPath());
+        var storage = Path.Combine(temporaryRoot, "coding-agent-approval-recovery", Guid.NewGuid().ToString("N"));
+        var security = new AgentSecurityOptions { AllowedWorkspaceRoots = [temporaryRoot], AllowedExecutables = ["dotnet", "git"] };
+        security.CommandCapabilities["dotnet"].RequireIsolation = true;
+        Assert.True(AgentCommandCapabilityPolicyContract.IsProductionWorkerPolicy(security));
+        if (deny) security.CommandCapabilities["git"].AllowedVerbs = "status";
+        var backend = new ApprovalAncestryBackend(reachable);
+        var reader = new GitTool(new ShellTool(security, new AgentOptions(), backend));
+        var git = new FakeGitTool { Head = new string('e', 40), AncestryReader = reader };
+        var workspaces = new FakeWorkspaceManager();
+        try
+        {
+            var jobId = await CreateStoppedApprovalJobAsync(storage, git, workspaces, ApprovalIntegrationMode.CherryPick);
+            git.Head = new string('e', 40);
+            await MutatePersistedJobAsync(storage, jobId, job =>
+            {
+                PreparePersistedDecisionV2(job, AgentJobStatus.ApprovalIntegrating);
+                FreezeRepositoryIntegratedEvidence(job);
+            });
+
+            using var factory = CreateFactory(storage, git, workspaces);
+            using var client = factory.CreateClient();
+            AgentRunJob? recovered = null;
+            for (var attempt = 0; attempt < 200; attempt++)
+            {
+                recovered = await client.GetFromJsonAsync<AgentRunJob>($"/api/jobs/{jobId}", JsonOptions);
+                if (recovered?.Status is AgentJobStatus.Succeeded or AgentJobStatus.Failed) break;
+                await Task.Delay(20);
+            }
+
+            Assert.NotNull(recovered);
+            Assert.Equal(expectedStatus, recovered.Status);
+            Assert.Equal(expectedStatus == AgentJobStatus.Succeeded ? "approved" : "recovery-required", recovered.Result?.Approval?.Decision);
+            Assert.Equal(0, git.CherryPickCalls);
+            Assert.Equal(expectedStatus == AgentJobStatus.Succeeded ? 1 : 0, workspaces.DeleteCalls);
+            Assert.Equal(deny ? 0 : 1, backend.Calls);
+            if (expectedStatus == AgentJobStatus.Failed) Assert.Contains("非快进变化", recovered.FailureReason);
+        }
+        finally
+        {
+            // This GUID fixture is owned by this test and must stay in its existing temp root.
+            Assert.StartsWith(Path.TrimEndingDirectorySeparator(temporaryRoot) + Path.DirectorySeparatorChar,
+                Path.GetFullPath(storage), StringComparison.OrdinalIgnoreCase);
+            if (Directory.Exists(storage)) Directory.Delete(storage, true);
+        }
+    }
+
+    private sealed class ApprovalAncestryBackend(bool reachable) : ICommandExecutionBackend
+    {
+        public string Name => "controlled-approval-ancestry";
+        public bool IsIsolated(string executable) => false;
+        public int Calls { get; private set; }
+        public Task<CommandResult> ExecuteAsync(ShellCommand command, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Assert.Equal("git", command.FileName);
+            Assert.Equal(new[] { "log", "--no-patch", "--no-show-signature", "-1", "--format=%H",
+                new string('d', 40) + "^{commit}", "^" + new string('e', 40) + "^{commit}", "--" }, command.Arguments);
+            Assert.True(command.ClearInheritedEnvironment);
+            Calls++;
+            // Real GitTool/ShellTool/policy; controlled read-only evidence, no native mutations.
+            return Task.FromResult(new CommandResult { Status = CommandExecutionStatus.Succeeded, ExitCode = 0,
+                StandardOutput = reachable ? string.Empty : new string('d', 40) + "\n" });
+        }
+    }
+
     [Fact]
     public async Task ApprovalRecovery_AmbiguousRepositoryState_RequiresManualRecovery()
     {
@@ -2594,6 +2669,7 @@ public sealed class AgentJobsEndpointTests : IDisposable
         public string IntegratedTree { get; set; } = TargetTree;
         public string IntegratedMessage { get; set; } = ApprovalGitEvidence.BuildCherryPickMessage(CandidateMessage, TargetCommit);
         public bool IntegratedHeadIsAncestor { get; set; } = true;
+        public IGitTool? AncestryReader { get; set; }
         public Task<string?> GetHeadShaAsync(string projectPath, CancellationToken cancellationToken) => Task.FromResult<string?>(Head);
         public Task<string?> GetCommitParentShaAsync(string repositoryRoot, string revision, CancellationToken cancellationToken) =>
             Task.FromResult<string?>(string.Equals(revision, IntegratedHead, StringComparison.OrdinalIgnoreCase)
@@ -2617,6 +2693,7 @@ public sealed class AgentJobsEndpointTests : IDisposable
                 _ => OtherTree
             });
         public Task<bool> IsAncestorAsync(string repositoryRoot, string ancestorSha, string descendantSha, CancellationToken cancellationToken) =>
+            AncestryReader?.IsAncestorAsync(repositoryRoot, ancestorSha, descendantSha, cancellationToken) ??
             Task.FromResult(IntegratedHeadIsAncestor &&
                             string.Equals(ancestorSha, IntegratedHead, StringComparison.OrdinalIgnoreCase) &&
                             string.Equals(descendantSha, Head, StringComparison.OrdinalIgnoreCase));

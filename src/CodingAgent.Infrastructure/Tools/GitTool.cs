@@ -421,10 +421,14 @@ public sealed class GitTool : IGitTool
         CancellationToken cancellationToken)
     {
         if (!IsSafeRevision(ancestorRevision) || !IsSafeRevision(descendantRevision)) return false;
+        // A is reachable from B only when reachable(A) minus reachable(B) is empty.
+        // Keep this read within the canonical log capability; peel both inputs as commits.
         var result = await _shell.ExecuteAsync(
-            CreateCommand(projectPath, ["merge-base", "--is-ancestor", ancestorRevision, descendantRevision]),
+            CreateCommand(projectPath, ["log", "--no-patch", "--no-show-signature", "-1", "--format=%H",
+                $"{ancestorRevision}^{{commit}}", $"^{descendantRevision}^{{commit}}", "--"]),
             cancellationToken);
-        return result.ExitCode == 0;
+        return result.IsSuccess && result.ExitCode == 0 &&
+            result.StandardOutput == string.Empty && result.StandardError == string.Empty;
     }
 
     public Task<CommandResult> DiffAsync(string projectPath, CancellationToken cancellationToken) =>
