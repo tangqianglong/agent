@@ -6005,6 +6005,7 @@ public sealed class AgentJobManager : BackgroundService
             await Task.Delay(_leaseHeartbeat, cancellationToken);
             AgentJobLeaseRenewalStatus renewal;
             Exception? renewalFailure = null;
+            AggregateException? cancellationFailure = null;
             try
             {
                 renewal = await _store.RenewLeaseAsync(
@@ -6036,7 +6037,7 @@ public sealed class AgentJobManager : BackgroundService
                 if (renewal == AgentJobLeaseRenewalStatus.CancellationRequested)
                 {
                     lock (state.SyncRoot) state.Job.CancellationRequested = true;
-                    state.Cancellation.Cancel();
+                    cancellationFailure = TryCancelLeaseHeartbeatExecution(state);
                     if (deferCancellationUntilSourceIntegration)
                         continue;
                 }
@@ -6044,7 +6045,7 @@ public sealed class AgentJobManager : BackgroundService
                 {
                     Interlocked.Exchange(ref state.LeaseLost, 1);
                     state.TryClearLease(lease);
-                    state.Cancellation.Cancel();
+                    cancellationFailure = TryCancelLeaseHeartbeatExecution(state);
                 }
                 return;
             }
@@ -6054,11 +6055,30 @@ public sealed class AgentJobManager : BackgroundService
                 // suppress lease loss nor participate in heartbeat/worker settlement.
                 if (renewalFailure is not null)
                     QueueLeaseHeartbeatFailure(state.Job.JobId, renewalFailure);
+                else if (cancellationFailure is not null)
+                    QueueLeaseHeartbeatFailure(state.Job.JobId, cancellationFailure, cancellationCallbackFailure: true);
             }
         }
     }
 
-    private void QueueLeaseHeartbeatFailure(Guid jobId, Exception exception)
+    private static AggregateException? TryCancelLeaseHeartbeatExecution(ManagedJob state)
+    {
+        try
+        {
+            state.Cancellation.Cancel();
+            return null;
+        }
+        catch (AggregateException exception) when (state.Cancellation.IsCancellationRequested)
+        {
+            // Cancel(false) records cancellation and invokes all callbacks before aggregating
+            // their failures. A callback cannot veto that signal or terminate the worker loop.
+            // Synchronously blocked callbacks and invalid/disposed source lifetimes are not hidden.
+            return exception;
+        }
+    }
+
+    private void QueueLeaseHeartbeatFailure(
+        Guid jobId, Exception exception, bool cancellationCallbackFailure = false)
     {
         // Capacity spans every run/decision heartbeat on this manager, not each failed lease.
         if (Interlocked.CompareExchange(ref _leaseHeartbeatDiagnosticActive, 1, 0) != 0) return;
@@ -6068,8 +6088,12 @@ public sealed class AgentJobManager : BackgroundService
             {
                 try
                 {
-                    state.Owner._logger.LogError(
-                        state.Exception, "Lease heartbeat failed for agent job {JobId}", state.JobId);
+                    if (state.CancellationCallbackFailure)
+                        state.Owner._logger.LogError(
+                            state.Exception, "Lease heartbeat cancellation callbacks failed for agent job {JobId}", state.JobId);
+                    else
+                        state.Owner._logger.LogError(
+                            state.Exception, "Lease heartbeat failed for agent job {JobId}", state.JobId);
                 }
                 catch
                 {
@@ -6080,7 +6104,7 @@ public sealed class AgentJobManager : BackgroundService
                     // A blocked provider retains the slot until its physical callback returns.
                     Volatile.Write(ref state.Owner._leaseHeartbeatDiagnosticActive, 0);
                 }
-            }, (Owner: this, JobId: jobId, Exception: exception), preferLocal: false)) return;
+            }, (Owner: this, JobId: jobId, Exception: exception, CancellationCallbackFailure: cancellationCallbackFailure), preferLocal: false)) return;
         }
         catch
         {
