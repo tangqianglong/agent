@@ -17,6 +17,14 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
         WriteIndented = true,
         Converters = { new JsonStringEnumConverter() }
     };
+    // Keep the writer/ledger representation unchanged. Read conversation authority through a
+    // constructor contract instead of ConversationEntry's generated ID/timestamp defaults.
+    private readonly JsonSerializerOptions _entryReadOptions = new(JsonSerializerDefaults.Web)
+    {
+        RespectRequiredConstructorParameters = true,
+        AllowDuplicateProperties = false,
+        Converters = { new JsonStringEnumConverter() }
+    };
     private string StoragePath { get; } = Path.GetFullPath(storagePath);
 
     public async Task<ConversationWriteResult> AddIdempotentAsync(
@@ -95,7 +103,10 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
                 return existing;
             }
 
-            entry.Sequence = entries.Count == 0 ? 1 : entries.Max(value => value.Sequence) + 1;
+            var maximumSequence = entries.Count == 0 ? 0 : entries.Max(value => value.Sequence);
+            if (maximumSequence == long.MaxValue)
+                throw new InvalidOperationException("Conversation sequence space is exhausted.");
+            entry.Sequence = maximumSequence + 1;
             entry.Timestamp = DateTimeOffset.UtcNow;
             entries.Add(entry);
             await SaveCoreAsync(path, entries, cancellationToken);
@@ -170,6 +181,7 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
         if (entry.Id == Guid.Empty) throw new ArgumentException("Id 不能为空。", nameof(entry));
         if (string.IsNullOrWhiteSpace(entry.Role)) throw new ArgumentException("Role 不能为空。", nameof(entry));
         if (string.IsNullOrWhiteSpace(entry.Content)) throw new ArgumentException("Content 不能为空。", nameof(entry));
+        if (!Enum.IsDefined(entry.Type)) throw new ArgumentException("Type 不受支持。", nameof(entry));
     }
     private static void EnsureSameLogicalEntry(ConversationEntry existing, ConversationEntry requested)
     {
@@ -192,7 +204,35 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
         try
         {
             await using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-            return await JsonSerializer.DeserializeAsync<List<ConversationEntry>>(stream, _jsonOptions, cancellationToken) ?? [];
+            var records = await JsonSerializer.DeserializeAsync<List<StoredConversationEntry>>(
+                stream, _entryReadOptions, cancellationToken)
+                ?? throw new JsonException("Conversation history deserialized to null.");
+            var entries = new List<ConversationEntry>(records.Count);
+            var ids = new HashSet<Guid>();
+            var sequences = new HashSet<long>();
+            // Validate the complete history before pagination, replay lookup or any rewrite.
+            foreach (var record in records)
+            {
+                if (record is null || record.Id == Guid.Empty ||
+                    record.ConversationId != conversationId || record.Sequence <= 0 ||
+                    !Enum.IsDefined(record.Type) || string.IsNullOrWhiteSpace(record.Role) ||
+                    string.IsNullOrWhiteSpace(record.Content) || record.Timestamp == default ||
+                    !ids.Add(record.Id) || !sequences.Add(record.Sequence))
+                    throw new JsonException("Conversation history contains invalid or conflicting evidence.");
+                entries.Add(new ConversationEntry
+                {
+                    Id = record.Id,
+                    ConversationId = record.ConversationId,
+                    RunId = record.RunId,
+                    Sequence = record.Sequence,
+                    Type = record.Type,
+                    Role = record.Role,
+                    RecipientRole = record.RecipientRole,
+                    Content = record.Content,
+                    Timestamp = record.Timestamp
+                });
+            }
+            return entries;
         }
         catch (JsonException ex)
         {
@@ -286,6 +326,17 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
                 owner.PrincipalIdSha256,
                 ".idempotency",
                 $"{keyHash}.json");
+
+    private sealed record StoredConversationEntry(
+        Guid Id,
+        Guid ConversationId,
+        Guid RunId,
+        long Sequence,
+        ConversationEntryType Type,
+        string Role,
+        string Content,
+        DateTimeOffset Timestamp,
+        string? RecipientRole = null);
 
     private sealed record ConversationFileIdempotencyRecord(
         int SchemaVersion,
