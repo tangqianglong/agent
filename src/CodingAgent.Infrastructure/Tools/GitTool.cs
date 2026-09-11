@@ -452,6 +452,8 @@ public sealed class GitTool : IGitTool
         try
         {
             await EnsureMutationAuthorityAsync(mutationLease, cancellationToken);
+            var pathKinds = CheckCommitPathKinds(projectPath, paths!, cancellationToken);
+            if (pathKinds is not null) return RejectedCommitObject(pathKinds.StandardError);
             var readTree = await _shell.ExecuteAsync(
                 CreateCommand(projectPath, ["read-tree", parentObjectId.ToLowerInvariant()], environment),
                 cancellationToken);
@@ -460,6 +462,8 @@ public sealed class GitTool : IGitTool
             var addArguments = new List<string> { "add", "--" };
             addArguments.AddRange(literalPathspecs);
             await EnsureMutationAuthorityAsync(mutationLease, cancellationToken);
+            pathKinds = CheckCommitPathKinds(projectPath, paths!, cancellationToken);
+            if (pathKinds is not null) return RejectedCommitObject(pathKinds.StandardError);
             var add = await _shell.ExecuteAsync(CreateCommand(projectPath, addArguments, environment), cancellationToken);
             if (!add.IsSuccess) return FailedCommitObject(add.StandardError);
 
@@ -625,6 +629,8 @@ public sealed class GitTool : IGitTool
         var addArguments = new List<string> { "add", "--" };
         addArguments.AddRange(literalPathspecs);
         await EnsureMutationAuthorityAsync(mutationLease, cancellationToken);
+        var pathKinds = CheckCommitPathKinds(projectPath, paths!, cancellationToken);
+        if (pathKinds is not null) return pathKinds;
         var add = await _shell.ExecuteAsync(CreateCommand(projectPath, addArguments), cancellationToken);
         if (!add.IsSuccess) return add;
 
@@ -633,6 +639,8 @@ public sealed class GitTool : IGitTool
         var commitArguments = new List<string> { "commit", "-m", message, "--" };
         commitArguments.AddRange(literalPathspecs);
         await EnsureMutationAuthorityAsync(mutationLease, cancellationToken);
+        pathKinds = CheckCommitPathKinds(projectPath, paths!, cancellationToken);
+        if (pathKinds is not null) return pathKinds;
         return await _shell.ExecuteAsync(CreateCommand(projectPath, commitArguments), cancellationToken);
     }
     public async Task<string?> GetRepositoryRootAsync(string projectPath, CancellationToken cancellationToken)
@@ -1010,6 +1018,46 @@ public sealed class GitTool : IGitTool
         return paths;
     }
 
+    private static CommandResult? CheckCommitPathKinds(
+        string projectPath,
+        IReadOnlyCollection<string> relativePaths,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            var root = Path.GetFullPath(projectPath);
+            foreach (var relativePath in relativePaths)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var fullPath = Path.GetFullPath(Path.Combine(root, relativePath));
+                try
+                {
+                    // A literal directory pathspec still stages descendants, whose
+                    // attributes were not inspected by checking the directory name.
+                    if ((File.GetAttributes(fullPath) & FileAttributes.Directory) != 0)
+                        return Rejected("Commit selections must name individual files, not existing directories.");
+                }
+                catch (FileNotFoundException)
+                {
+                    // A missing leaf must remain admissible to commit file deletion.
+                }
+                catch (DirectoryNotFoundException)
+                {
+                    // The deleted file's parent may also have been removed.
+                }
+            }
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            // Directory.Exists masks metadata errors as absence. Do not turn an
+            // unreadable or invalid selection into permission to mutate the index.
+            return Rejected("Unable to verify commit selection file types; refusing Git mutation.");
+        }
+
+        return null;
+    }
+
     private static async ValueTask EnsureMutationAuthorityAsync(
         IProjectLockLease? mutationLease,
         CancellationToken cancellationToken)
@@ -1024,6 +1072,9 @@ public sealed class GitTool : IGitTool
         IReadOnlyCollection<string> relativePaths,
         CancellationToken cancellationToken)
     {
+        var pathKinds = CheckCommitPathKinds(projectPath, relativePaths, cancellationToken);
+        if (pathKinds is not null) return pathKinds;
+
         // check-attr accepts pathnames, not pathspec magic: prefixing :(literal)
         // would inspect a different name. Keep literal pathspecs on add/commit only.
         var arguments = new List<string> { "check-attr", "-z", "filter", "merge", "--" };
