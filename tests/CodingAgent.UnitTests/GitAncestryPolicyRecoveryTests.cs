@@ -145,15 +145,17 @@ public sealed class GitAncestryPolicyRecoveryTests(ITestOutputHelper output)
     }
 
     [Theory]
-    [InlineData(false, "HEAD", "HEAD", true)]
-    [InlineData(true, "HEAD", "HEAD", true)]
-    [InlineData(true, "HEAD~1", "HEAD", true)]
-    [InlineData(true, "HEAD~2", "HEAD", true)]
-    [InlineData(true, "HEAD", "HEAD~1", false)]
+    [InlineData(false, "head", "head", true)]
+    [InlineData(true, "head", "head", true)]
+    [InlineData(true, "parent", "head", true)]
+    [InlineData(true, "grandparent", "head", true)]
+    [InlineData(true, "head", "parent", false)]
     public async Task GitAncestryPolicy_NativeExistingGraphMatchesMergeBase(bool production, string first, string second, bool expected)
     {
-        var ancestor = await ObjectIdAsync(first);
-        var descendant = await ObjectIdAsync(second);
+        // Relations follow an actual two-edge path, not an assumed first-parent chain.
+        var history = await NativeGitHistoryFixture.ReadAsync(NativeReadAsync);
+        var ancestor = history.Resolve(first);
+        var descendant = history.Resolve(second);
         var oracle = await NativeReadAsync(["merge-base", "--is-ancestor", ancestor, descendant]);
         Assert.Equal(expected ? CommandExecutionStatus.Succeeded : CommandExecutionStatus.Failed, oracle.Status);
         Assert.Equal(expected ? 0 : 1, oracle.ExitCode);
