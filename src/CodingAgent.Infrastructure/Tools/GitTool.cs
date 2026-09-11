@@ -52,23 +52,11 @@ public sealed class GitTool : IGitTool
         var gitDirectoryResult = await _shell.ExecuteAsync(
             CreateCommand(projectPath, ["rev-parse", "--absolute-git-dir"]),
             cancellationToken);
-        if (!gitDirectoryResult.IsSuccess || string.IsNullOrWhiteSpace(gitDirectoryResult.StandardOutput))
-        {
+        cancellationToken.ThrowIfCancellationRequested();
+        var gitDirectory = ParseGitPathEvidence(gitDirectoryResult);
+        if (gitDirectory is null)
             throw new GitWorktreeCustodyUnavailableException(
-                "Git did not return the worktree-specific repository directory.");
-        }
-
-        string gitDirectory;
-        try
-        {
-            gitDirectory = Path.GetFullPath(gitDirectoryResult.StandardOutput.Trim());
-        }
-        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
-        {
-            throw new GitWorktreeCustodyUnavailableException(
-                "Git returned an invalid worktree-specific repository directory.",
-                exception);
-        }
+                "Git did not return a clean, valid worktree-specific repository directory.");
         if (!Directory.Exists(gitDirectory))
             throw new GitWorktreeCustodyUnavailableException("The Git worktree-specific repository directory does not exist.");
 
@@ -98,12 +86,13 @@ public sealed class GitTool : IGitTool
     {
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var rootResult = await _shell.ExecuteAsync(CreateCommand(projectPath, ["rev-parse", "--show-toplevel"]), cancellationToken);
-            if (!rootResult.IsSuccess) return rootResult;
-            if (string.IsNullOrWhiteSpace(rootResult.StandardOutput))
-                return Rejected("Git 未返回仓库根目录，无法完成安全扫描。", "safety-check");
-
-            var repositoryRoot = Path.GetFullPath(rootResult.StandardOutput.Trim());
+            cancellationToken.ThrowIfCancellationRequested();
+            var repositoryRoot = ParseGitPathEvidence(rootResult);
+            if (repositoryRoot is null)
+                return rootResult is { IsSuccess: false } ? rootResult
+                    : Rejected("Git 未返回可信的仓库根目录，无法完成安全扫描。", "safety-check");
             if (!Directory.Exists(repositoryRoot))
                 return Rejected($"Git 仓库根目录不存在：{repositoryRoot}", "safety-check");
 
@@ -131,15 +120,14 @@ public sealed class GitTool : IGitTool
             var workingTreeCheck = ScanWorkingTreeAttributes(repositoryRoot, cancellationToken);
             if (workingTreeCheck is not null) return workingTreeCheck;
 
+            cancellationToken.ThrowIfCancellationRequested();
             var commonDirectoryResult = await _shell.ExecuteAsync(
                 CreateCommand(repositoryRoot, ["rev-parse", "--git-common-dir"]), cancellationToken);
-            if (!commonDirectoryResult.IsSuccess) return commonDirectoryResult;
-            if (string.IsNullOrWhiteSpace(commonDirectoryResult.StandardOutput))
-                return Rejected("Git 未返回 common directory，无法完成安全扫描。", "safety-check");
-
-            var commonDirectory = commonDirectoryResult.StandardOutput.Trim();
-            if (!Path.IsPathRooted(commonDirectory)) commonDirectory = Path.Combine(repositoryRoot, commonDirectory);
-            commonDirectory = Path.GetFullPath(commonDirectory);
+            cancellationToken.ThrowIfCancellationRequested();
+            var commonDirectory = ParseGitPathEvidence(commonDirectoryResult, repositoryRoot);
+            if (commonDirectory is null)
+                return commonDirectoryResult is { IsSuccess: false } ? commonDirectoryResult
+                    : Rejected("Git 未返回可信的 common directory，无法完成安全扫描。", "safety-check");
             var infoCheck = ScanAttributeFile(Path.Combine(commonDirectory, "info", "attributes"));
             if (infoCheck is not null) return infoCheck;
 
@@ -736,8 +724,39 @@ public sealed class GitTool : IGitTool
     }
     public async Task<string?> GetRepositoryRootAsync(string projectPath, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var result = await _shell.ExecuteAsync(CreateCommand(projectPath, ["rev-parse", "--show-toplevel"]), cancellationToken);
-        return result.IsSuccess ? Path.GetFullPath(result.StandardOutput.Trim()) : null;
+        cancellationToken.ThrowIfCancellationRequested();
+        return ParseGitPathEvidence(result);
+    }
+
+    private static string? ParseGitPathEvidence(CommandResult? result, string? relativeTo = null)
+    {
+        if (result is not { Status: CommandExecutionStatus.Succeeded, ExitCode: 0, StandardError: "", StandardOutput: { } })
+            return null;
+
+        // rev-parse prints raw path data followed by a newline. Unlike ref names,
+        // POSIX paths can contain CR/LF: strip only the command's final delimiter.
+        // Trimming can select a different common directory and miss info/attributes.
+        var path = result.StandardOutput;
+        path = OperatingSystem.IsWindows() && path.EndsWith("\r\n", StringComparison.Ordinal) ? path[..^2]
+            : path.EndsWith('\n') ? path[..^1] : path;
+        if (string.IsNullOrWhiteSpace(path) || path.IndexOfAny(Path.GetInvalidPathChars()) >= 0) return null;
+        try
+        {
+            if (!Path.IsPathFullyQualified(path))
+            {
+                // Only --git-common-dir may be relative, always to the observed root.
+                // Do not complete a drive-relative/root-relative path using process state.
+                if (relativeTo is null || Path.IsPathRooted(path)) return null;
+                return Path.GetFullPath(path, relativeTo);
+            }
+            return Path.GetFullPath(path);
+        }
+        catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return null;
+        }
     }
 
     public async Task<string?> GetCurrentBranchAsync(string projectPath, CancellationToken cancellationToken)
