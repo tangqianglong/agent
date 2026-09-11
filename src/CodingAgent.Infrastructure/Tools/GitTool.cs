@@ -10,8 +10,10 @@ namespace CodingAgent.Infrastructure.Tools;
 
 public sealed class GitTool : IGitTool
 {
+    // Match the assignment marker, not its value: Git permits values that
+    // differ from regex whitespace rules, including an empty assignment.
     private static readonly Regex RiskyAttribute = new(
-        @"(^|\s)[-!]?(filter|merge)(=[^\s]+)?(\s|$)",
+        @"(^|\s)[-!]?(filter|merge)(=|\s|$)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private const string WorkspaceMarkerExclusionPathspec =
         $":(top,literal,exclude){WorkspaceMarkerStore.FileName}";
@@ -139,10 +141,11 @@ public sealed class GitTool : IGitTool
             // such blobs as binary: a no-match result is safety admission evidence.
             // Case-variant attribute names can be active on case-insensitive
             // worktrees even when the current worktree has no such file.
+            // Any driver assignment is unsafe regardless of its value.
             var grep = await _shell.ExecuteAsync(CreateCommand(repositoryRoot,
             [
                 "grep", "-a", "-n", "-E",
-                "(^|[[:space:]])[-!]?(filter|merge)(=[^[:space:]]+)?([[:space:]]|$)",
+                "(^|[[:space:]])[-!]?(filter|merge)(=|[[:space:]]|$)",
                 "HEAD", "--", ":(icase).gitattributes", ":(glob,icase)**/.gitattributes"
             ]), cancellationToken);
             if (grep.ExitCode == 1)

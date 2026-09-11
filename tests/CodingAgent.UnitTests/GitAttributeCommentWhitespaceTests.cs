@@ -246,7 +246,7 @@ public sealed class GitAttributeCommentWhitespaceTests(ITestOutputHelper output)
             if (command.Arguments.SequenceEqual(new[] { "rev-parse", "--git-common-dir" }))
                 return Task.FromResult(Success(_commonDirectory));
             Assert.Equal(new[] { "grep", "-a", "-n", "-E",
-                "(^|[[:space:]])[-!]?(filter|merge)(=[^[:space:]]+)?([[:space:]]|$)",
+                "(^|[[:space:]])[-!]?(filter|merge)(=|[[:space:]]|$)",
                 "HEAD", "--", ":(icase).gitattributes", ":(glob,icase)**/.gitattributes" }, command.Arguments);
             // Explicit safe HEAD control, not a native HEAD-tree acceptance claim.
             return Task.FromResult(new CommandResult { Status = CommandExecutionStatus.Failed, ExitCode = 1 });

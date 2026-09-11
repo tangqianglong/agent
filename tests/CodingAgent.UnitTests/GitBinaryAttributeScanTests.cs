@@ -12,7 +12,7 @@ public sealed class GitBinaryAttributeScanTests
 {
     private const string ProbePath = "round614-probe.cs";
     private const string Driver = "round614-denied-driver";
-    private const string Pattern = "(^|[[:space:]])[-!]?(filter|merge)(=[^[:space:]]+)?([[:space:]]|$)";
+    private const string Pattern = "(^|[[:space:]])[-!]?(filter|merge)(=|[[:space:]]|$)";
     public static TheoryData<string, string, string> BinaryDrivers => DriverCases(binary: true);
     public static TheoryData<string, string, string> PlainDrivers => DriverCases(binary: false);
     public static TheoryData<string, string> SafeBinaryFiles => SafeCases();

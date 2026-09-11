@@ -12,7 +12,7 @@ namespace CodingAgent.UnitTests;
 public sealed class GitAttributeFilenameCaseTests(ITestOutputHelper output)
 {
     private const string Driver = "round615-denied-driver";
-    private const string Pattern = "(^|[[:space:]])[-!]?(filter|merge)(=[^[:space:]]+)?([[:space:]]|$)";
+    private const string Pattern = "(^|[[:space:]])[-!]?(filter|merge)(=|[[:space:]]|$)";
     private static readonly string[] OriginalPathspecs = [".gitattributes", ":(glob)**/.gitattributes"];
     private static readonly string[] CaseInsensitivePathspecs = [":(icase).gitattributes", ":(glob,icase)**/.gitattributes"];
     public static TheoryData<string, string, string> Drivers => DriverCases();
