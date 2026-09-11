@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.RegularExpressions;
 using CodingAgent.Application.Abstractions;
 using CodingAgent.Application.Configuration;
@@ -1148,7 +1149,10 @@ public sealed class GitTool : IGitTool
             return Rejected($"Git attributes 文件不能是符号链接：{path}", "safety-check");
         if (info.Length > _options.MaxIndexFileBytes)
             return Rejected($"Git attributes 文件超过安全扫描上限：{path}", "safety-check");
-        foreach (var line in File.ReadLines(path))
+        // Git reads attribute rules as bytes, not BOM-selected UTF-16/32 text.
+        // Preserve ASCII rule tokens even after a misleading encoding preamble.
+        using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
+        while (reader.ReadLine() is { } line)
         {
             var trimmed = line.TrimStart();
             if (trimmed.Length == 0 || trimmed.StartsWith('#')) continue;
