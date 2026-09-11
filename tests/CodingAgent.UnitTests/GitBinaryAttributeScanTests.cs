@@ -153,7 +153,7 @@ public sealed class GitBinaryAttributeScanTests
             Assert.Equal(9, command.Arguments.Count);
             Assert.Equal("grep", command.Arguments[0]);
             Assert.Contains(command.Arguments[1], new[] { "-I", "-a" });
-            Assert.Equal(new[] { "-n", "-E", Pattern, "HEAD", "--", ".gitattributes", ":(glob)**/.gitattributes" },
+            Assert.Equal(new[] { "-n", "-E", Pattern, "HEAD", "--", ":(icase).gitattributes", ":(glob,icase)**/.gitattributes" },
                 command.Arguments.Skip(2));
             // The only adapter substitution is the input source: the same bytes are
             // read through --no-index rather than installing a HEAD blob/repository.

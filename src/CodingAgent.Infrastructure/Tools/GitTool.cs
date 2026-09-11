@@ -136,11 +136,13 @@ public sealed class GitTool : IGitTool
             // 从 HEAD 的 blob 直接 grep 所有 .gitattributes；git grep <tree> 不进行 checkout/clean/smudge。
             // Attribute parsing can honor a driver in NUL-bearing bytes. Never skip
             // such blobs as binary: a no-match result is safety admission evidence.
+            // Case-variant attribute names can be active on case-insensitive
+            // worktrees even when the current worktree has no such file.
             var grep = await _shell.ExecuteAsync(CreateCommand(repositoryRoot,
             [
                 "grep", "-a", "-n", "-E",
                 "(^|[[:space:]])[-!]?(filter|merge)(=[^[:space:]]+)?([[:space:]]|$)",
-                "HEAD", "--", ".gitattributes", ":(glob)**/.gitattributes"
+                "HEAD", "--", ":(icase).gitattributes", ":(glob,icase)**/.gitattributes"
             ]), cancellationToken);
             if (grep.ExitCode == 1)
                 return Succeeded("repository-safety-check");
