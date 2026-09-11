@@ -98,6 +98,42 @@ public sealed class OpenAIOptions
                 $"OpenAI:{nameof(RetryMaxDelaySeconds)} must provide at least as much delay as " +
                 $"OpenAI:{nameof(RetryBaseDelayMilliseconds)}.");
         }
+
+        ValidatePreferredModels(PreferredPlanningModels, nameof(PreferredPlanningModels));
+        ValidatePreferredModels(PreferredCodingModels, nameof(PreferredCodingModels));
+        ValidatePreferredModels(PreferredReviewModels, nameof(PreferredReviewModels));
+    }
+
+    private static void ValidatePreferredModels(IReadOnlyList<string>? models, string propertyName)
+    {
+        if (models is null)
+        {
+            throw new ArgumentException($"OpenAI:{propertyName} must be a non-null list.", propertyName);
+        }
+
+        if (models.Count > MaximumModelCatalogEntries)
+        {
+            throw new ArgumentException(
+                $"OpenAI:{propertyName} must contain at most {MaximumModelCatalogEntries} entries.", propertyName);
+        }
+
+        var identities = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var model in models)
+        {
+            if (string.IsNullOrWhiteSpace(model) || model.Length > MaximumModelIdCharacters)
+            {
+                throw new ArgumentException(
+                    $"OpenAI:{propertyName} entries must be nonblank and at most {MaximumModelIdCharacters} characters.",
+                    propertyName);
+            }
+
+            // Match router lookup identity without rewriting caller-owned preferences.
+            if (!identities.Add(model.Trim()))
+            {
+                throw new ArgumentException(
+                    $"OpenAI:{propertyName} entries must be unique after trimming, ignoring case.", propertyName);
+            }
+        }
     }
 
     public void ValidateEndpoint() => OpenAIEndpointPolicy.Resolve(Endpoint);
