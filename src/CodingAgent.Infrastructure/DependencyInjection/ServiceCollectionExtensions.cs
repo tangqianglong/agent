@@ -152,7 +152,7 @@ public static class ServiceCollectionExtensions
         services.AddTransient<IAgentOrchestrator, AgentOrchestrator>();
 
         services.AddSingleton<IProjectIndexer, ProjectIndexer>();
-        services.AddSingleton<IProjectMemory, InMemoryProjectMemory>();
+        services.AddScoped<IProjectMemory, InMemoryProjectMemory>();
         services.AddSingleton<IConversationMemory, InMemoryConversationMemory>();
         services.AddSingleton<IProjectPathValidator, ProjectPathValidator>();
         services.AddSingleton<IProjectLockProvider, ProjectLockProvider>();

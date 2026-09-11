@@ -4,13 +4,47 @@ using CodingAgent.Domain.Models;
 
 namespace CodingAgent.Infrastructure.Memory;
 
-public sealed class InMemoryProjectMemory : IProjectMemory
+// Project indexes belong to one run/request scope, not the lifetime of the host.
+public sealed class InMemoryProjectMemory : IProjectMemory, IDisposable
 {
-    private readonly ConcurrentDictionary<string, ProjectIndex> _indexes = new(StringComparer.OrdinalIgnoreCase);
+    private readonly object _syncRoot = new();
+    private readonly Dictionary<string, ProjectIndex> _indexes = new(StringComparer.OrdinalIgnoreCase);
+    private bool _disposed;
+
     public Task SetAsync(string projectPath, ProjectIndex index, CancellationToken cancellationToken)
-    { cancellationToken.ThrowIfCancellationRequested(); _indexes[Path.GetFullPath(projectPath)] = index; return Task.CompletedTask; }
+    {
+        lock (_syncRoot)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            cancellationToken.ThrowIfCancellationRequested();
+            _indexes[Path.GetFullPath(projectPath)] = index;
+            return Task.CompletedTask;
+        }
+    }
+
     public Task<ProjectIndex?> GetAsync(string projectPath, CancellationToken cancellationToken)
-    { cancellationToken.ThrowIfCancellationRequested(); _indexes.TryGetValue(Path.GetFullPath(projectPath), out var value); return Task.FromResult(value); }
+    {
+        lock (_syncRoot)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            cancellationToken.ThrowIfCancellationRequested();
+            _indexes.TryGetValue(Path.GetFullPath(projectPath), out var value);
+            return Task.FromResult(value);
+        }
+    }
+
+    public void Dispose()
+    {
+        lock (_syncRoot)
+        {
+            if (_disposed)
+                return;
+
+            _disposed = true;
+            // Revoke admission and release source graphs atomically; late writes cannot repopulate the store.
+            _indexes.Clear();
+        }
+    }
 }
 
 public sealed class InMemoryConversationMemory : IConversationMemory
