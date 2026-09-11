@@ -182,6 +182,8 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
     private readonly object _contextSync = new();
     private readonly Dictionary<string, AgentKernelInstance> _contexts =
         new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TaskCompletionSource<AgentKernelInstance>> _pendingCreations =
+        new(StringComparer.OrdinalIgnoreCase);
     private bool _disposed;
 
     public AgentChatCompletionProvider(
@@ -248,10 +250,14 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
         IReadOnlyCollection<string> excludedModelIds,
         CancellationToken cancellationToken)
     {
+        // A live catalog owns cancellation reporting, including its original exception.
+        // Closed providers must still reject admission before invoking that catalog.
+        ThrowIfUnavailable(cancellationToken, checkLiveCancellation: false);
         IReadOnlyList<OpenAIModelRouter.Candidate> route;
         try
         {
             var catalog = await _modelCatalog.GetModelsAsync(cancellationToken);
+            ThrowIfUnavailable(cancellationToken);
             route = OpenAIModelRouter.Route(_options, catalog.Models, request);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -262,6 +268,7 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
             !string.IsNullOrWhiteSpace(_options.ModelId) &&
             ex is HttpRequestException or InvalidDataException or JsonException or TaskCanceledException or TimeoutException)
         {
+            ThrowIfUnavailable(cancellationToken);
             route =
             [
                 new OpenAIModelRouter.Candidate(
@@ -276,6 +283,7 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
                 _options.ModelId.Trim()));
         }
 
+        ThrowIfUnavailable(cancellationToken);
         var excluded = excludedModelIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
         var candidate = route.FirstOrDefault(item => !excluded.Contains(item.ModelId));
         if (candidate is null)
@@ -285,6 +293,7 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
         }
 
         var selected = await GetPinnedAsync(candidate.ModelId, candidate.Reason, cancellationToken);
+        ThrowIfUnavailable(cancellationToken);
         TryLog(() => _logger.LogInformation(
             "Agent model route: purpose={Purpose}, responseType={ResponseType}, promptCharacters={PromptCharacters}, model={ModelId}, reason={SelectionReason}, excluded={ExcludedCount}.",
             request.Purpose,
@@ -293,7 +302,7 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
             selected.ModelId,
             selected.SelectionReason,
             excluded.Count));
-        cancellationToken.ThrowIfCancellationRequested();
+        ThrowIfUnavailable(cancellationToken);
         return selected;
     }
 
@@ -315,13 +324,18 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
             nameof(selectionReason));
         var cacheKey = $"{_endpoint.EndpointFingerprint}:{normalizedModelId}";
 
-        AgentKernelInstance instance;
+        TaskCompletionSource<AgentKernelInstance> pending;
+        var ownsCreation = false;
         lock (_contextSync)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             ObjectDisposedException.ThrowIf(_disposed, this);
-            if (!_contexts.TryGetValue(cacheKey, out instance!))
+            if (_contexts.TryGetValue(cacheKey, out var cached))
+                return Task.FromResult(cached.Context with { SelectionReason = normalizedSelectionReason });
+
+            if (!_pendingCreations.TryGetValue(cacheKey, out pending!))
             {
-                if (_contexts.Count >= _maximumCachedModelClients)
+                if (_contexts.Count + _pendingCreations.Count >= _maximumCachedModelClients)
                 {
                     throw new InvalidOperationException(
                         $"The process-scoped OpenAI model client cache reached its configured " +
@@ -329,12 +343,67 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
                         "refusing to create another provider transport. Roll the Worker after reviewing the model routing change.");
                 }
 
-                instance = _kernelFactory.Create(normalizedModelId, normalizedSelectionReason);
-                _contexts.Add(cacheKey, instance);
+                pending = new(TaskCreationOptions.RunContinuationsAsynchronously);
+                _pendingCreations.Add(cacheKey, pending);
+                ownsCreation = true;
             }
         }
 
-        return Task.FromResult(instance.Context with { SelectionReason = normalizedSelectionReason });
+        // Register this caller's wait before invoking external synchronous code. Shared creation
+        // belongs to the provider; cancelling one caller must not cancel another caller's client.
+        var result = AwaitCreationAsync(pending.Task, normalizedSelectionReason, cancellationToken);
+        if (ownsCreation)
+            CreatePending(cacheKey, normalizedModelId, normalizedSelectionReason, pending);
+        return result;
+    }
+
+    private async Task<AgentChatCompletionContext> AwaitCreationAsync(
+        Task<AgentKernelInstance> creation,
+        string selectionReason,
+        CancellationToken cancellationToken)
+    {
+        var instance = await creation.WaitAsync(cancellationToken).ConfigureAwait(false);
+        ThrowIfUnavailable(cancellationToken);
+        return instance.Context with { SelectionReason = selectionReason };
+    }
+
+    private void CreatePending(
+        string cacheKey,
+        string modelId,
+        string selectionReason,
+        TaskCompletionSource<AgentKernelInstance> pending)
+    {
+        AgentKernelInstance instance;
+        try
+        {
+            // Never hold the cache lock across a factory callback. Its synchronous API cannot
+            // be forcibly cancelled, but it must not block shutdown or unrelated cache access.
+            instance = _kernelFactory.Create(modelId, selectionReason);
+        }
+        catch (Exception ex)
+        {
+            lock (_contextSync)
+            {
+                _pendingCreations.Remove(cacheKey);
+                RejectCreation(pending, ex);
+            }
+            return;
+        }
+
+        lock (_contextSync)
+        {
+            if (!_disposed)
+            {
+                _pendingCreations.Remove(cacheKey);
+                _contexts.Add(cacheKey, instance);
+                pending.TrySetResult(instance);
+                return;
+            }
+        }
+
+        // Shutdown already rejected the shared completion. This late transport was never
+        // published, so the creating path alone owns cleanup, outside the cache lock.
+        DisposeTransport(instance);
     }
 
     public void Dispose()
@@ -347,20 +416,44 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
             _disposed = true;
             instances = [.. _contexts.Values];
             _contexts.Clear();
+            foreach (var pending in _pendingCreations.Values)
+                RejectCreation(pending, new ObjectDisposedException(nameof(AgentChatCompletionProvider)));
+            _pendingCreations.Clear();
         }
 
         foreach (var instance in instances)
+            DisposeTransport(instance);
+    }
+
+    private void ThrowIfUnavailable(CancellationToken cancellationToken, bool checkLiveCancellation = true)
+    {
+        lock (_contextSync)
         {
-            try
-            {
-                instance.TransportLifetime.Dispose();
-            }
-            catch (Exception ex)
-            {
-                TryLog(() => _logger.LogWarning(
-                    ex,
-                    "OpenAI model client transport disposal failed during provider shutdown."));
-            }
+            if (checkLiveCancellation || _disposed)
+                cancellationToken.ThrowIfCancellationRequested();
+            ObjectDisposedException.ThrowIf(_disposed, this);
+        }
+    }
+
+    private static void RejectCreation(TaskCompletionSource<AgentKernelInstance> pending, Exception error)
+    {
+        pending.TrySetException(error);
+        // Every waiter might have cancelled. Observe the provider-owned fault independently
+        // while preserving its original exception for any remaining shared waiters.
+        _ = pending.Task.Exception;
+    }
+
+    private void DisposeTransport(AgentKernelInstance instance)
+    {
+        try
+        {
+            instance.TransportLifetime.Dispose();
+        }
+        catch (Exception ex)
+        {
+            TryLog(() => _logger.LogWarning(
+                ex,
+                "OpenAI model client transport disposal failed during provider shutdown."));
         }
     }
 
