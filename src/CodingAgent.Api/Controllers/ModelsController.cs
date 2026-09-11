@@ -27,7 +27,15 @@ public sealed class ModelsController(
                                    or TimeoutException
                                    || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))
         {
-            logger.LogWarning(ex, "Unable to retrieve the configured provider model catalog.");
+            try
+            {
+                logger.LogWarning(ex, "Unable to retrieve the configured provider model catalog.");
+            }
+            catch (Exception)
+            {
+                // Best-effort diagnostics must not replace this already-classified dependency response.
+                // Never retry or report a logging failure through the same failing diagnostic path.
+            }
             return StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
             {
                 Title = "模型列表暂时不可用",
