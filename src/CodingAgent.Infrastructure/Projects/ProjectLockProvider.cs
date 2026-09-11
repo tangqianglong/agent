@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using CodingAgent.Application.Abstractions;
 using CodingAgent.Application.Configuration;
 
@@ -13,7 +12,8 @@ public sealed class ProjectLockProvider : IProjectLockProvider
 {
     private readonly IGitTool? _gitTool;
     private readonly SourceMutationLockIdentityMode _identityMode;
-    private readonly ConcurrentDictionary<string, SemaphoreSlim> _locks = new(StringComparer.Ordinal);
+    private readonly object _sync = new();
+    private readonly Dictionary<string, LockEntry> _locks = new(StringComparer.Ordinal);
 
     public ProjectLockProvider(IGitTool? gitTool = null)
         : this(new SourceMutationLockOptions(), gitTool) { }
@@ -51,9 +51,29 @@ public sealed class ProjectLockProvider : IProjectLockProvider
                 $"Unsupported source mutation lock identity mode '{_identityMode}'.")
         };
 
-        var gate = _locks.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken);
-        return new Releaser(gate);
+        LockEntry entry;
+        lock (_sync)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!_locks.TryGetValue(key, out entry!))
+            {
+                entry = new LockEntry();
+                _locks.Add(key, entry);
+            }
+            // Register before waiting, so a releasing holder cannot retire a queued caller's gate.
+            entry.References = checked(entry.References + 1);
+        }
+
+        try
+        {
+            await entry.Gate.WaitAsync(cancellationToken);
+        }
+        catch
+        {
+            ReleaseReference(key, entry, acquired: false);
+            throw;
+        }
+        return new Releaser(this, key, entry);
     }
 
     private async Task<string> ResolvePathKeyAsync(
@@ -77,7 +97,29 @@ public sealed class ProjectLockProvider : IProjectLockProvider
         return OperatingSystem.IsWindows() ? normalized.ToUpperInvariant() : normalized;
     }
 
-    private sealed class Releaser(SemaphoreSlim gate) : IProjectLockLease
+    private void ReleaseReference(string key, LockEntry entry, bool acquired)
+    {
+        lock (_sync)
+        {
+            if (acquired)
+                entry.Gate.Release();
+            if (--entry.References == 0)
+            {
+                // No holder, waiter or in-flight acquisition can still use this semaphore.
+                // Removal and new admissions share the lock: the identity never has two live gates.
+                _locks.Remove(key);
+                entry.Gate.Dispose();
+            }
+        }
+    }
+
+    private sealed class LockEntry
+    {
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public int References { get; set; }
+    }
+
+    private sealed class Releaser(ProjectLockProvider owner, string key, LockEntry entry) : IProjectLockLease
     {
         private int _released;
 
@@ -94,7 +136,7 @@ public sealed class ProjectLockProvider : IProjectLockProvider
         public ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _released, 1) == 0)
-                gate.Release();
+                owner.ReleaseReference(key, entry, acquired: true);
             return ValueTask.CompletedTask;
         }
     }
