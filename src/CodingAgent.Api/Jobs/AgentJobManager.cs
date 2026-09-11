@@ -44,6 +44,7 @@ public sealed class AgentJobManager : BackgroundService
     private readonly SemaphoreSlim _submissionLock = new(1, 1);
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<AgentJobManager> _logger;
+    private int _leaseHeartbeatDiagnosticActive;
     private readonly IAgentJobStore _store;
     private readonly AgentJobOptions _options;
     private readonly SourceMutationLockOptions _sourceMutationLockOptions;
@@ -6003,6 +6004,7 @@ public sealed class AgentJobManager : BackgroundService
         {
             await Task.Delay(_leaseHeartbeat, cancellationToken);
             AgentJobLeaseRenewalStatus renewal;
+            Exception? renewalFailure = null;
             try
             {
                 renewal = await _store.RenewLeaseAsync(
@@ -6018,32 +6020,73 @@ public sealed class AgentJobManager : BackgroundService
             }
             catch (Exception exception)
             {
-                _logger.LogError(exception, "Lease heartbeat failed for agent job {JobId}", state.Job.JobId);
+                renewalFailure = exception;
                 renewal = AgentJobLeaseRenewalStatus.Lost;
             }
 
             if (renewal == AgentJobLeaseRenewalStatus.Renewed) continue;
-            var currentLease = state.Lease;
-            if (currentLease is null ||
-                currentLease.FencingToken != lease.FencingToken ||
-                !string.Equals(currentLease.LeaseOwner, lease.LeaseOwner, StringComparison.Ordinal))
-                return;
+            try
+            {
+                var currentLease = state.Lease;
+                if (currentLease is null ||
+                    currentLease.FencingToken != lease.FencingToken ||
+                    !string.Equals(currentLease.LeaseOwner, lease.LeaseOwner, StringComparison.Ordinal))
+                    return;
 
-            if (renewal == AgentJobLeaseRenewalStatus.CancellationRequested)
-            {
-                lock (state.SyncRoot) state.Job.CancellationRequested = true;
-                state.Cancellation.Cancel();
-                if (deferCancellationUntilSourceIntegration)
-                    continue;
+                if (renewal == AgentJobLeaseRenewalStatus.CancellationRequested)
+                {
+                    lock (state.SyncRoot) state.Job.CancellationRequested = true;
+                    state.Cancellation.Cancel();
+                    if (deferCancellationUntilSourceIntegration)
+                        continue;
+                }
+                else
+                {
+                    Interlocked.Exchange(ref state.LeaseLost, 1);
+                    state.TryClearLease(lease);
+                    state.Cancellation.Cancel();
+                }
+                return;
             }
-            else
+            finally
             {
-                Interlocked.Exchange(ref state.LeaseLost, 1);
-                state.TryClearLease(lease);
-                state.Cancellation.Cancel();
+                // Fencing and cancellation are authoritative. Diagnostic providers must neither
+                // suppress lease loss nor participate in heartbeat/worker settlement.
+                if (renewalFailure is not null)
+                    QueueLeaseHeartbeatFailure(state.Job.JobId, renewalFailure);
             }
-            return;
         }
+    }
+
+    private void QueueLeaseHeartbeatFailure(Guid jobId, Exception exception)
+    {
+        // Capacity spans every run/decision heartbeat on this manager, not each failed lease.
+        if (Interlocked.CompareExchange(ref _leaseHeartbeatDiagnosticActive, 1, 0) != 0) return;
+        try
+        {
+            if (ThreadPool.UnsafeQueueUserWorkItem(static state =>
+            {
+                try
+                {
+                    state.Owner._logger.LogError(
+                        state.Exception, "Lease heartbeat failed for agent job {JobId}", state.JobId);
+                }
+                catch
+                {
+                    // Best-effort diagnostics: no recursive logging or substituted lease outcome.
+                }
+                finally
+                {
+                    // A blocked provider retains the slot until its physical callback returns.
+                    Volatile.Write(ref state.Owner._leaseHeartbeatDiagnosticActive, 0);
+                }
+            }, (Owner: this, JobId: jobId, Exception: exception), preferLocal: false)) return;
+        }
+        catch
+        {
+            // Scheduler rejection drops the diagnostic; never fall back to inline logging.
+        }
+        Volatile.Write(ref _leaseHeartbeatDiagnosticActive, 0);
     }
 
     private async Task RequeueInterruptedJobAsync(ManagedJob state)
