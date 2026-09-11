@@ -931,8 +931,10 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
             await _commandGate.WaitAsync(linkedCancellation.Token);
             gateHeld = true;
             ThrowIfNotActive();
+            cancellationToken.ThrowIfCancellationRequested();
             await _session.ProbeOwnershipAsync(probeInterruption.Token);
             ThrowIfNotActive();
+            cancellationToken.ThrowIfCancellationRequested();
         }
         catch (OperationCanceledException exception) when (_operationalLifetime.IsCancellationRequested)
         {
@@ -999,6 +1001,11 @@ internal sealed class SqlServerProjectLockLease : IProjectLockLease
 
             pendingFailure.Throw();
         }
+
+        // Gate release is an external boundary too. Preserve recorded failures above,
+        // then reject state/caller changes observed before returning verification success.
+        ThrowIfNotActive();
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     public ValueTask DisposeAsync()
