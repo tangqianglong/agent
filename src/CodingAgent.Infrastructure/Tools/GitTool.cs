@@ -134,9 +134,11 @@ public sealed class GitTool : IGitTool
             if (infoCheck is not null) return infoCheck;
 
             // 从 HEAD 的 blob 直接 grep 所有 .gitattributes；git grep <tree> 不进行 checkout/clean/smudge。
+            // Attribute parsing can honor a driver in NUL-bearing bytes. Never skip
+            // such blobs as binary: a no-match result is safety admission evidence.
             var grep = await _shell.ExecuteAsync(CreateCommand(repositoryRoot,
             [
-                "grep", "-I", "-n", "-E",
+                "grep", "-a", "-n", "-E",
                 "(^|[[:space:]])[-!]?(filter|merge)(=[^[:space:]]+)?([[:space:]]|$)",
                 "HEAD", "--", ".gitattributes", ":(glob)**/.gitattributes"
             ]), cancellationToken);
