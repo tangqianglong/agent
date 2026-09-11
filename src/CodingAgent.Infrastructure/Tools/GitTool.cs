@@ -1094,6 +1094,11 @@ public sealed class GitTool : IGitTool
         if (!result.IsSuccess) return result;
 
         const string invalidResult = "git check-attr 返回了不完整或不匹配的结果，拒绝执行可能触发外部驱动器的提交。";
+        // Git can return exit 0 and unspecified attributes after a read failure.
+        // Diagnostics or missing capture evidence must never authorize mutation.
+        if (result.ExitCode != 0 || result.StandardError != string.Empty || result.StandardOutput is null)
+            return Rejected(invalidResult);
+
         // Bounded process capture can succeed with truncated diagnostic text. Require
         // the complete NUL protocol, including its terminator, not merely triples.
         var fields = result.StandardOutput.Split('\0', StringSplitOptions.None);
