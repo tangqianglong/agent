@@ -752,12 +752,15 @@ public sealed class GitTool : IGitTool
         var result = await _shell.ExecuteAsync(
             CreateCommand(canonicalRepositoryRoot, ["worktree", "list", "--porcelain", "-z"]),
             cancellationToken);
-        if (!result.IsSuccess)
+        if (result is null || result.Status != CommandExecutionStatus.Succeeded || result.ExitCode != 0 ||
+            result.StandardOutput is null || result.StandardError != string.Empty)
         {
             return new GitWorktreeInspectionResult
             {
                 Status = GitInspectionStatus.Failed,
-                StandardError = result.StandardError
+                StandardError = string.IsNullOrWhiteSpace(result?.StandardError)
+                    ? "Git worktree inspection did not return clean successful evidence."
+                    : result.StandardError
             };
         }
 
@@ -923,6 +926,11 @@ public sealed class GitTool : IGitTool
         string porcelain,
         string expectedWorktreePath)
     {
+        if (porcelain.Length == 0 || !porcelain.EndsWith("\0\0", StringComparison.Ordinal))
+            return WorktreeRegistrationParseResult.Invalid;
+
+        var seenPaths = new HashSet<string>(
+            OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         string? path = null;
         string? head = null;
         string? branch = null;
@@ -934,8 +942,8 @@ public sealed class GitTool : IGitTool
 
         bool CompleteRecord()
         {
-            if (path is null)
-                return head is null && branch is null && !isBare && !isDetached && !isLocked && !isPrunable;
+            if (path is null) return false;
+            if (isBare && (head is not null || branch is not null || isDetached)) return false;
             if (!isBare && (head is null || !IsFullObjectId(head))) return false;
             if (branch is not null && (!IsSafeReferenceName(branch) || isDetached || isBare)) return false;
             if (!isBare && branch is null && !isDetached) return false;
@@ -943,13 +951,15 @@ public sealed class GitTool : IGitTool
             string canonicalPath;
             try
             {
-                canonicalPath = Path.GetFullPath(path);
+                if (!Path.IsPathFullyQualified(path)) return false;
+                canonicalPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
             }
             catch (Exception exception) when (exception is ArgumentException or NotSupportedException or PathTooLongException)
             {
                 return false;
             }
 
+            if (!seenPaths.Add(canonicalPath)) return false;
             if (PathEquals(canonicalPath, expectedWorktreePath))
             {
                 if (match is not null) return false;
@@ -975,8 +985,11 @@ public sealed class GitTool : IGitTool
             return true;
         }
 
-        foreach (var field in porcelain.Split('\0', StringSplitOptions.None))
+        var fields = porcelain.Split('\0', StringSplitOptions.None);
+        // The final split item is a sentinel after the last NUL, not another empty record.
+        for (var index = 0; index < fields.Length - 1; index++)
         {
+            var field = fields[index];
             if (field.Length == 0)
             {
                 if (!CompleteRecord()) return WorktreeRegistrationParseResult.Invalid;
@@ -984,7 +997,7 @@ public sealed class GitTool : IGitTool
             }
             if (field.StartsWith("worktree ", StringComparison.Ordinal))
             {
-                if (path is not null && !CompleteRecord()) return WorktreeRegistrationParseResult.Invalid;
+                if (path is not null) return WorktreeRegistrationParseResult.Invalid;
                 path = field[9..];
                 if (string.IsNullOrWhiteSpace(path)) return WorktreeRegistrationParseResult.Invalid;
             }
@@ -1024,7 +1037,7 @@ public sealed class GitTool : IGitTool
             }
         }
 
-        return path is null || CompleteRecord()
+        return path is null && seenPaths.Count > 0
             ? new WorktreeRegistrationParseResult(true, match)
             : WorktreeRegistrationParseResult.Invalid;
     }
