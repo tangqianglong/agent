@@ -148,7 +148,10 @@ public sealed class GitTool : IGitTool
                 "(^|[[:space:]])[-!]?(filter|merge)(=|[[:space:]]|$)",
                 "HEAD", "--", ":(icase).gitattributes", ":(glob,icase)**/.gitattributes"
             ]), cancellationToken);
-            if (grep.ExitCode == 1)
+            // Exit 1 alone is not proof of no matches: native Git can report
+            // unreadable input on stderr and still exit 1. Require complete evidence.
+            if (grep.Status == CommandExecutionStatus.Failed && grep.ExitCode == 1 &&
+                grep.StandardOutput == string.Empty && grep.StandardError == string.Empty)
                 return Succeeded("repository-safety-check");
             if (grep.IsSuccess)
                 return Rejected("仓库提交中包含 Git filter 或 merge driver 属性；为避免 checkout/cherry-pick 启动宿主进程，已拒绝执行。", "safety-check");
