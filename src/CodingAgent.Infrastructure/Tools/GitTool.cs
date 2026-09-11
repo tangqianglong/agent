@@ -210,7 +210,9 @@ public sealed class GitTool : IGitTool
     {
         if (!IsSafeRevision(revision)) return null;
         var result = await _shell.ExecuteAsync(
-            CreateCommand(projectPath, ["show", "-s", "--format=%B", revision]),
+            // Use the already authorized log capability; show is intentionally not allowed.
+            // Bound the read to this revision and keep it separate from path arguments.
+            CreateCommand(projectPath, ["log", "-1", "--format=%B", revision, "--"]),
             cancellationToken);
         return result.IsSuccess ? NormalizeCommitMessageOutput(result.StandardOutput) : null;
     }
