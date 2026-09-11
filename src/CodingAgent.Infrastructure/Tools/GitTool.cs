@@ -107,9 +107,13 @@ public sealed class GitTool : IGitTool
             var markerInHead = await _shell.ExecuteAsync(
                 CreateCommand(repositoryRoot, ["ls-tree", "-z", "--name-only", "HEAD", "--", WorkspaceMarkerLiteralPathspec]),
                 cancellationToken);
-            if (!markerInHead.IsSuccess)
+            cancellationToken.ThrowIfCancellationRequested();
+            if (markerInHead is { IsSuccess: false })
                 return markerInHead;
-            if (!string.IsNullOrEmpty(markerInHead.StandardOutput))
+            // Missing/diagnostic output is not proof that the reserved marker is absent.
+            if (markerInHead is not { Status: CommandExecutionStatus.Succeeded, ExitCode: 0, StandardOutput: { }, StandardError: "" })
+                return Rejected("Git 未返回可信的保留 marker 检查结果，无法完成安全扫描。", "safety-check");
+            if (markerInHead.StandardOutput.Length != 0)
             {
                 return Rejected(
                     $"仓库 HEAD 使用了 Agent 保留的工作区 marker 名称：{WorkspaceMarkerStore.FileName}",
@@ -137,12 +141,16 @@ public sealed class GitTool : IGitTool
             // Case-variant attribute names can be active on case-insensitive
             // worktrees even when the current worktree has no such file.
             // Any driver assignment is unsafe regardless of its value.
+            cancellationToken.ThrowIfCancellationRequested();
             var grep = await _shell.ExecuteAsync(CreateCommand(repositoryRoot,
             [
                 "grep", "-a", "-n", "-E",
                 "(^|[[:space:]])[-!]?(filter|merge)(=|[[:space:]]|$)",
                 "HEAD", "--", ":(icase).gitattributes", ":(glob,icase)**/.gitattributes"
             ]), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (grep is null)
+                return Rejected("Git 未返回 attributes 检查结果，无法完成安全扫描。", "safety-check");
             // Exit 1 alone is not proof of no matches: native Git can report
             // unreadable input on stderr and still exit 1. Require complete evidence.
             if (grep.Status == CommandExecutionStatus.Failed && grep.ExitCode == 1 &&
