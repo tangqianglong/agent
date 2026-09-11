@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace CodingAgent.Infrastructure.Execution;
 
 /// <summary>
@@ -14,7 +16,11 @@ internal static class CommandArgumentPolicy
     public const int MaximumFormattedArgumentCharacters =
         MaximumAggregateArgumentCharacters + (MaximumArgumentCount * 3) - 1;
 
-    public static bool TryValidate(IReadOnlyList<string>? arguments, out string error)
+    public static bool TryValidate(IReadOnlyList<string>? arguments, out string error) =>
+        TryValidate(arguments, requireCanonicalUnicode: true, out error);
+
+    private static bool TryValidate(
+        IReadOnlyList<string>? arguments, bool requireCanonicalUnicode, out string error)
     {
         if (arguments is null)
         {
@@ -54,6 +60,13 @@ internal static class CommandArgumentPolicy
                     $"{MaximumAggregateArgumentCharacters} characters.";
                 return false;
             }
+
+            if (!IsAdmissibleUnicode(argument, requireCanonicalUnicode))
+            {
+                error = $"Command argument at index {index} must be well-formed Unicode" +
+                    (requireCanonicalUnicode ? " in NFC." : ".");
+                return false;
+            }
         }
 
         error = string.Empty;
@@ -66,7 +79,19 @@ internal static class CommandArgumentPolicy
             throw new ArgumentException(error, parameterName);
     }
 
-    public static bool TryValidateFormatted(string? arguments, out string error)
+    // Raw process transport does not create a durable identity. It must preserve
+    // well-formed, non-NFC filenames used by internal Git evidence probes.
+    public static void EnsureProcessTransportValid(IReadOnlyList<string>? arguments, string parameterName)
+    {
+        if (!TryValidate(arguments, requireCanonicalUnicode: false, out var error))
+            throw new ArgumentException(error, parameterName);
+    }
+
+    public static bool TryValidateFormatted(string? arguments, out string error) =>
+        TryValidateFormatted(arguments, requireCanonicalUnicode: true, out error);
+
+    private static bool TryValidateFormatted(
+        string? arguments, bool requireCanonicalUnicode, out string error)
     {
         if (arguments is null)
         {
@@ -82,8 +107,45 @@ internal static class CommandArgumentPolicy
             return false;
         }
 
+        if (!IsAdmissibleUnicode(arguments, requireCanonicalUnicode))
+        {
+            error = "Formatted command arguments must be well-formed Unicode" +
+                (requireCanonicalUnicode ? " in NFC." : ".");
+            return false;
+        }
+
         error = string.Empty;
         return true;
+    }
+
+    private static bool IsAdmissibleUnicode(string value, bool requireCanonicalUnicode)
+    {
+        // Check UTF16 explicitly even when globalization-invariant mode is enabled.
+        for (var index = 0; index < value.Length; index++)
+        {
+            if (!char.IsSurrogate(value[index])) continue;
+            if (!char.IsHighSurrogate(value[index]) || index + 1 == value.Length ||
+                !char.IsLowSurrogate(value[++index]))
+                return false;
+        }
+
+        if (!requireCanonicalUnicode) return true;
+        try
+        {
+            // Identities normalize strings to NFC; commands must not be silently
+            // rewritten or admitted as aliases of an already approved command.
+            return value.IsNormalized(NormalizationForm.FormC);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    public static void EnsureFormattedProcessTransportValid(string? arguments, string parameterName)
+    {
+        if (!TryValidateFormatted(arguments, requireCanonicalUnicode: false, out var error))
+            throw new ArgumentException(error, parameterName);
     }
 
     public static void EnsureFormattedValid(string? arguments, string parameterName)

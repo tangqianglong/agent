@@ -89,11 +89,11 @@ internal sealed class ProcessRunner : IProcessRunner
     {
         ArgumentNullException.ThrowIfNull(invocation);
         ArgumentNullException.ThrowIfNull(logicalCommand);
-        CommandArgumentPolicy.EnsureValid(logicalCommand.Arguments, "logicalCommand.Arguments");
-        CommandArgumentPolicy.EnsureValid(invocation.Arguments, "invocation.Arguments");
+        CommandArgumentPolicy.EnsureProcessTransportValid(logicalCommand.Arguments, "logicalCommand.Arguments");
+        CommandArgumentPolicy.EnsureProcessTransportValid(invocation.Arguments, "invocation.Arguments");
 
         var executable = Path.GetFileNameWithoutExtension(logicalCommand.FileName);
-        var argumentsText = CommandDisplay.FormatArguments(logicalCommand.Arguments);
+        var argumentsText = CommandDisplay.FormatProcessArguments(logicalCommand.Arguments);
         var start = Stopwatch.GetTimestamp();
         var commandTimeout = logicalCommand.Timeout ?? _defaultCommandTimeout;
         // Reject invalid or unbounded timeouts before any child can perform a side effect.
@@ -539,11 +539,20 @@ internal static class CommandDisplay
     public static string FormatArguments(IReadOnlyList<string> arguments)
     {
         CommandArgumentPolicy.EnsureValid(arguments, nameof(arguments));
-        var formatted = string.Join(
-            ' ',
-            arguments.Select(value => value.Any(char.IsWhiteSpace) ? $"\"{value}\"" : value));
+        var formatted = FormatArgumentText(arguments);
         CommandArgumentPolicy.EnsureFormattedValid(formatted, nameof(arguments));
         return formatted;
     }
-}
 
+    public static string FormatProcessArguments(IReadOnlyList<string> arguments)
+    {
+        CommandArgumentPolicy.EnsureProcessTransportValid(arguments, nameof(arguments));
+        var formatted = FormatArgumentText(arguments);
+        CommandArgumentPolicy.EnsureFormattedProcessTransportValid(formatted, nameof(arguments));
+        return formatted;
+    }
+
+    private static string FormatArgumentText(IReadOnlyList<string> arguments) => string.Join(
+        ' ',
+        arguments.Select(value => value.Any(char.IsWhiteSpace) ? $"\"{value}\"" : value));
+}

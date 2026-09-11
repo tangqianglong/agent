@@ -692,6 +692,86 @@ public sealed class DurableCommandApprovalFlowTests
         Assert.Equal(0, resolver.CallCount);
     }
 
+    [Theory]
+    [MemberData(nameof(CommandArgumentUnicodeBoundaryTests.UnsafeCases), MemberType = typeof(CommandArgumentUnicodeBoundaryTests))]
+    public async Task UnicodeIdentity_RejectsCanonicalAliasBeforeJournalAndResolver(int caseId)
+    {
+        var argument = CommandArgumentUnicodeBoundaryTests.UnsafeArgument(caseId);
+        var alias = CommandArgumentUnicodeBoundaryTests.CanonicalAlias(argument);
+        var policy = CommandArgumentUnicodeBoundaryTests.CreateRealHardPolicy();
+        DurableCommandApprovalBinding? firstBinding = null;
+        var firstStore = new RecordingStore([]);
+        var canonicalRequest = CreateRequest() with
+        {
+            Command = CreateRequest().Command with { Arguments = new[] { "build", alias } }
+        };
+        await Assert.ThrowsAsync<DurableCommandApprovalWaitException>(() => ExecuteAsync(
+            canonicalRequest, firstStore, policy,
+            AuthorizationPolicy([], CommandAuthorizationDisposition.RequireApproval),
+            new DelegateResolver([], binding =>
+            {
+                firstBinding = binding;
+                return DurableCommandApprovalResolution.Missing;
+            }), new RecordingDispatcher([])));
+        Assert.NotNull(firstBinding);
+        Assert.Equal(1, firstStore.PrepareCount);
+
+        var events = new List<string>();
+        var store = new RecordingStore(events);
+        var dispatcher = new RecordingDispatcher(events);
+        DurableCommandApprovalBinding? aliasBinding = null;
+        var resolver = new DelegateResolver(events, binding =>
+        {
+            aliasBinding = binding;
+            return DurableCommandApprovalResolution.Missing;
+        });
+        var environment = new RecordingEnvironmentFingerprintProvider();
+        var error = await Record.ExceptionAsync(() => ExecuteAsync(
+            canonicalRequest with { Command = canonicalRequest.Command with { Arguments = new[] { "build", argument } } },
+            store, policy, AuthorizationPolicy(events, CommandAuthorizationDisposition.RequireApproval),
+            resolver, dispatcher, environment));
+
+        // On the vulnerable implementation, the REAL hard policy permits the different text
+        // and both durable identity and approval command fingerprint collide before RED fails.
+        if (aliasBinding is not null)
+        {
+            Assert.Equal(firstBinding.CommandFingerprintSha256, aliasBinding.CommandFingerprintSha256);
+            Assert.Equal(firstBinding.OperationInputHash, aliasBinding.OperationInputHash);
+            Assert.Equal(firstStore.LastDefinition!.OperationId, store.LastDefinition!.OperationId);
+        }
+        Assert.IsType<UnauthorizedAccessException>(error);
+        Assert.Null(aliasBinding);
+        Assert.Null(environment.LastCommand);
+        Assert.Empty(events);
+        Assert.Equal(0, store.PrepareCount);
+        Assert.Equal(0, store.AuthorizeCount);
+        Assert.Equal(0, resolver.CallCount);
+        Assert.Equal(0, dispatcher.DispatchCount);
+        Assert.Equal(0, dispatcher.ReconcileCount);
+    }
+
+    [Theory]
+    [MemberData(nameof(CommandArgumentUnicodeBoundaryTests.UnsafeCases), MemberType = typeof(CommandArgumentUnicodeBoundaryTests))]
+    public async Task UnicodeIdentity_CompatibilityPolicyCannotBypassCommonAdmission(int caseId)
+    {
+        var events = new List<string>();
+        var store = new RecordingStore(events);
+        var dispatcher = new RecordingDispatcher(events);
+        var resolver = new DelegateResolver(events, _ => DurableCommandApprovalResolution.Missing);
+        var request = CreateRequest() with
+        {
+            Command = CreateRequest().Command with { Arguments = new[] { "build", CommandArgumentUnicodeBoundaryTests.UnsafeArgument(caseId) } }
+        };
+
+        await Assert.ThrowsAsync<ArgumentException>(() => ExecuteAsync(request, store, HardPolicy(events),
+            AuthorizationPolicy(events, CommandAuthorizationDisposition.RequireApproval), resolver, dispatcher));
+
+        Assert.Equal(new[] { "hard" }, events);
+        Assert.Equal(0, store.PrepareCount);
+        Assert.Equal(0, resolver.CallCount);
+        Assert.Equal(0, dispatcher.DispatchCount);
+    }
+
     private static async Task<CommandResult> ExecuteAsync(
         DurableCommandRequest request,
         RecordingStore store,

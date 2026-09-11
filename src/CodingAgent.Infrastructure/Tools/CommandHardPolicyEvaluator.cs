@@ -15,7 +15,7 @@ namespace CodingAgent.Infrastructure.Tools;
 public sealed class CommandHardPolicyEvaluator : ICommandHardPolicyEvaluator
 {
     private const string EffectivePolicyContractId = "command-hard-policy/effective/v1";
-    private const string ArgumentPolicyContractId = "command-argument-policy/v1";
+    private const string ArgumentPolicyContractId = "command-argument-policy/v2";
     private const string PathPolicyContractId = "safe-workspace-path-policy/v1";
 
     private readonly HashSet<string> _allowedExecutables;
