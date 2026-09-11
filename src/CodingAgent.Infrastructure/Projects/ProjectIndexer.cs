@@ -72,12 +72,23 @@ public sealed class ProjectIndexer(AgentOptions options) : IProjectIndexer
         int limit,
         CancellationToken cancellationToken)
     {
-        var terms = Tokenize(query);
+        var terms = ProjectSearchAdmission.ValidateAndTokenize(query, limit, cancellationToken);
+        ArgumentNullException.ThrowIfNull(index);
+        if (terms.Length == 0)
+            return Task.FromResult<IReadOnlyList<ProjectSearchResult>>([]);
         var symbolsByFile = index.Symbols
-            .GroupBy(symbol => symbol.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .GroupBy(symbol =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return symbol.RelativePath;
+            }, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
         var referencesByFile = index.SymbolReferences
-            .GroupBy(reference => reference.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .GroupBy(reference =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return reference.RelativePath;
+            }, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
 
         var results = index.Files.Select(file =>
@@ -120,17 +131,12 @@ public sealed class ProjectIndexer(AgentOptions options) : IProjectIndexer
             .Where(result => result.Score > 0)
             .OrderByDescending(result => result.Score)
             .ThenBy(result => result.RelativePath, StringComparer.OrdinalIgnoreCase)
-            .Take(Math.Max(1, limit))
+            .Take(limit)
             .ToArray();
 
+        cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult<IReadOnlyList<ProjectSearchResult>>(results);
     }
-
-    private static string[] Tokenize(string query) =>
-        query.Split([' ', '\t', '\r', '\n', '.', '/', '\\', '_', '-', ':', '(', ')', '<', '>'],
-                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToArray();
 
     private static int ScoreSymbol(ProjectSymbolEntry symbol, string term)
     {

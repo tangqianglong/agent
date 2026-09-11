@@ -45,9 +45,15 @@ public sealed class FileTool(IProjectPathValidator pathValidator, IProjectIndexe
 
     public async Task<IReadOnlyList<ProjectSearchResult>> SearchFilesAsync(string projectPath, string query, int limit, CancellationToken cancellationToken)
     {
+        // Reject query amplification before filesystem scanning or semantic index construction.
+        ProjectSearchAdmission.ValidateAndTokenize(query, limit, cancellationToken);
         var root = pathValidator.ValidateAndNormalize(projectPath);
+        cancellationToken.ThrowIfCancellationRequested();
         var index = await indexer.BuildIndexAsync(root, cancellationToken);
-        return await indexer.SearchAsync(index, query, limit, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        var results = await indexer.SearchAsync(index, query, limit, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return results;
     }
 
     public async Task<string> ComputeFileHashAsync(string projectPath, string relativePath, CancellationToken cancellationToken)
