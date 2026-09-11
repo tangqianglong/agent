@@ -4,6 +4,7 @@ using CodingAgent.Application.Configuration;
 using CodingAgent.Application.Orchestration;
 using CodingAgent.Domain.Models;
 using CodingAgent.Infrastructure.Integration;
+using CodingAgent.Infrastructure.Tools;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodingAgent.UnitTests;
@@ -684,6 +685,92 @@ public sealed class SourceIntegrationCoordinatorTests
         Assert.Empty(fixture.PatchApplier.AppliedPatches);
         await Assert.ThrowsAsync<SourceIntegrationConcurrencyException>(() =>
             fixture.Journal.AcquireAsync(oldLease, snapshot.Definition));
+    }
+
+    [Theory]
+    [InlineData("healthy")]
+    [InlineData("stderr")]
+    [InlineData("stderr-space")]
+    [InlineData("stderr-null")]
+    [InlineData("nonzero-exit")]
+    [InlineData("null-exit")]
+    [InlineData("failed")]
+    [InlineData("cancelled")]
+    [InlineData("timedout")]
+    [InlineData("null-result")]
+    [InlineData("null-output")]
+    public async Task GitMessageAdmission_CommittingMarkerRequiresTrustedExecutionBeforeReconciliation(string defect)
+    {
+        var fixture = CreateFixture(commitRequested: true);
+        await SeedAsync(fixture, fixture.Execution.Lease,
+            SourceIntegrationState.PatchApplying, SourceIntegrationState.PatchApplied,
+            SourceIntegrationState.Validating, SourceIntegrationState.Validated, SourceIntegrationState.Committing);
+        fixture.Fingerprint.ObservedTreeHash = PostTreeHash;
+        fixture.Git.HeadSha = IntegrationCommitSha;
+        var message = $"Integrate generated changes\n\nCoding-Agent-Run-Attempt: {fixture.Execution.Lease.RunAttemptId:N}\n";
+        var response = new CommandResult { Status = CommandExecutionStatus.Succeeded, ExitCode = 0, StandardOutput = message };
+        switch (defect)
+        {
+            case "healthy": break;
+            case "stderr": response.StandardError = "warning: message read incomplete"; break;
+            case "stderr-space": response.StandardError = " "; break;
+            case "stderr-null": response.StandardError = null!; break;
+            case "nonzero-exit": response.ExitCode = 128; break;
+            case "null-exit": response.ExitCode = null; break;
+            case "failed": response.Status = CommandExecutionStatus.Failed; break;
+            case "cancelled": response.Status = CommandExecutionStatus.Cancelled; break;
+            case "timedout": response.Status = CommandExecutionStatus.TimedOut; break;
+            case "null-result": response = null!; break;
+            case "null-output": response.StandardOutput = null!; break;
+            default: throw new ArgumentOutOfRangeException(nameof(defect));
+        }
+        // This coordinator fixture uses virtual C:\repo. Do not create it or claim real ShellTool composition here.
+        // Canonical ShellTool admission is covered independently and in the persisted approval endpoint tests.
+        var shell = new ControlledCommitMessageShell(response);
+        fixture.Git.MessageReader = new GitTool(shell);
+        if (defect == "healthy")
+        {
+            var result = await fixture.Coordinator.ExecuteAsync(fixture.Execution,
+                _ => throw new InvalidOperationException("Validation must not replay from Committing."), CancellationToken.None);
+            Assert.Equal(SourceIntegrationState.Committed, result.TerminalState);
+            Assert.Equal(IntegrationCommitSha, result.CommitSha);
+            Assert.Null(result.Validation);
+            Assert.Equal(SourceIntegrationState.Committed, (await ReadSnapshotAsync(fixture)).State);
+        }
+        else
+        {
+            var exception = await Assert.ThrowsAsync<SourceIntegrationManualRecoveryException>(() =>
+                fixture.Coordinator.ExecuteAsync(fixture.Execution,
+                    _ => throw new InvalidOperationException("Validation must not replay from Committing."), CancellationToken.None));
+            Assert.Contains("commit-head-drift", exception.Message, StringComparison.Ordinal);
+            var snapshot = await ReadSnapshotAsync(fixture);
+            Assert.Equal(SourceIntegrationState.ManualRecovery, snapshot.State);
+            Assert.Equal("commit-head-drift", snapshot.ManualRecoveryReason);
+            Assert.Equal(PostTreeHash, snapshot.ManualRecoveryObservedTreeHash);
+        }
+        Assert.Equal(defect == "healthy" ? 2 : 1, shell.Calls);
+        Assert.Equal(0, fixture.Git.CommitCalls);
+        Assert.Equal(0, fixture.Git.CreateCommitObjectCalls);
+        Assert.Equal(0, fixture.Git.CompareExchangeCalls);
+        Assert.Empty(fixture.PatchApplier.AppliedPatchSets);
+        Assert.Empty(fixture.PatchApplier.AppliedPatches);
+        Assert.Equal(0, fixture.PatchApplier.RollbackCalls);
+    }
+
+    private sealed class ControlledCommitMessageShell(CommandResult result) : IShellTool
+    {
+        public int Calls { get; private set; }
+        public Task<CommandResult> ExecuteAsync(ShellCommand command, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Calls++;
+            Assert.Equal("git", command.FileName);
+            Assert.Equal(new[] { "log", "-1", "--format=%B" }, command.Arguments);
+            Assert.Equal(@"C:\repo", command.WorkingDirectory);
+            Assert.True(command.ClearInheritedEnvironment);
+            Assert.True(GitCommandEnvironmentPolicy.IsAuthorized(command.EnvironmentVariables));
+            return Task.FromResult(result);
+        }
     }
 
     [Fact]
@@ -1933,10 +2020,12 @@ public sealed class SourceIntegrationCoordinatorTests
             return Task.FromResult(HeadSha);
         }
 
+        public IGitTool? MessageReader { get; set; }
+
         public Task<string?> GetHeadCommitMessageAsync(string projectPath, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            return Task.FromResult(HeadMessage);
+            return MessageReader?.GetHeadCommitMessageAsync(projectPath, cancellationToken) ?? Task.FromResult(HeadMessage);
         }
 
         public Task<string?> GetCurrentReferenceAsync(string projectPath, CancellationToken cancellationToken)

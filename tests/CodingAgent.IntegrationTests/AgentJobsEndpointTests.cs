@@ -1817,6 +1817,130 @@ public sealed class AgentJobsEndpointTests : IDisposable
     }
 
     [Theory]
+    [InlineData("candidate", "healthy")]
+    [InlineData("candidate", "stderr")]
+    [InlineData("candidate", "stderr-space")]
+    [InlineData("candidate", "stderr-null")]
+    [InlineData("candidate", "nonzero-exit")]
+    [InlineData("candidate", "null-exit")]
+    [InlineData("candidate", "failed")]
+    [InlineData("candidate", "cancelled")]
+    [InlineData("candidate", "timedout")]
+    [InlineData("candidate", "null-result")]
+    [InlineData("candidate", "null-output")]
+    [InlineData("integrated", "healthy")]
+    [InlineData("integrated", "stderr")]
+    [InlineData("integrated", "stderr-space")]
+    [InlineData("integrated", "stderr-null")]
+    [InlineData("integrated", "nonzero-exit")]
+    [InlineData("integrated", "null-exit")]
+    [InlineData("integrated", "failed")]
+    [InlineData("integrated", "cancelled")]
+    [InlineData("integrated", "timedout")]
+    [InlineData("integrated", "null-result")]
+    [InlineData("integrated", "null-output")]
+    public async Task GitMessageAdmission_EndpointRecoveryDoesNotTrustDiagnosticMessagesOrDeleteWorkspace(string phase, string defect)
+    {
+        var temporaryRoot = Path.GetFullPath(Path.GetTempPath());
+        var fixtureRoot = Path.Combine(temporaryRoot, "coding-agent-approval-recovery");
+        var storage = Path.Combine(fixtureRoot, Guid.NewGuid().ToString("N"));
+        var git = new FakeGitTool();
+        var workspaces = new FakeWorkspaceManager();
+        var security = new AgentSecurityOptions { AllowedWorkspaceRoots = [temporaryRoot], AllowedExecutables = ["dotnet", "git"] };
+        security.CommandCapabilities["dotnet"].RequireIsolation = true;
+        Assert.True(AgentCommandCapabilityPolicyContract.IsProductionWorkerPolicy(security));
+        var backend = new ApprovalMessageBackend(git, phase, defect);
+        try
+        {
+            var jobId = await CreateStoppedApprovalJobAsync(storage, git, workspaces, ApprovalIntegrationMode.CherryPick);
+            await MutatePersistedJobAsync(storage, jobId, job =>
+            {
+                PreparePersistedDecisionV2(job, AgentJobStatus.ApprovalIntegrating);
+                if (phase == "integrated") FreezeRepositoryIntegratedEvidence(job);
+            });
+            if (phase == "integrated") git.Head = new string('d', 40);
+            // Concrete canonical-policy message reader is enabled only for restart recovery.
+            git.MessageReader = new GitTool(new ShellTool(security, new AgentOptions(), backend));
+
+            using var factory = CreateFactory(storage, git, workspaces);
+            using var client = factory.CreateClient();
+            AgentRunJob? recovered = null;
+            for (var attempt = 0; attempt < 200; attempt++)
+            {
+                recovered = await client.GetFromJsonAsync<AgentRunJob>($"/api/jobs/{jobId}", JsonOptions);
+                if (recovered?.Status is AgentJobStatus.Succeeded or AgentJobStatus.Failed) break;
+                await Task.Delay(20);
+            }
+
+            var healthy = defect == "healthy";
+            Assert.NotNull(recovered);
+            Assert.Equal(healthy ? AgentJobStatus.Succeeded : AgentJobStatus.Failed, recovered.Status);
+            Assert.Equal(healthy ? "approved" : "recovery-required", recovered.Result?.Approval?.Decision);
+            Assert.Equal(ApprovalGitEvidence.DecisionVersion, recovered.Result?.Approval?.DecisionJournalVersion);
+            Assert.Equal(healthy && phase == "candidate" ? 1 : 0, git.CherryPickCalls);
+            Assert.Equal(healthy ? 1 : 0, workspaces.DeleteCalls);
+            Assert.Equal(0, workspaces.ArchiveCalls);
+            var target = new string(phase == "candidate" ? 'c' : 'd', 40);
+            Assert.Contains(target, backend.Revisions);
+            if (!healthy)
+            {
+                Assert.Contains("message", recovered.FailureReason);
+                Assert.Equal(target, backend.Revisions.Last());
+                if (phase == "candidate") Assert.Single(backend.Revisions);
+            }
+        }
+        finally
+        {
+            // Only this owned GUID job-store fixture; no Git repository or metadata is created/deleted.
+            Assert.StartsWith(Path.TrimEndingDirectorySeparator(Path.GetFullPath(fixtureRoot)) + Path.DirectorySeparatorChar,
+                Path.GetFullPath(storage), StringComparison.OrdinalIgnoreCase);
+            if (Directory.Exists(storage)) Directory.Delete(storage, true);
+        }
+    }
+
+    private sealed class ApprovalMessageBackend(FakeGitTool git, string phase, string defect) : ICommandExecutionBackend
+    {
+        public string Name => "controlled-approval-message";
+        public bool IsIsolated(string executable) => false;
+        public List<string> Revisions { get; } = [];
+        public Task<CommandResult> ExecuteAsync(ShellCommand command, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Assert.Equal("git", command.FileName);
+            Assert.Equal(5, command.Arguments.Count);
+            var revision = command.Arguments[3];
+            Assert.Equal(new[] { "log", "-1", "--format=%B", revision, "--" }, command.Arguments);
+            Assert.True(command.ClearInheritedEnvironment);
+            Assert.True(GitCommandEnvironmentPolicy.IsAuthorized(command.EnvironmentVariables));
+            var candidate = new string('c', 40);
+            var integrated = new string('d', 40);
+            Assert.True(revision == candidate || revision == integrated, "Unexpected read; no mutation backend exists.");
+            Revisions.Add(revision);
+            var message = revision == candidate ? git.ObservedCandidateMessage : git.IntegratedMessage;
+            var result = new CommandResult { Status = CommandExecutionStatus.Succeeded, ExitCode = 0, StandardOutput = message + "\n" };
+            if (revision == (phase == "candidate" ? candidate : integrated))
+            {
+                switch (defect)
+                {
+                    case "healthy": break;
+                    case "stderr": result.StandardError = "warning: incomplete message evidence"; break;
+                    case "stderr-space": result.StandardError = " "; break;
+                    case "stderr-null": result.StandardError = null!; break;
+                    case "nonzero-exit": result.ExitCode = 128; break;
+                    case "null-exit": result.ExitCode = null; break;
+                    case "failed": result.Status = CommandExecutionStatus.Failed; break;
+                    case "cancelled": result.Status = CommandExecutionStatus.Cancelled; break;
+                    case "timedout": result.Status = CommandExecutionStatus.TimedOut; break;
+                    case "null-result": result = null!; break;
+                    case "null-output": result.StandardOutput = null!; break;
+                    default: throw new ArgumentOutOfRangeException(nameof(defect));
+                }
+            }
+            return Task.FromResult(result);
+        }
+    }
+
+    [Theory]
     [InlineData("parent", "healthy")]
     [InlineData("parent", "stderr")]
     [InlineData("tree", "stderr")]
@@ -2792,7 +2916,9 @@ public sealed class AgentJobsEndpointTests : IDisposable
             Task.FromResult<string?>(string.Equals(revision, IntegratedHead, StringComparison.OrdinalIgnoreCase)
                 ? IntegratedParent
                 : CandidateParent);
+        public IGitTool? MessageReader { get; set; }
         public Task<string?> GetCommitMessageAsync(string repositoryRoot, string revision, CancellationToken cancellationToken) =>
+            MessageReader?.GetCommitMessageAsync(repositoryRoot, revision, cancellationToken) ??
             Task.FromResult<string?>(string.Equals(revision, IntegratedHead, StringComparison.OrdinalIgnoreCase)
                 ? IntegratedMessage
                 : ObservedCandidateMessage);

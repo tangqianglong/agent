@@ -198,8 +198,14 @@ public sealed class GitTool : IGitTool
 
     public async Task<string?> GetHeadCommitMessageAsync(string projectPath, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var result = await _shell.ExecuteAsync(CreateCommand(projectPath, ["log", "-1", "--format=%B"]), cancellationToken);
-        return result.IsSuccess ? NormalizeCommitMessageOutput(result.StandardOutput) : null;
+        cancellationToken.ThrowIfCancellationRequested();
+        // A matching operation marker is not evidence if command execution is untrusted.
+        // This admits execution only; output completeness needs separate truncation provenance.
+        return result is { Status: CommandExecutionStatus.Succeeded, ExitCode: 0, StandardError: "", StandardOutput: not null }
+            ? NormalizeCommitMessageOutput(result.StandardOutput)
+            : null;
     }
 
     public async Task<string?> GetCommitMessageAsync(
@@ -208,12 +214,16 @@ public sealed class GitTool : IGitTool
         CancellationToken cancellationToken)
     {
         if (!IsSafeRevision(revision)) return null;
+        cancellationToken.ThrowIfCancellationRequested();
         var result = await _shell.ExecuteAsync(
             // Use the already authorized log capability; show is intentionally not allowed.
             // Bound the read to this revision and keep it separate from path arguments.
             CreateCommand(projectPath, ["log", "-1", "--format=%B", revision, "--"]),
             cancellationToken);
-        return result.IsSuccess ? NormalizeCommitMessageOutput(result.StandardOutput) : null;
+        cancellationToken.ThrowIfCancellationRequested();
+        return result is { Status: CommandExecutionStatus.Succeeded, ExitCode: 0, StandardError: "", StandardOutput: not null }
+            ? NormalizeCommitMessageOutput(result.StandardOutput)
+            : null;
     }
 
     public async Task<string?> GetCommitParentShaAsync(
