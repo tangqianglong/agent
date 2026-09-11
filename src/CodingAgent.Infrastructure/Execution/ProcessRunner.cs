@@ -16,7 +16,8 @@ internal sealed record ProcessInvocation(
     IReadOnlyList<string> Arguments,
     string WorkingDirectory,
     IReadOnlyDictionary<string, string?>? EnvironmentVariables = null,
-    bool ClearEnvironment = false);
+    bool ClearEnvironment = false,
+    bool RequireCompleteOutput = false);
 
 internal interface IProcessRunner
 {
@@ -126,8 +127,8 @@ internal sealed class ProcessRunner : IProcessRunner
                 return Result(CommandExecutionStatus.Rejected, "命令未启动：process-cleanup-capacity-exhausted。");
             if (!process.Start()) throw new InvalidOperationException("命令进程未能启动。");
             processStarted = true;
-            outputTask = ReadBoundedAsync(process.StandardOutput, "stdout");
-            errorTask = ReadBoundedAsync(process.StandardError, "stderr");
+            outputTask = ReadBoundedAsync(process.StandardOutput, "stdout", invocation.RequireCompleteOutput);
+            errorTask = ReadBoundedAsync(process.StandardError, "stderr", invocation.RequireCompleteOutput);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(commandTimeout);
             var exitTask = process.WaitForExitAsync(timeout.Token);
@@ -230,7 +231,7 @@ internal sealed class ProcessRunner : IProcessRunner
         }
     }
 
-    internal async Task<string> ReadBoundedAsync(StreamReader reader, string streamName)
+    internal async Task<string> ReadBoundedAsync(StreamReader reader, string streamName, bool requireCompleteOutput = false)
     {
         var buffer = new BoundedTextBuffer(_maxCommandOutputLength);
         var chunk = _outputBufferPool.Rent(4096);
@@ -249,6 +250,14 @@ internal sealed class ProcessRunner : IProcessRunner
                         $"{_maxCommandOutputReadLength} characters.");
                 }
                 buffer.Append(chunk.AsSpan(0, read));
+                // Evidence-bearing commands must not turn a bounded excerpt into successful output.
+                // Consume the actual retention state before it is lost in string conversion.
+                if (requireCompleteOutput && buffer.IsTruncated)
+                {
+                    throw new IOException(
+                        $"Command {streamName} exceeded the complete-output retention limit of " +
+                        $"{_maxCommandOutputLength} characters.");
+                }
             }
             return buffer.ToString();
         }

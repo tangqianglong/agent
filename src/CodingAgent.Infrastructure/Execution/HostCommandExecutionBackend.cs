@@ -41,7 +41,10 @@ public sealed class HostCommandExecutionBackend : ICommandExecutionBackend
                 command.Arguments,
                 command.WorkingDirectory,
                 command.EnvironmentVariables,
-                command.ClearInheritedEnvironment),
+                command.ClearInheritedEnvironment,
+                // Git output can authorize recovery or mutation. A caller cannot opt out of
+                // completeness, even when the routed backend isolates dotnet in Docker.
+                RequireCompleteOutput: executable.ExecutableName.Equals("git", StringComparison.OrdinalIgnoreCase)),
             command,
             cleanup: null,
             cancellationToken);
