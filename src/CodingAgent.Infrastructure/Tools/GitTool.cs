@@ -303,35 +303,54 @@ public sealed class GitTool : IGitTool
         var existence = await _shell.ExecuteAsync(
             CreateCommand(repositoryRoot, ["show-ref", "--verify", "--quiet", referenceName]),
             cancellationToken);
-        if (!existence.IsSuccess)
+        // Quiet output is authoritative only when both pipes and the execution outcome
+        // agree. A diagnostic-bearing exit 1 cannot prove that a retained ref is absent.
+        if (existence is not { Status: CommandExecutionStatus.Succeeded, ExitCode: 0, StandardOutput: "", StandardError: "" })
         {
             return new GitReferenceInspectionResult
             {
-                Status = existence.ExitCode == 1 ? GitInspectionStatus.Missing : GitInspectionStatus.Failed,
+                Status = IsCleanReferenceAbsence(existence) ? GitInspectionStatus.Missing : GitInspectionStatus.Failed,
                 ReferenceName = referenceName,
-                StandardError = existence.StandardError
+                StandardError = existence?.StandardError ?? "Git reference existence evidence is unavailable."
             };
         }
 
         var result = await _shell.ExecuteAsync(
             CreateCommand(repositoryRoot, ["show-ref", "--verify", "--hash", referenceName]),
             cancellationToken);
-        if (result.IsSuccess)
+        if (result is { Status: CommandExecutionStatus.Succeeded })
         {
-            var objectId = result.StandardOutput.Trim().ToLowerInvariant();
-            return IsFullObjectId(objectId)
+            var text = result is { ExitCode: 0, StandardError: "", StandardOutput: { Length: >= 40 and <= 66 } }
+                ? result.StandardOutput : string.Empty;
+            var objectId = text.EndsWith("\r\n", StringComparison.Ordinal) ? text[..^2]
+                : text.EndsWith('\n') ? text[..^1] : text;
+            // One optional line ending is allowed, not Trim() forgiveness, extra rows,
+            // diagnostics, or the all-zero sentinel that does not identify an object.
+            return IsFullObjectId(objectId) && objectId.Any(ch => ch != '0')
                 ? new GitReferenceInspectionResult
                 {
                     Status = GitInspectionStatus.Found,
                     ReferenceName = referenceName,
-                    ObjectId = objectId
+                    ObjectId = objectId.ToLowerInvariant()
                 }
                 : new GitReferenceInspectionResult
                 {
                     Status = GitInspectionStatus.Failed,
                     ReferenceName = referenceName,
-                    StandardError = "Git returned an invalid full object ID for the requested reference."
+                    StandardError = "Git returned untrusted object ID evidence for the requested reference."
                 };
+        }
+
+        // Cancellation, timeout, rejection, an unknown outcome, or no result is not
+        // a normal failed hash read and must not start disappearance recovery.
+        if (result is not { Status: CommandExecutionStatus.Failed })
+        {
+            return new GitReferenceInspectionResult
+            {
+                Status = GitInspectionStatus.Failed,
+                ReferenceName = referenceName,
+                StandardError = result?.StandardError ?? "Git reference value evidence is unavailable."
+            };
         }
 
         // The reference can be deleted between the existence probe and the value read. Re-probe so
@@ -341,11 +360,14 @@ public sealed class GitTool : IGitTool
             CancellationToken.None);
         return new GitReferenceInspectionResult
         {
-            Status = afterFailure.ExitCode == 1 ? GitInspectionStatus.Missing : GitInspectionStatus.Failed,
+            Status = IsCleanReferenceAbsence(afterFailure) ? GitInspectionStatus.Missing : GitInspectionStatus.Failed,
             ReferenceName = referenceName,
-            StandardError = result.StandardError + Environment.NewLine + afterFailure.StandardError
+            StandardError = result.StandardError + Environment.NewLine + afterFailure?.StandardError
         };
     }
+
+    private static bool IsCleanReferenceAbsence(CommandResult? result) =>
+        result is { Status: CommandExecutionStatus.Failed, ExitCode: 1, StandardOutput: "", StandardError: "" };
 
     public async Task<GitReferenceUpdateResult> DeleteReferenceIfMatchesAsync(
         string repositoryRoot,

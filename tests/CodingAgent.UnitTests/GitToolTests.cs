@@ -158,7 +158,7 @@ public sealed class GitToolTests
     [Fact]
     public async Task InspectReference_QuietExitOneReturnsMissing()
     {
-        var shell = new RecordingShellTool(command => Failed(command, 1, "missing"));
+        var shell = new RecordingShellTool(command => Failed(command, 1, string.Empty));
         var sut = new GitTool(shell);
 
         var result = await sut.InspectReferenceAsync(
@@ -220,7 +220,7 @@ public sealed class GitToolTests
             1 => Succeeded(command),
             2 => Succeeded(command, expected),
             3 => Succeeded(command),
-            4 => Failed(command, 1, "missing"),
+            4 => Failed(command, 1, string.Empty),
             _ => throw new InvalidOperationException("Unexpected Git invocation.")
         });
         var sut = new GitTool(shell);
@@ -241,7 +241,7 @@ public sealed class GitToolTests
     [Fact]
     public async Task DeleteReferenceIfMatches_MissingReferenceIsIdempotent()
     {
-        var shell = new RecordingShellTool(command => Failed(command, 1, "missing"));
+        var shell = new RecordingShellTool(command => Failed(command, 1, string.Empty));
         var sut = new GitTool(shell);
 
         var result = await sut.DeleteReferenceIfMatchesAsync(
