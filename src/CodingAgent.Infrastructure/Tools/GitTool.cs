@@ -443,7 +443,7 @@ public sealed class GitTool : IGitTool
             return RejectedCommitObject(rejection.StandardError);
 
         var literalPathspecs = paths!.Select(path => $":(literal){path}").ToArray();
-        var attributes = await CheckFiltersAsync(projectPath, literalPathspecs, cancellationToken);
+        var attributes = await CheckFiltersAsync(projectPath, paths!, cancellationToken);
         if (attributes is not null)
             return RejectedCommitObject(attributes.StandardError);
 
@@ -619,7 +619,7 @@ public sealed class GitTool : IGitTool
         if (rejection is not null) return rejection;
 
         var literalPathspecs = paths!.Select(path => $":(literal){path}").ToArray();
-        var attributes = await CheckFiltersAsync(projectPath, literalPathspecs, cancellationToken);
+        var attributes = await CheckFiltersAsync(projectPath, paths!, cancellationToken);
         if (attributes is not null) return attributes;
 
         var addArguments = new List<string> { "add", "--" };
@@ -1021,11 +1021,13 @@ public sealed class GitTool : IGitTool
     }
     private async Task<CommandResult?> CheckFiltersAsync(
         string projectPath,
-        IReadOnlyCollection<string> literalPathspecs,
+        IReadOnlyCollection<string> relativePaths,
         CancellationToken cancellationToken)
     {
+        // check-attr accepts pathnames, not pathspec magic: prefixing :(literal)
+        // would inspect a different name. Keep literal pathspecs on add/commit only.
         var arguments = new List<string> { "check-attr", "-z", "filter", "merge", "--" };
-        arguments.AddRange(literalPathspecs);
+        arguments.AddRange(relativePaths);
         var result = await _shell.ExecuteAsync(CreateCommand(projectPath, arguments), cancellationToken);
         if (!result.IsSuccess) return result;
 

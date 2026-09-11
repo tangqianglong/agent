@@ -21,7 +21,7 @@ public sealed class GitToolTests
         Assert.True(result.IsSuccess);
         Assert.Collection(shell.Commands,
             checkAttributes => Assert.Equal(
-                ["check-attr", "-z", "filter", "merge", "--", ":(literal)src/A.cs", ":(literal)tests/A.Tests.cs"],
+                ["check-attr", "-z", "filter", "merge", "--", "src/A.cs", "tests/A.Tests.cs"],
                 checkAttributes.Arguments),
             add => Assert.Equal(
                 ["add", "--", ":(literal)src/A.cs", ":(literal)tests/A.Tests.cs"],
