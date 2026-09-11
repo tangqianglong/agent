@@ -535,25 +535,26 @@ public sealed class AgentChatCompletionProviderTests
         string? endpointFingerprint = null,
         string? transportFingerprint = null) : IAgentKernelFactory
     {
-        private readonly List<TrackingDisposable> _transportLifetimes = [];
+        private readonly System.Collections.Concurrent.ConcurrentQueue<TrackingDisposable> _transportLifetimes = new();
+        private int _callCount;
 
         public string EndpointFingerprint { get; } = endpointFingerprint ??
             OpenAIEndpointPolicy.Resolve(null).EndpointFingerprint;
         public string TransportFingerprint { get; } = transportFingerprint ??
             OpenAITransportPolicy.Resolve(null, requireEgressProxy: false).TransportFingerprint;
-        public int CallCount { get; private set; }
+        public int CallCount => Volatile.Read(ref _callCount);
         public string? LastModelId { get; private set; }
-        public IReadOnlyList<TrackingDisposable> TransportLifetimes => _transportLifetimes;
+        public IReadOnlyList<TrackingDisposable> TransportLifetimes => _transportLifetimes.ToArray();
 
         public AgentKernelInstance Create(string modelId, string selectionReason)
         {
-            CallCount++;
+            Interlocked.Increment(ref _callCount);
             LastModelId = modelId;
             if (string.Equals(modelId, failingModelId, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("simulated kernel factory failure");
 
             var lifetime = new TrackingDisposable();
-            _transportLifetimes.Add(lifetime);
+            _transportLifetimes.Enqueue(lifetime);
             return new AgentKernelInstance(
                 new AgentChatCompletionContext(
                     modelId,

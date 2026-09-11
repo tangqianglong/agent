@@ -84,6 +84,7 @@ public sealed class DeveloperSessionWorkspaceCleanup : IDeveloperSessionWorkspac
     };
     private string? _pendingScanCursor;
     private bool _pendingScanCursorLoaded;
+    private int _heartbeatDiagnosticActive;
 
     public DeveloperSessionWorkspaceCleanup(
         AgentOptions agentOptions,
@@ -362,7 +363,7 @@ public sealed class DeveloperSessionWorkspaceCleanup : IDeveloperSessionWorkspac
                         processingPath,
                         _processingClaimHeartbeatInterval,
                         _timeProvider,
-                        _logger,
+                        QueueHeartbeatFailure,
                         _setLastWriteTimeUtc);
                     using var deletionCancellation = CancellationTokenSource.CreateLinkedTokenSource(
                         cancellationToken,
@@ -2100,12 +2101,45 @@ public sealed class DeveloperSessionWorkspaceCleanup : IDeveloperSessionWorkspac
         }
     }
 
+    private void QueueHeartbeatFailure(Exception exception)
+    {
+        // Claim loss is already signaled. Best-effort diagnostics must not participate in custody
+        // or heartbeat settlement. Capacity spans all claims/sweeps owned by this cleanup service.
+        if (Interlocked.CompareExchange(ref _heartbeatDiagnosticActive, 1, 0) != 0) return;
+        try
+        {
+            if (ThreadPool.UnsafeQueueUserWorkItem(static state =>
+            {
+                try
+                {
+                    state.Owner._logger.LogError(
+                        state.Exception,
+                        "Developer-session cleanup processing claim heartbeat failed; ownership is lost");
+                }
+                catch
+                {
+                    // No recursive logging and no substitution of the ownership outcome.
+                }
+                finally
+                {
+                    // A blocked provider retains this single slot until its physical return.
+                    Volatile.Write(ref state.Owner._heartbeatDiagnosticActive, 0);
+                }
+            }, (Owner: this, Exception: exception), preferLocal: false)) return;
+        }
+        catch
+        {
+            // Scheduler rejection is a dropped diagnostic, never an inline fallback.
+        }
+        Volatile.Write(ref _heartbeatDiagnosticActive, 0);
+    }
+
     private sealed class ProcessingClaimHeartbeat : IAsyncDisposable
     {
         private readonly string _claimPath;
         private readonly TimeSpan _interval;
         private readonly TimeProvider _timeProvider;
-        private readonly ILogger _logger;
+        private readonly Action<Exception> _reportFailure;
         private readonly Action<string, DateTime> _setLastWriteTimeUtc;
         private readonly CancellationTokenSource _stop = new();
         private readonly CancellationTokenSource _claimLost = new();
@@ -2116,17 +2150,15 @@ public sealed class DeveloperSessionWorkspaceCleanup : IDeveloperSessionWorkspac
             string claimPath,
             TimeSpan interval,
             TimeProvider timeProvider,
-            ILogger logger,
+            Action<Exception> reportFailure,
             Action<string, DateTime> setLastWriteTimeUtc)
         {
             _claimPath = claimPath;
             _interval = interval;
             _timeProvider = timeProvider;
-            _logger = logger;
+            _reportFailure = reportFailure;
             _setLastWriteTimeUtc = setLastWriteTimeUtc;
-            if (!TryRefresh())
-                MarkLost();
-            _loop = RunAsync();
+            _loop = TryRefresh() ? RunAsync() : Task.CompletedTask;
         }
 
         public CancellationToken ClaimLostToken => _claimLost.Token;
@@ -2162,9 +2194,7 @@ public sealed class DeveloperSessionWorkspaceCleanup : IDeveloperSessionWorkspac
                 while (true)
                 {
                     await Task.Delay(_interval, _stop.Token);
-                    if (TryRefresh()) continue;
-                    MarkLost();
-                    return;
+                    if (!TryRefresh()) return;
                 }
             }
             catch (OperationCanceledException) when (_stop.IsCancellationRequested)
@@ -2182,13 +2212,14 @@ public sealed class DeveloperSessionWorkspaceCleanup : IDeveloperSessionWorkspac
             catch (Exception exception) when (
                 exception is FileNotFoundException or DirectoryNotFoundException)
             {
+                MarkLost();
                 return false;
             }
             catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
             {
-                _logger.LogError(
-                    exception,
-                    "Developer-session cleanup processing claim heartbeat failed; ownership is lost");
+                // Signal cancellation before admitting any external diagnostic callback.
+                MarkLost();
+                _reportFailure(exception);
                 return false;
             }
         }
