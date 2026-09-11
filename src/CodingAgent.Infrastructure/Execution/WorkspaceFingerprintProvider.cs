@@ -3,12 +3,14 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using CodingAgent.Application.ActionJournal;
+using CodingAgent.Infrastructure.Projects;
 
 namespace CodingAgent.Infrastructure.Execution;
 
 public sealed class WorkspaceFingerprintProvider : IWorkspaceFingerprintProvider
 {
     private const int MaximumFiles = 250_000;
+    private const int MaximumTreeEntries = 1_000_000;
     private const long MaximumTotalBytes = 20L * 1024 * 1024 * 1024;
     private const string FingerprintVersion = "workspace-input/v1";
 
@@ -36,11 +38,23 @@ public sealed class WorkspaceFingerprintProvider : IWorkspaceFingerprintProvider
             throw new InvalidOperationException("Workspace fingerprint root cannot be a reparse point.");
 
         var files = new List<WorkspaceFile>();
-        foreach (var file in EnumerateFiles(root, cancellationToken))
+        try
         {
-            if (files.Count >= MaximumFiles)
-                throw new InvalidOperationException($"Workspace contains more than {MaximumFiles:N0} fingerprinted files.");
-            files.Add(file);
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var file in EnumerateFiles(root, cancellationToken))
+            {
+                if (files.Count >= MaximumFiles)
+                    throw new InvalidOperationException($"Workspace contains more than {MaximumFiles:N0} fingerprinted files.");
+                files.Add(file);
+            }
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            throw new InvalidOperationException("Workspace fingerprint cannot safely enumerate workspace files.", exception);
+        }
+        catch (IOException exception) when (exception.Message == SafeFileTree.EntryLimitExceededMessage)
+        {
+            throw new InvalidOperationException("Workspace fingerprint exceeds the tree-entry safety limit.");
         }
         files.Sort(static (left, right) => StringComparer.Ordinal.Compare(left.RelativePath, right.RelativePath));
 
@@ -109,30 +123,21 @@ public sealed class WorkspaceFingerprintProvider : IWorkspaceFingerprintProvider
 
     private static IEnumerable<WorkspaceFile> EnumerateFiles(string root, CancellationToken cancellationToken)
     {
-        var stack = new Stack<string>();
-        stack.Push(root);
         var pathComparison = OperatingSystem.IsWindows()
             ? CanonicalPathComparison.OrdinalIgnoreCase
             : CanonicalPathComparison.Ordinal;
 
-        while (stack.TryPop(out var directory))
+        // Validate ancestors and reject links before exclusions, rather than fingerprinting
+        // an apparently ordinary tree whose ignored directory can alias another location.
+        foreach (var file in SafeFileTree.EnumerateFiles(
+                     root,
+                     ExcludedDirectories,
+                     MaximumTreeEntries,
+                     cancellationToken,
+                     rejectLinks: true))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            foreach (var childDirectory in Directory.EnumerateDirectories(directory).OrderBy(path => path, StringComparer.Ordinal))
-            {
-                var name = Path.GetFileName(childDirectory);
-                if (ExcludedDirectories.Contains(name)) continue;
-                if ((File.GetAttributes(childDirectory) & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidOperationException(
-                        $"Workspace fingerprint cannot traverse reparse-point directory '{Path.GetRelativePath(root, childDirectory)}'.");
-                stack.Push(childDirectory);
-            }
-
-            foreach (var file in Directory.EnumerateFiles(directory))
-            {
-                var relativePath = CanonicalJsonV1.NormalizeRelativePath(Path.GetRelativePath(root, file), pathComparison);
-                yield return new WorkspaceFile(file, relativePath);
-            }
+            var relativePath = CanonicalJsonV1.NormalizeRelativePath(Path.GetRelativePath(root, file), pathComparison);
+            yield return new WorkspaceFile(file, relativePath);
         }
     }
 
