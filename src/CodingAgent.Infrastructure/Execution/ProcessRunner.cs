@@ -3,6 +3,7 @@ using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Text;
 using CodingAgent.Application.Abstractions;
 using CodingAgent.Application.Configuration;
 using CodingAgent.Application.Observability;
@@ -17,7 +18,8 @@ internal sealed record ProcessInvocation(
     string WorkingDirectory,
     IReadOnlyDictionary<string, string?>? EnvironmentVariables = null,
     bool ClearEnvironment = false,
-    bool RequireCompleteOutput = false);
+    bool RequireCompleteOutput = false,
+    bool RequireUtf8Output = false);
 
 internal interface IProcessRunner
 {
@@ -34,6 +36,7 @@ internal sealed class ProcessRunner : IProcessRunner
     private static readonly TimeSpan DefaultProcessOutputDrainTimeout = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan DefaultCleanupTimeout = TimeSpan.FromSeconds(20);
     internal const int MaximumOutputReadMultiplier = 8;
+    private static readonly Encoding StrictUtf8Output = new UTF8Encoding(false, true);
 
     private readonly TimeSpan _defaultCommandTimeout;
     private readonly int _maxCommandOutputLength;
@@ -127,8 +130,8 @@ internal sealed class ProcessRunner : IProcessRunner
                 return Result(CommandExecutionStatus.Rejected, "命令未启动：process-cleanup-capacity-exhausted。");
             if (!process.Start()) throw new InvalidOperationException("命令进程未能启动。");
             processStarted = true;
-            outputTask = ReadBoundedAsync(process.StandardOutput, "stdout", invocation.RequireCompleteOutput);
-            errorTask = ReadBoundedAsync(process.StandardError, "stderr", invocation.RequireCompleteOutput);
+            outputTask = ReadProcessOutputAsync(process.StandardOutput, "stdout", invocation);
+            errorTask = ReadProcessOutputAsync(process.StandardError, "stderr", invocation);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeout.CancelAfter(commandTimeout);
             var exitTask = process.WaitForExitAsync(timeout.Token);
@@ -231,6 +234,20 @@ internal sealed class ProcessRunner : IProcessRunner
         }
     }
 
+    private async Task<string> ReadProcessOutputAsync(StreamReader reader, string streamName, ProcessInvocation invocation)
+    {
+        if (!invocation.RequireUtf8Output)
+            return await ReadBoundedAsync(reader, streamName, invocation.RequireCompleteOutput);
+
+        // The original redirected reader is still unread. Process owns its base stream;
+        // this task owns only the strict wrapper, including during late drain/observation.
+        // Disabling BOM detection prevents switching to a permissive UTF-16/32 decoder.
+        // No preamble is stripped: a valid UTF-8 BOM remains literal U+FEFF evidence.
+        using var strictReader = new StreamReader(reader.BaseStream, StrictUtf8Output,
+            detectEncodingFromByteOrderMarks: false, bufferSize: 4096, leaveOpen: true);
+        return await ReadBoundedAsync(strictReader, streamName, invocation.RequireCompleteOutput);
+    }
+
     internal async Task<string> ReadBoundedAsync(StreamReader reader, string streamName, bool requireCompleteOutput = false)
     {
         var buffer = new BoundedTextBuffer(_maxCommandOutputLength);
@@ -260,6 +277,12 @@ internal sealed class ProcessRunner : IProcessRunner
                 }
             }
             return buffer.ToString();
+        }
+        catch (DecoderFallbackException)
+        {
+            // Decoder exceptions can contain raw payload bytes. Preserve neither the
+            // exception nor its message; settle through the existing IO failure path.
+            throw new IOException($"Command {streamName} contained invalid UTF-8 output.");
         }
         finally
         {

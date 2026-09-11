@@ -326,7 +326,7 @@ public sealed class GitCompleteProcessOutputTests
                 static string Expression(string s) => s.Length > 64 && s.All(ch => ch == 'x')
                     ? $"[string]::new('x', {s.Length})"
                     : $"[Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{Convert.ToBase64String(Encoding.UTF8.GetBytes(s))}'))";
-                var script = $"[Console]::OutputEncoding = [Text.Encoding]::GetEncoding({Console.OutputEncoding.CodePage});" +
+                var script = $"[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false);" +
                     $"[Console]::Out.Write({Expression(Stdout)});" +
                     $"[Console]::Error.Write({Expression(Stderr)});" +
                     "[Console]::Out.Flush();[Console]::Error.Flush();" + (Sleep ? "Start-Sleep -Seconds 30;" : "") + "exit 0";
