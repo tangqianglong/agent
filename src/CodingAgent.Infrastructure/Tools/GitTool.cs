@@ -1031,16 +1031,29 @@ public sealed class GitTool : IGitTool
         var result = await _shell.ExecuteAsync(CreateCommand(projectPath, arguments), cancellationToken);
         if (!result.IsSuccess) return result;
 
-        var fields = result.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries);
-        if (fields.Length % 3 != 0)
-            return Rejected("git check-attr 返回了不完整结果，拒绝执行可能触发外部驱动器的提交。");
+        const string invalidResult = "git check-attr 返回了不完整或不匹配的结果，拒绝执行可能触发外部驱动器的提交。";
+        // Bounded process capture can succeed with truncated diagnostic text. Require
+        // the complete NUL protocol, including its terminator, not merely triples.
+        var fields = result.StandardOutput.Split('\0', StringSplitOptions.None);
+        if (fields.LongLength != (long)relativePaths.Count * 6 + 1 || fields[^1].Length != 0)
+            return Rejected(invalidResult);
 
-        for (var index = 0; index < fields.Length; index += 3)
+        // Tuple string equality is ordinal: each exact pathname needs both attributes.
+        var remaining = new HashSet<(string Path, string Attribute)>();
+        foreach (var path in relativePaths)
+        {
+            remaining.Add((path, "filter"));
+            remaining.Add((path, "merge"));
+        }
+
+        for (var index = 0; index < fields.Length - 1; index += 3)
         {
             var attribute = fields[index + 1];
+            if (!remaining.Remove((fields[index], attribute)))
+                return Rejected(invalidResult);
             var value = fields[index + 2];
-            if (!value.Equals("unspecified", StringComparison.OrdinalIgnoreCase) &&
-                !value.Equals("unset", StringComparison.OrdinalIgnoreCase))
+            if (!value.Equals("unspecified", StringComparison.Ordinal) &&
+                !value.Equals("unset", StringComparison.Ordinal))
                 return Rejected($"文件 {fields[index]} 配置了 Git {attribute}={value}，自动提交可能执行外部进程，已拒绝。");
         }
 

@@ -38,7 +38,7 @@ public sealed class GitToolTests
     {
         var shell = new RecordingShellTool(command =>
             command.Arguments[0] == "check-attr"
-                ? Succeeded(command, "src/A.cs\0filter\0evil\0")
+                ? Succeeded(command, "src/A.cs\0filter\0evil\0src/A.cs\0merge\0unspecified\0")
                 : Succeeded(command));
         var sut = new GitTool(shell);
 
@@ -59,7 +59,7 @@ public sealed class GitToolTests
             if (command.Arguments[0] == "add")
                 lease.Lose();
             return command.Arguments[0] == "check-attr"
-                ? Succeeded(command, "src/A.cs\0filter\0unspecified\0")
+                ? Succeeded(command, "src/A.cs\0filter\0unspecified\0src/A.cs\0merge\0unspecified\0")
                 : Succeeded(command);
         });
         var sut = new GitTool(shell);
@@ -76,7 +76,7 @@ public sealed class GitToolTests
     {
         var shell = new RecordingShellTool(command =>
             command.Arguments[0] == "check-attr"
-                ? Succeeded(command, "src/A.cs\0filter\0unspecified\0")
+                ? Succeeded(command, "src/A.cs\0filter\0unspecified\0src/A.cs\0merge\0unspecified\0")
                 : Succeeded(command));
         var sut = new GitTool(shell);
 
@@ -557,12 +557,15 @@ public sealed class GitToolTests
         Assert.Equal("true", environment["GIT_EDITOR"]);
     }
 
-    private static CommandResult Succeeded(ShellCommand command, string standardOutput = "") => new()
+    private static CommandResult Succeeded(ShellCommand command, string? standardOutput = null) => new()
     {
         Status = CommandExecutionStatus.Succeeded,
         FileName = command.FileName,
         Arguments = string.Join(' ', command.Arguments),
-        StandardOutput = standardOutput,
+        StandardOutput = standardOutput ?? (command.Arguments[0] == "check-attr"
+            ? string.Concat(command.Arguments.Skip(5).SelectMany(path => new[]
+            { $"{path}\0filter\0unspecified\0", $"{path}\0merge\0unspecified\0" }))
+            : string.Empty),
         ExitCode = 0
     };
 
