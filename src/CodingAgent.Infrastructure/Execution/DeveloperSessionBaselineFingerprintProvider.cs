@@ -5,6 +5,7 @@ using System.Text;
 using CodingAgent.Application.Abstractions;
 using CodingAgent.Application.ActionJournal;
 using CodingAgent.Application.Configuration;
+using CodingAgent.Infrastructure.Projects;
 
 namespace CodingAgent.Infrastructure.Execution;
 
@@ -42,6 +43,10 @@ public sealed class DeveloperSessionBaselineFingerprintProvider(AgentOptions opt
     public async Task<string> ComputeAsync(string workspaceRoot, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
+        var maximumFiles = options.MaxWorkspaceFiles;
+        var maximumEntries = options.MaxWorkspaceTreeEntries;
+        ArgumentOutOfRangeException.ThrowIfLessThan(maximumFiles, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maximumEntries, 1);
         var root = Path.GetFullPath(workspaceRoot);
         if (!Directory.Exists(root))
             throw new DirectoryNotFoundException($"Developer parent workspace does not exist: {root}");
@@ -49,9 +54,27 @@ public sealed class DeveloperSessionBaselineFingerprintProvider(AgentOptions opt
             throw new DeveloperSessionCheckpointException(
                 "Developer parent workspace root cannot be a reparse point.");
 
-        var files = EnumerateFiles(root, cancellationToken).ToList();
-        if (files.Count > options.MaxWorkspaceFiles)
-            throw new IOException("Developer parent workspace exceeds the file-count safety limit.");
+        // Bound traversal and manifest admission before renting a payload buffer. Empty and
+        // ignored-directory entries consume the tree budget even when they add no manifest files.
+        List<WorkspaceFile> files = [];
+        try
+        {
+            foreach (var file in EnumerateFiles(root, maximumEntries, cancellationToken))
+            {
+                if (files.Count >= maximumFiles)
+                    throw new IOException("Developer parent workspace exceeds the file-count safety limit.");
+                files.Add(file);
+            }
+        }
+        catch (IOException exception) when (exception.Message == SafeFileTree.EntryLimitExceededMessage)
+        {
+            throw new IOException("Developer parent workspace exceeds the tree-entry safety limit.");
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            throw new DeveloperSessionCheckpointException(
+                "Developer baseline cannot safely enumerate workspace files.", exception);
+        }
         files.Sort(static (left, right) =>
             StringComparer.Ordinal.Compare(left.RelativePath, right.RelativePath));
 
@@ -127,35 +150,24 @@ public sealed class DeveloperSessionBaselineFingerprintProvider(AgentOptions opt
 
     private static IEnumerable<WorkspaceFile> EnumerateFiles(
         string root,
+        int maximumEntries,
         CancellationToken cancellationToken)
     {
-        var stack = new Stack<string>();
-        stack.Push(root);
         var pathComparison = OperatingSystem.IsWindows()
             ? CanonicalPathComparison.OrdinalIgnoreCase
             : CanonicalPathComparison.Ordinal;
 
-        while (stack.TryPop(out var directory))
+        foreach (var file in SafeFileTree.EnumerateFiles(
+                     root,
+                     DeveloperSessionFilePolicy.IgnoredDirectoryNames,
+                     maximumEntries,
+                     cancellationToken,
+                     rejectLinks: true))
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            foreach (var childDirectory in Directory.EnumerateDirectories(directory))
-            {
-                var name = Path.GetFileName(childDirectory);
-                if (DeveloperSessionFilePolicy.IsIgnoredDirectory(name)) continue;
-                if ((File.GetAttributes(childDirectory) & FileAttributes.ReparsePoint) != 0)
-                    throw new DeveloperSessionCheckpointException(
-                        $"Developer baseline cannot traverse reparse-point directory " +
-                        $"'{Path.GetRelativePath(root, childDirectory)}'.");
-                stack.Push(childDirectory);
-            }
-
-            foreach (var file in Directory.EnumerateFiles(directory))
-            {
-                var relativePath = CanonicalJsonV1.NormalizeRelativePath(
-                    Path.GetRelativePath(root, file),
-                    pathComparison);
-                yield return new WorkspaceFile(file, relativePath);
-            }
+            var relativePath = CanonicalJsonV1.NormalizeRelativePath(
+                Path.GetRelativePath(root, file),
+                pathComparison);
+            yield return new WorkspaceFile(file, relativePath);
         }
     }
 

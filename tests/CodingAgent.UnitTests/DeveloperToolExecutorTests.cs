@@ -1857,6 +1857,54 @@ public sealed class DeveloperToolExecutorTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BaselineTraversal_DurableOpenRejectsBeforeCheckpointOrWorkspaceCreation(bool ignoredDirectories)
+    {
+        // The constructor's existing empty src directory is also an observed tree entry.
+        foreach (var name in ignoredDirectories
+            ? new[] { ".git", "bin", "node_modules" }
+            : new[] { "empty-a", "empty-b", "empty-c" })
+            Directory.CreateDirectory(Path.Combine(_source, name));
+        var options = new AgentOptions
+        {
+            WorkspaceRoot = Path.Combine(_root, "managed-workspaces"),
+            MaxWorkspaceFiles = 1,
+            MaxWorkspaceTreeEntries = 2
+        };
+        var store = new LocalDeveloperSessionCheckpointStore();
+        var accessor = new AgentExecutionLeaseAccessor();
+        var workspace = DeveloperDurableOperationContextFactory.CreateWorkspace(
+            Guid.Parse("84abf243-d24d-4f3f-a88d-3a56cd896cee"),
+            Guid.Parse("dbf7491c-d348-4c97-b42d-7be3369d6329"),
+            "developer/step-1/candidate-1");
+        var context = CreateContext() with { CommandWorkspace = workspace };
+        var lease = CreateLease();
+        // Do not inject a fingerprint fake: exercise the executor's production default.
+        var (sut, _) = CreateSut(options: options, executionLeaseAccessor: accessor, sessionCheckpointStore: store);
+        DeveloperToolSession? opened = null;
+        using (accessor.Push(lease))
+        {
+            try
+            {
+                var error = await Record.ExceptionAsync(async () => opened = await sut.OpenAsync(context, CancellationToken.None));
+                var checkpoint = await store.GetExistingAsync(lease, workspace.WorkspaceId, workspace.WorkspaceGeneration);
+                var directoryCreated = Directory.Exists(Path.Combine(options.WorkspaceRoot, "developer-sessions"));
+                Assert.True(error is IOException,
+                    $"Oversized baseline must reject before durable/physical admission; sessionOpened={opened is not null}; checkpointCreated={checkpoint is not null}; sessionDirectoryCreated={directoryCreated}.");
+                Assert.Equal("Developer parent workspace exceeds the tree-entry safety limit.", Assert.IsType<IOException>(error).Message);
+                Assert.Null(checkpoint);
+                Assert.False(directoryCreated);
+                Assert.Equal(4, Directory.GetDirectories(_source).Length);
+            }
+            finally
+            {
+                if (opened is not null) await sut.CloseAsync(opened, CancellationToken.None);
+            }
+        }
+    }
+
     private (DeveloperToolExecutor Sut, RecordingDotnetTool Dotnet) CreateSut(
         RecordingDotnetTool? dotnet = null,
         AgentOptions? options = null,
