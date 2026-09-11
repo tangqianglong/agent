@@ -1154,8 +1154,10 @@ public sealed class GitTool : IGitTool
         using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
         while (reader.ReadLine() is { } line)
         {
-            var trimmed = line.TrimStart();
-            if (trimmed.Length == 0 || trimmed.StartsWith('#')) continue;
+            // Match Git's blank set, not Unicode whitespace or ASCII VT/FF:
+            // those bytes can start a pattern even when followed by '#'.
+            var trimmed = line.AsSpan().TrimStart(" \t\r\n");
+            if (trimmed.Length == 0 || trimmed[0] == '#') continue;
             if (RiskyAttribute.IsMatch(trimmed))
                 return Rejected($"Git attributes 包含 filter 或 merge driver，拒绝在宿主 Git 中执行：{path}", "safety-check");
         }
