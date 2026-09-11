@@ -4,7 +4,7 @@ using CodingAgent.Application.Abstractions;
 namespace CodingAgent.Infrastructure.Agents;
 
 /// <summary>
-/// 使用 AsyncLocal 把单次运行预算传播到并行 Agent 调用；共享状态通过 Interlocked 保证并发下不超额。
+/// 使用 AsyncLocal 传播单次运行预算；共享状态同步关闭、调用准入和快照，防止已结束运行继续消耗预算。
 /// </summary>
 public sealed class AgentExecutionBudget : IAgentExecutionBudget
 {
@@ -12,46 +12,66 @@ public sealed class AgentExecutionBudget : IAgentExecutionBudget
 
     public IDisposable BeginRun(Guid runId, int maxLlmCalls)
     {
-        var previous = _current.Value;
-        _current.Value = new BudgetState(runId, Math.Max(1, maxLlmCalls));
-        return new Scope(this, previous);
+        var state = new BudgetState(runId, Math.Max(1, maxLlmCalls), _current.Value);
+        _current.Value = state;
+        return new Scope(this, state);
     }
 
-    public void ConsumeLlmCall()
+    // Do not erase an inherited closed state: null would silently allow an unbudgeted call.
+    public void ConsumeLlmCall() => _current.Value?.ConsumeLlmCall();
+
+    public AgentExecutionBudgetSnapshot? GetCurrent() => _current.Value?.GetSnapshot();
+
+    private sealed class BudgetState(Guid runId, int maxLlmCalls, BudgetState? previous)
     {
-        var state = _current.Value;
-        if (state is null) return;
+        private readonly object _sync = new();
+        private int _consumedLlmCalls;
+        private bool _closed;
 
-        var consumed = Interlocked.Increment(ref state.ConsumedLlmCalls);
-        if (consumed <= state.MaxLlmCalls) return;
+        public BudgetState? Previous { get; } = previous;
 
-        Interlocked.Decrement(ref state.ConsumedLlmCalls);
-        throw new AgentBudgetExceededException(state.RunId, state.MaxLlmCalls);
+        public bool IsClosed
+        {
+            get { lock (_sync) return _closed; }
+        }
+
+        public void ConsumeLlmCall()
+        {
+            // Keep close/admission/snapshot linearizable without awaits or external callbacks.
+            lock (_sync)
+            {
+                if (_closed)
+                    throw new ObjectDisposedException(nameof(AgentExecutionBudget), "The execution budget scope has ended.");
+                if (_consumedLlmCalls >= maxLlmCalls)
+                    throw new AgentBudgetExceededException(runId, maxLlmCalls);
+                _consumedLlmCalls++;
+            }
+        }
+
+        public AgentExecutionBudgetSnapshot GetSnapshot()
+        {
+            lock (_sync)
+                return new AgentExecutionBudgetSnapshot(runId, maxLlmCalls, _consumedLlmCalls);
+        }
+
+        public void Close()
+        {
+            lock (_sync) _closed = true;
+        }
     }
 
-    public AgentExecutionBudgetSnapshot? GetCurrent()
+    private sealed class Scope(AgentExecutionBudget owner, BudgetState state) : IDisposable
     {
-        var state = _current.Value;
-        return state is null
-            ? null
-            : new AgentExecutionBudgetSnapshot(state.RunId, state.MaxLlmCalls, Volatile.Read(ref state.ConsumedLlmCalls));
-    }
-
-    private sealed class BudgetState(Guid runId, int maxLlmCalls)
-    {
-        public Guid RunId { get; } = runId;
-        public int MaxLlmCalls { get; } = maxLlmCalls;
-        public int ConsumedLlmCalls;
-    }
-
-    private sealed class Scope(AgentExecutionBudget owner, BudgetState? previous) : IDisposable
-    {
-        private int _disposed;
-
         public void Dispose()
         {
-            if (Interlocked.Exchange(ref _disposed, 1) == 0)
-                owner._current.Value = previous;
+            state.Close();
+            // Closure is shared; restoring an ambient slot is local to each execution context.
+            // A shared one-shot disposed flag would prevent another context from restoring itself.
+            if (!ReferenceEquals(owner._current.Value, state)) return;
+
+            var previous = state.Previous;
+            while (previous is not null && previous.IsClosed) previous = previous.Previous;
+            owner._current.Value = previous;
         }
     }
 }
