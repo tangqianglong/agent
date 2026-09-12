@@ -10,11 +10,15 @@ namespace CodingAgent.Infrastructure.Security;
 /// </summary>
 internal sealed class DeveloperReceiptAuthenticationBoundaryStartupValidator(
     DeveloperReceiptAuthenticationOptions options,
-    IDeveloperReceiptAuthenticator authenticator) : IHostedService
+    IDeveloperReceiptAuthenticator authenticator,
+    DeveloperReceiptAuthenticationConfigurationSnapshot? configurationSnapshot = null) : IHostedService
 {
+    private readonly DeveloperReceiptAuthenticationConfigurationSnapshot _configuration =
+        configurationSnapshot ?? new(options);
+
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        DeveloperReceiptAuthenticationBoundaryGuard.Validate(options, authenticator);
+        DeveloperReceiptAuthenticationBoundaryGuard.Validate(_configuration.CreateOptions(), authenticator);
         return Task.CompletedTask;
     }
 

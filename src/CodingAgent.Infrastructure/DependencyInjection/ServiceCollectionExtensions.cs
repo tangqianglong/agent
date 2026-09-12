@@ -101,6 +101,10 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton(sourceMutationLockOptions);
         services.TryAddSingleton(developerSessionCleanupOptions);
         services.TryAddSingleton(developerReceiptAuthenticationOptions);
+        // Capture the object validated above, never a pre-registered or subsequently replaced
+        // mutable options service. All receipt lifecycle consumers share this admitted snapshot.
+        services.AddSingleton(new DeveloperReceiptAuthenticationConfigurationSnapshot(
+            developerReceiptAuthenticationOptions));
 
         services.AddSingleton<IAgentKernelFactory, AgentKernelFactory>();
         services.AddSingleton<IAgentChatCompletionProvider, AgentChatCompletionProvider>();
@@ -111,7 +115,8 @@ public static class ServiceCollectionExtensions
 
         services.AddSingleton<IDeveloperReceiptAuthenticator>(sp =>
         {
-            var options = sp.GetRequiredService<DeveloperReceiptAuthenticationOptions>();
+            var options = sp.GetRequiredService<DeveloperReceiptAuthenticationConfigurationSnapshot>()
+                .CreateOptions();
             if (!options.Enabled)
                 return DisabledDeveloperReceiptAuthenticator.Instance;
 

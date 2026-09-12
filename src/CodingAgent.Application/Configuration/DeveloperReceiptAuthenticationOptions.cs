@@ -102,6 +102,11 @@ public sealed class DeveloperReceiptAuthenticationOptions
     public int SignCapacityRecoveryStabilitySeconds { get; set; } =
         DefaultSignCapacityRecoveryStabilitySeconds;
 
+    // Every instance field is currently a primitive value or immutable string. Snapshot tests
+    // enforce that invariant so a future mutable reference requires an explicit deep-copy policy.
+    internal DeveloperReceiptAuthenticationOptions Copy() =>
+        (DeveloperReceiptAuthenticationOptions)MemberwiseClone();
+
     public bool HasAnySetting() =>
         Enabled ||
         !string.Equals(Provider, LocalPemProvider, StringComparison.Ordinal) ||

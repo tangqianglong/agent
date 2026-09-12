@@ -43,11 +43,14 @@ internal static class DeveloperReceiptAuthenticationPossessionProbe
 internal sealed class DeveloperReceiptAuthenticationPossessionStartupValidator(
     DeveloperReceiptAuthenticationOptions options,
     IDeveloperReceiptAuthenticator authenticator,
-    ILogger<DeveloperReceiptAuthenticationPossessionStartupValidator> logger) : IHostedService
+    ILogger<DeveloperReceiptAuthenticationPossessionStartupValidator> logger,
+    DeveloperReceiptAuthenticationConfigurationSnapshot? configurationSnapshot = null) : IHostedService
 {
+    private readonly bool _enabled = (configurationSnapshot ?? new(options)).Enabled;
+
     public async Task StartAsync(CancellationToken cancellationToken)
     {
-        if (!options.Enabled)
+        if (!_enabled)
             return;
 
         try
@@ -93,12 +96,14 @@ internal sealed class DeveloperReceiptAuthenticationProviderRecoveryService : Ba
         DeveloperReceiptAuthenticationOptions options,
         IDeveloperReceiptAuthenticator authenticator,
         TimeProvider timeProvider,
-        ILogger<DeveloperReceiptAuthenticationProviderRecoveryService> logger)
+        ILogger<DeveloperReceiptAuthenticationProviderRecoveryService> logger,
+        DeveloperReceiptAuthenticationConfigurationSnapshot? configurationSnapshot = null)
         : this(
             options,
             authenticator,
             logger,
-            (delay, cancellationToken) => Task.Delay(delay, timeProvider, cancellationToken))
+            (delay, cancellationToken) => Task.Delay(delay, timeProvider, cancellationToken),
+            configurationSnapshot)
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
     }
@@ -107,13 +112,14 @@ internal sealed class DeveloperReceiptAuthenticationProviderRecoveryService : Ba
         DeveloperReceiptAuthenticationOptions options,
         IDeveloperReceiptAuthenticator authenticator,
         ILogger<DeveloperReceiptAuthenticationProviderRecoveryService> logger,
-        Func<TimeSpan, CancellationToken, Task> delay)
+        Func<TimeSpan, CancellationToken, Task> delay,
+        DeveloperReceiptAuthenticationConfigurationSnapshot? configurationSnapshot = null)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(authenticator);
         ArgumentNullException.ThrowIfNull(logger);
         ArgumentNullException.ThrowIfNull(delay);
-        _options = options;
+        _options = (configurationSnapshot ?? new(options)).CreateOptions();
         _authenticator = authenticator;
         _logger = logger;
         _delay = delay;

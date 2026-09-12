@@ -33,8 +33,12 @@ internal sealed class DeveloperReceiptAuthenticationCapabilityEvaluator(
     IDeveloperReceiptAuthenticator authenticator,
     AgentOptions agentOptions,
     DeveloperReceiptAuthenticationOptions authenticationOptions,
-    TimeProvider timeProvider)
+    TimeProvider timeProvider,
+    DeveloperReceiptAuthenticationConfigurationSnapshot? configurationSnapshot = null)
 {
+    private readonly int _expirationWarningSeconds =
+        (configurationSnapshot ?? new(authenticationOptions)).ExpirationWarningSeconds;
+
     public DeveloperReceiptAuthenticationCapabilityEvaluation Evaluate()
     {
         if (!agentOptions.RequireAuthenticatedDeveloperVerificationBeforeFinish)
@@ -90,7 +94,7 @@ internal sealed class DeveloperReceiptAuthenticationCapabilityEvaluator(
                 status);
         }
 
-        if (remaining <= TimeSpan.FromSeconds(authenticationOptions.ExpirationWarningSeconds))
+        if (remaining <= TimeSpan.FromSeconds(_expirationWarningSeconds))
         {
             return new DeveloperReceiptAuthenticationCapabilityEvaluation(
                 DeveloperReceiptAuthenticationCapabilityState.Expiring,
