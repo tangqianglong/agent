@@ -8,8 +8,28 @@ namespace CodingAgent.Infrastructure.Projects;
 /// 扫描 C#、项目文件、解决方案和说明文档，建立全文索引，并用 Roslyn 补充符号/引用/调用/项目依赖图。
 /// Roslyn 分析属于增强能力：即使个别项目包含无法解析的代码，基础文件索引仍然可用。
 /// </summary>
-public sealed class ProjectIndexer(AgentOptions options) : IProjectIndexer
+public sealed class ProjectIndexer : IProjectIndexer
 {
+    private readonly AgentOptions _options;
+
+    public ProjectIndexer(AgentOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        // One asynchronous index build and its semantic reread must use the same limits.
+        // Keep this copy private; policy changes require a newly constructed indexer.
+        _options = new AgentOptions
+        {
+            MaxIndexFileBytes = options.MaxIndexFileBytes,
+            MaxIndexedFileCharacters = options.MaxIndexedFileCharacters,
+            MaxProjectIndexCharacters = options.MaxProjectIndexCharacters,
+            MaxProjectTreeEntries = options.MaxProjectTreeEntries,
+            MaxSemanticSourceCharacters = options.MaxSemanticSourceCharacters,
+            MaxSemanticSymbols = options.MaxSemanticSymbols,
+            MaxSemanticReferences = options.MaxSemanticReferences,
+            MaxSemanticDiagnostics = options.MaxSemanticDiagnostics
+        };
+    }
+
     private static readonly HashSet<string> Extensions = new(StringComparer.OrdinalIgnoreCase)
     { ".cs", ".csproj", ".sln", ".slnx", ".md", ".props", ".targets", ".json" };
     private static readonly HashSet<string> IgnoredDirectories = new(StringComparer.OrdinalIgnoreCase)
@@ -30,7 +50,7 @@ public sealed class ProjectIndexer(AgentOptions options) : IProjectIndexer
             var safeFile = await SafeFileAccess.ReadAllTextAsync(
                 index.ProjectPath,
                 file,
-                options.MaxIndexFileBytes,
+                _options.MaxIndexFileBytes,
                 cancellationToken);
             if (safeFile is null) continue;
 
@@ -38,10 +58,10 @@ public sealed class ProjectIndexer(AgentOptions options) : IProjectIndexer
             var fullContentHash = TextContentHasher.Compute(fullContent);
             var isSensitive = SensitiveFilePolicy.ContainsSensitiveContent(fullContent);
             var content = isSensitive ? "[SENSITIVE CONTENT REDACTED FROM LLM CONTEXT]" : fullContent;
-            var isTruncated = content.Length > options.MaxIndexedFileCharacters;
+            var isTruncated = content.Length > _options.MaxIndexedFileCharacters;
             if (isTruncated)
-                content = content[..options.MaxIndexedFileCharacters] + "\n/* index truncated: use FileTool for an exact scoped read */";
-            if (totalCharacters + content.Length > options.MaxProjectIndexCharacters) break;
+                content = content[.._options.MaxIndexedFileCharacters] + "\n/* index truncated: use FileTool for an exact scoped read */";
+            if (totalCharacters + content.Length > _options.MaxProjectIndexCharacters) break;
             totalCharacters += content.Length;
 
             index.Files.Add(new ProjectFileEntry
@@ -60,7 +80,7 @@ public sealed class ProjectIndexer(AgentOptions options) : IProjectIndexer
         index.Summary = $"Indexed {index.Files.Count} files ({totalCharacters} prompt characters): " +
                         string.Join(", ", index.Files.GroupBy(item => item.Extension).Select(group => $"{group.Key}:{group.Count()}"));
 
-        var analyzer = new RoslynProjectAnalyzer(options);
+        var analyzer = new RoslynProjectAnalyzer(_options);
         await analyzer.EnrichAsync(index, cancellationToken);
         index.Summary += $". {index.SemanticSummary}";
         return index;
@@ -156,7 +176,7 @@ public sealed class ProjectIndexer(AgentOptions options) : IProjectIndexer
         symbol.BaseTypes.Any(item => item.Contains(term, StringComparison.OrdinalIgnoreCase));
 
     private IEnumerable<string> EnumerateFiles(string root, CancellationToken cancellationToken) =>
-        SafeFileTree.EnumerateFiles(root, IgnoredDirectories, options.MaxProjectTreeEntries, cancellationToken);
+        SafeFileTree.EnumerateFiles(root, IgnoredDirectories, _options.MaxProjectTreeEntries, cancellationToken);
 
     private static int CountOccurrences(string content, string term)
     {
