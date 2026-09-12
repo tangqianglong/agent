@@ -11,6 +11,19 @@ internal static class DeveloperReceiptAuthenticationPossessionProbe
     private const string ProbeDomain = "provider-possession/v1";
     private const int ChallengeBytes = 32;
 
+    internal static void TryLog(Action log)
+    {
+        try
+        {
+            log();
+        }
+        catch
+        {
+            // Diagnostic sink failures must not change probe outcomes, interrupt recovery,
+            // or replace the sanitized exception used to reject permanent startup failures.
+        }
+    }
+
     public static async Task ExecuteAsync(
         IDeveloperReceiptAuthenticator authenticator,
         CancellationToken cancellationToken)
@@ -61,8 +74,8 @@ internal sealed class DeveloperReceiptAuthenticationPossessionStartupValidator(
         }
         catch (DeveloperReceiptAuthenticationProviderUnavailableException)
         {
-            logger.LogWarning(
-                "Developer receipt authentication provider is unavailable during the startup possession probe; Worker admission remains drained.");
+            DeveloperReceiptAuthenticationPossessionProbe.TryLog(() => logger.LogWarning(
+                "Developer receipt authentication provider is unavailable during the startup possession probe; Worker admission remains drained."));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -70,9 +83,9 @@ internal sealed class DeveloperReceiptAuthenticationPossessionStartupValidator(
         }
         catch (Exception exception)
         {
-            logger.LogCritical(
+            DeveloperReceiptAuthenticationPossessionProbe.TryLog(() => logger.LogCritical(
                 "Developer receipt authentication startup possession probe failed permanently with {ExceptionType}.",
-                exception.GetType().FullName);
+                exception.GetType().FullName));
             throw new InvalidOperationException(
                 "Developer receipt authentication startup possession validation failed.");
         }
@@ -153,13 +166,13 @@ internal sealed class DeveloperReceiptAuthenticationProviderRecoveryService : Ba
                 await DeveloperReceiptAuthenticationPossessionProbe.ExecuteAsync(
                     boundary,
                     stoppingToken).ConfigureAwait(false);
-                _logger.LogInformation(
-                    "Developer receipt authentication provider recovered after a bounded possession probe.");
+                DeveloperReceiptAuthenticationPossessionProbe.TryLog(() => _logger.LogInformation(
+                    "Developer receipt authentication provider recovered after a bounded possession probe."));
             }
             catch (DeveloperReceiptAuthenticationProviderUnavailableException)
             {
-                _logger.LogWarning(
-                    "Developer receipt authentication provider remains unavailable after a bounded possession probe.");
+                DeveloperReceiptAuthenticationPossessionProbe.TryLog(() => _logger.LogWarning(
+                    "Developer receipt authentication provider remains unavailable after a bounded possession probe."));
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -167,9 +180,9 @@ internal sealed class DeveloperReceiptAuthenticationProviderRecoveryService : Ba
             }
             catch (Exception exception)
             {
-                _logger.LogError(
+                DeveloperReceiptAuthenticationPossessionProbe.TryLog(() => _logger.LogError(
                     "Developer receipt authentication provider recovery stopped after permanent failure {ExceptionType}.",
-                    exception.GetType().FullName);
+                    exception.GetType().FullName));
             }
         }
     }
