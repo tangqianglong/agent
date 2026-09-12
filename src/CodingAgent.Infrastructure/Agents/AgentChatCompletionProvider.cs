@@ -170,10 +170,10 @@ internal sealed class AgentKernelFactory : IAgentKernelFactory
     }
 }
 
-internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider, IDisposable
+internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider, IOpenAIModelRoutingSnapshotSource, IDisposable
 {
     private readonly IOpenAIModelCatalog _modelCatalog;
-    private readonly OpenAIOptions _options;
+    private readonly OpenAIModelRoutingSnapshot _routingSnapshot;
     private readonly OpenAIEndpointDescriptor _endpoint;
     private readonly OpenAITransportDescriptor _transport;
     private readonly IAgentKernelFactory _kernelFactory;
@@ -200,6 +200,8 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
         ArgumentNullException.ThrowIfNull(transport);
         ArgumentNullException.ThrowIfNull(kernelFactory);
         ArgumentNullException.ThrowIfNull(logger);
+        var routingSnapshot = OpenAIModelRoutingSnapshot.Capture(options);
+        options.ValidateProductionRanges();
         if (!string.Equals(
                 endpoint.EndpointFingerprint,
                 kernelFactory.EndpointFingerprint,
@@ -217,9 +219,8 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
                 "The OpenAI kernel factory transport identity does not match the frozen process transport identity.");
         }
 
-        options.ValidateProductionRanges();
         _modelCatalog = modelCatalog;
-        _options = options;
+        _routingSnapshot = routingSnapshot;
         _endpoint = endpoint;
         _transport = transport;
         _kernelFactory = kernelFactory;
@@ -245,6 +246,8 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
     public string EndpointFingerprint => _endpoint.EndpointFingerprint;
     public string TransportFingerprint => _transport.TransportFingerprint;
 
+    OpenAIModelRoutingSnapshot IOpenAIModelRoutingSnapshotSource.RoutingSnapshot => _routingSnapshot;
+
     public async Task<AgentChatCompletionContext> GetAsync(
         AgentModelRequest request,
         IReadOnlyCollection<string> excludedModelIds,
@@ -258,21 +261,21 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
         {
             var catalog = await _modelCatalog.GetModelsAsync(cancellationToken);
             ThrowIfUnavailable(cancellationToken);
-            route = OpenAIModelRouter.Route(_options, catalog.Models, request);
+            route = _routingSnapshot.Route(catalog.Models, request);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             throw;
         }
         catch (Exception ex) when (
-            !string.IsNullOrWhiteSpace(_options.ModelId) &&
+            !string.IsNullOrWhiteSpace(_routingSnapshot.ModelId) &&
             ex is HttpRequestException or InvalidDataException or JsonException or TaskCanceledException or TimeoutException)
         {
             ThrowIfUnavailable(cancellationToken);
             route =
             [
                 new OpenAIModelRouter.Candidate(
-                    _options.ModelId.Trim(),
+                    _routingSnapshot.ModelId.Trim(),
                     "catalog-unavailable-configured-fallback",
                     int.MaxValue,
                     string.Empty)
@@ -295,7 +298,7 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
                 failureKind,
                 httpStatusCode,
                 request.Purpose,
-                _options.ModelId.Trim()));
+                _routingSnapshot.ModelId.Trim()));
         }
 
         ThrowIfUnavailable(cancellationToken);

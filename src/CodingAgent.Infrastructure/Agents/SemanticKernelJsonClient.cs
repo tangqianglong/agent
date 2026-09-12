@@ -49,6 +49,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
 
     private readonly IAgentChatCompletionProvider _chatCompletionProvider;
     private readonly OpenAIOptions _options;
+    private readonly OpenAIModelRoutingSnapshot _routingSnapshot;
     private readonly CompletionLimits _completionLimits;
     private readonly int _maxOperationDispatches;
     private readonly OpenAIEndpointDescriptor _endpoint;
@@ -295,6 +296,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         ArgumentNullException.ThrowIfNull(leaseAccessor);
         ArgumentNullException.ThrowIfNull(durabilityCheckpoint);
         ArgumentNullException.ThrowIfNull(logger);
+        var routingSnapshot = OpenAIModelRoutingSnapshot.Capture(options);
         options.ValidateDurablePayloadLimits();
         options.ValidateProductionRanges();
         EnsurePositive(providerRequestTimeout, nameof(providerRequestTimeout));
@@ -316,8 +318,16 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 "The chat completion provider transport identity does not match the frozen process transport identity.");
         }
 
+        if (chatCompletionProvider is IOpenAIModelRoutingSnapshotSource source &&
+            !routingSnapshot.Matches(source.RoutingSnapshot))
+        {
+            throw new InvalidOperationException(
+                "The chat completion provider routing policy does not match the frozen client routing policy.");
+        }
+
         _chatCompletionProvider = chatCompletionProvider;
         _options = options;
+        _routingSnapshot = routingSnapshot;
         _completionLimits = CompletionLimits.Capture(options);
         _maxOperationDispatches = checked(_completionLimits.JsonRetryCount + 1);
         _endpoint = endpoint;
@@ -468,13 +478,13 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 ResponseType = responseType,
                 selectedRoute.ModelId,
                 selectedRoute.SelectionReason,
-                _options.AutoSelectModel,
-                _options.AutonomousModelRouting,
-                _options.MinimumAutonomousModelVersion,
-                PreferredPlanningModels = _options.PreferredPlanningModels.ToArray(),
-                PreferredCodingModels = _options.PreferredCodingModels.ToArray(),
-                PreferredReviewModels = _options.PreferredReviewModels.ToArray(),
-                AdditionalAutonomousModels = _options.AdditionalAutonomousModels.ToArray()
+                _routingSnapshot.AutoSelectModel,
+                _routingSnapshot.AutonomousModelRouting,
+                _routingSnapshot.MinimumAutonomousModelVersion,
+                PreferredPlanningModels = _routingSnapshot.PreferredPlanningModels.ToArray(),
+                PreferredCodingModels = _routingSnapshot.PreferredCodingModels.ToArray(),
+                PreferredReviewModels = _routingSnapshot.PreferredReviewModels.ToArray(),
+                AdditionalAutonomousModels = _routingSnapshot.AdditionalAutonomousModels.ToArray()
             });
             definition = BuildDefinition(selectedRoute.ModelId, routeFingerprint, structuredOutput: true);
         }
