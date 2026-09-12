@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodingAgent.Application.Abstractions;
@@ -10,8 +9,9 @@ namespace CodingAgent.Infrastructure.Memory;
 /// <summary>按稳定 tenant/principal owner 与 ConversationId 原子持久化团队消息。</summary>
 public sealed class FileConversationMemory(string storagePath, ILogger<FileConversationMemory> logger) : IConversationMemory
 {
-    private readonly ConcurrentDictionary<ConversationKey, SemaphoreSlim> _locks = new();
-    private readonly ConcurrentDictionary<ConversationIdempotencyKey, SemaphoreSlim> _idempotencyLocks = new();
+    private readonly object _lockSync = new();
+    private readonly Dictionary<ConversationKey, LockEntry> _locks = new();
+    private readonly Dictionary<ConversationIdempotencyKey, LockEntry> _idempotencyLocks = new();
     private readonly JsonSerializerOptions _jsonOptions = new(JsonSerializerDefaults.Web)
     {
         WriteIndented = true,
@@ -42,8 +42,7 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
                 Replayed: false);
 
         var key = new ConversationIdempotencyKey(owner, idempotency.KeyHash);
-        var gate = _idempotencyLocks.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken);
+        var gate = await AcquireLockAsync(_idempotencyLocks, key, cancellationToken);
         try
         {
             var path = GetIdempotencyPath(owner, idempotency.KeyHash);
@@ -76,7 +75,7 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
         }
         finally
         {
-            gate.Release();
+            gate.Dispose();
         }
     }
     public async Task<ConversationEntry> AddAsync(
@@ -89,8 +88,7 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
         ValidateEntry(entry);
 
         var key = new ConversationKey(owner, entry.ConversationId);
-        var gate = _locks.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken);
+        var gate = await AcquireLockAsync(_locks, key, cancellationToken);
         try
         {
             var path = GetPath(owner, entry.ConversationId);
@@ -114,7 +112,7 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
         }
         finally
         {
-            gate.Release();
+            gate.Dispose();
         }
     }
 
@@ -157,8 +155,7 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
         if (conversationId == Guid.Empty) return [];
         limit = Math.Clamp(limit, 1, 500);
         var key = new ConversationKey(owner, conversationId);
-        var gate = _locks.GetOrAdd(key, static _ => new SemaphoreSlim(1, 1));
-        await gate.WaitAsync(cancellationToken);
+        var gate = await AcquireLockAsync(_locks, key, cancellationToken);
         try
         {
             var path = GetPath(owner, conversationId);
@@ -170,7 +167,78 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
         }
         finally
         {
-            gate.Release();
+            gate.Dispose();
+        }
+    }
+
+    private async Task<LockLease<TKey>> AcquireLockAsync<TKey>(
+        Dictionary<TKey, LockEntry> registry,
+        TKey key,
+        CancellationToken cancellationToken) where TKey : notnull
+    {
+        LockEntry entry;
+        lock (_lockSync)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!registry.TryGetValue(key, out entry!))
+            {
+                entry = new LockEntry();
+                registry.Add(key, entry);
+            }
+            // Count queued callers before waiting: a holder must not retire their gate.
+            entry.References = checked(entry.References + 1);
+        }
+
+        try
+        {
+            await entry.Gate.WaitAsync(cancellationToken);
+        }
+        catch
+        {
+            ReleaseLockReference(registry, key, entry, acquired: false);
+            throw;
+        }
+        return new LockLease<TKey>(this, registry, key, entry);
+    }
+
+    private void ReleaseLockReference<TKey>(
+        Dictionary<TKey, LockEntry> registry,
+        TKey key,
+        LockEntry entry,
+        bool acquired) where TKey : notnull
+    {
+        lock (_lockSync)
+        {
+            if (acquired)
+                entry.Gate.Release();
+            if (--entry.References == 0)
+            {
+                // No holder, waiter or in-flight acquisition can use this semaphore now.
+                // New admissions share this lock, so an identity cannot have two live gates.
+                registry.Remove(key);
+                entry.Gate.Dispose();
+            }
+        }
+    }
+
+    private sealed class LockEntry
+    {
+        public SemaphoreSlim Gate { get; } = new(1, 1);
+        public int References { get; set; }
+    }
+
+    private sealed class LockLease<TKey>(
+        FileConversationMemory owner,
+        Dictionary<TKey, LockEntry> registry,
+        TKey key,
+        LockEntry entry) : IDisposable where TKey : notnull
+    {
+        private int _released;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0)
+                owner.ReleaseLockReference(registry, key, entry, acquired: true);
         }
     }
 
