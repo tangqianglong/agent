@@ -29,7 +29,8 @@ public sealed class CommandHardPolicyEvaluatorTests
         Assert.NotNull(result.NormalizedCommand);
         Assert.Equal("dotnet", result.NormalizedCommand.FileName);
         Assert.Equal(Path.GetFullPath(WorkingDirectory), result.NormalizedCommand.WorkingDirectory);
-        Assert.Same(command.Arguments, result.NormalizedCommand.Arguments);
+        Assert.Equal(command.Arguments, result.NormalizedCommand.Arguments);
+        Assert.NotSame(command.Arguments, result.NormalizedCommand.Arguments);
         Assert.True(CommandPolicyEvaluationContract.IsCanonicalPolicySha256(result.PolicySha256));
         Assert.Equal(result.PolicySha256, CreateSut().Evaluate(command).PolicySha256);
     }

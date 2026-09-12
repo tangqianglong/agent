@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using System.Security.Cryptography;
 using System.Text;
 using CodingAgent.Application.Abstractions;
@@ -64,12 +65,18 @@ public sealed class CommandHardPolicyEvaluator : ICommandHardPolicyEvaluator
         ArgumentNullException.ThrowIfNull(command);
         var rawFileName = command.FileName?.Trim() ?? string.Empty;
         var executable = Path.GetFileNameWithoutExtension(rawFileName).ToLowerInvariant();
-        if (!CommandArgumentPolicy.TryValidate(command.Arguments, out var argumentPolicyError))
+        if (!TrySnapshotArguments(command.Arguments, out var arguments, out var argumentPolicyError))
         {
             return Deny(
                 CommandHardPolicyReasonCodes.ArgumentsInvalid,
                 argumentPolicyError);
         }
+
+        // Read-only interfaces do not confer ownership. Validate and dispatch the same detached
+        // values, even when a policy callback or a later backend admission awaits caller mutation.
+        // Capture environment before callbacks but preserve the existing denial precedence below.
+        var environmentSnapshotValid = TrySnapshotEnvironment(command.EnvironmentVariables, out var environment);
+        command = command with { Arguments = arguments, EnvironmentVariables = environment };
 
         if (HasForbiddenArgumentCharacters(command.Arguments))
         {
@@ -111,7 +118,7 @@ public sealed class CommandHardPolicyEvaluator : ICommandHardPolicyEvaluator
                 "命令参数被声明式 capability 拒绝。");
         }
 
-        if (!HasValidEnvironment(
+        if (!environmentSnapshotValid || !HasValidEnvironment(
                 command.EnvironmentVariables,
                 command.ClearInheritedEnvironment,
                 capability.EnvironmentPolicy))
@@ -150,6 +157,98 @@ public sealed class CommandHardPolicyEvaluator : ICommandHardPolicyEvaluator
             return Deny(
                 CommandHardPolicyReasonCodes.WorkingDirectoryRejected,
                 "命令工作目录不在允许工作区中或无法安全验证。");
+        }
+    }
+
+    private static bool TrySnapshotArguments(
+        IReadOnlyList<string>? source,
+        out IReadOnlyList<string> arguments,
+        out string error)
+    {
+        arguments = Array.Empty<string>();
+        error = "Command arguments could not be safely captured.";
+        if (source is null)
+        {
+            error = "Command arguments are required.";
+            return false;
+        }
+
+        try
+        {
+            var count = source.Count;
+            if (count < 0)
+                return false;
+            if (count > CommandArgumentPolicy.MaximumArgumentCount)
+            {
+                error = $"Command argument count exceeds the production maximum of {CommandArgumentPolicy.MaximumArgumentCount}.";
+                return false;
+            }
+
+            var snapshot = new string[count];
+            for (var index = 0; index < count; index++)
+                snapshot[index] = source[index];
+            if (!CommandArgumentPolicy.TryValidate(snapshot, out error))
+                return false;
+
+            arguments = Array.AsReadOnly(snapshot);
+            return true;
+        }
+        catch (Exception exception) when (exception is
+                   ArgumentException or
+                   InvalidOperationException or
+                   IndexOutOfRangeException or
+                   NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    private static bool TrySnapshotEnvironment(
+        IReadOnlyDictionary<string, string?>? source,
+        out IReadOnlyDictionary<string, string?>? environment)
+    {
+        environment = null;
+        if (source is null)
+            return true;
+
+        try
+        {
+            var count = source.Count;
+            if (count is < 0 or > CommandExecutionEnvironmentFingerprintLimits.MaximumEnvironmentVariables)
+                return false;
+
+            var snapshot = new Dictionary<string, string?>(count, StringComparer.Ordinal);
+            using var enumerator = source.GetEnumerator();
+            if (enumerator is null)
+                return false;
+            while (enumerator.MoveNext())
+            {
+                // A hostile or concurrently modified collection may disagree with Count. Inspect
+                // at most the bounded declared number of entries and one end-of-sequence check.
+                if (snapshot.Count >= count)
+                    return false;
+                var pair = enumerator.Current;
+                if (pair.Key is null ||
+                    pair.Key.Length > CommandExecutionEnvironmentFingerprintLimits.MaximumEnvironmentNameCharacters ||
+                    pair.Value?.Length > CommandExecutionEnvironmentFingerprintLimits.MaximumEnvironmentValueCharacters ||
+                    !snapshot.TryAdd(pair.Key, pair.Value))
+                {
+                    return false;
+                }
+            }
+
+            if (snapshot.Count != count)
+                return false;
+            environment = new ReadOnlyDictionary<string, string?>(snapshot);
+            return true;
+        }
+        catch (Exception exception) when (exception is
+                   ArgumentException or
+                   InvalidOperationException or
+                   IndexOutOfRangeException or
+                   NotSupportedException)
+        {
+            return false;
         }
     }
 
