@@ -49,6 +49,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
 
     private readonly IAgentChatCompletionProvider _chatCompletionProvider;
     private readonly OpenAIOptions _options;
+    private readonly CompletionLimits _completionLimits;
     private readonly int _maxOperationDispatches;
     private readonly OpenAIEndpointDescriptor _endpoint;
     private readonly OpenAITransportDescriptor _transport;
@@ -72,6 +73,32 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         MaxDepth = 64
     };
     private static readonly JsonSerializerOptions StrictJsonOptions = CreateJsonOptions();
+
+    private sealed record CompletionLimits(
+        int JsonRetryCount,
+        int MaxResponseCharacters,
+        int MaxInputTokensPerCall,
+        int MaxOutputTokensPerCall)
+    {
+        public static CompletionLimits Capture(OpenAIOptions options)
+        {
+            // Validate the captured values, not a caller-owned object that can change later.
+            var captured = new OpenAIOptions
+            {
+                JsonRetryCount = options.JsonRetryCount,
+                MaxResponseCharacters = options.MaxResponseCharacters,
+                MaxInputTokensPerCall = options.MaxInputTokensPerCall,
+                MaxOutputTokensPerCall = options.MaxOutputTokensPerCall
+            };
+            captured.ValidateDurablePayloadLimits();
+            captured.ValidateProductionRanges();
+            return new CompletionLimits(
+                captured.JsonRetryCount,
+                captured.MaxResponseCharacters,
+                captured.MaxInputTokensPerCall,
+                captured.MaxOutputTokensPerCall);
+        }
+    }
 
     public SemanticKernelJsonClient(
         IAgentChatCompletionProvider chatCompletionProvider,
@@ -291,7 +318,8 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
 
         _chatCompletionProvider = chatCompletionProvider;
         _options = options;
-        _maxOperationDispatches = checked(options.JsonRetryCount + 1);
+        _completionLimits = CompletionLimits.Capture(options);
+        _maxOperationDispatches = checked(_completionLimits.JsonRetryCount + 1);
         _endpoint = endpoint;
         _transport = transport;
         _executionBudget = executionBudget;
@@ -370,15 +398,15 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                     operation.ResponseContractVersion,
                     operation.ParserVersion,
                     operation.ValidatorVersion,
-                    _options.MaxResponseCharacters,
+                    _completionLimits.MaxResponseCharacters,
                     MaxOperationDispatches = _maxOperationDispatches,
                     lease.MaxLlmInputTokens,
                     lease.MaxLlmOutputTokens,
                     lease.MaxLlmTotalTokens,
-                    _options.MaxInputTokensPerCall,
-                    _options.MaxOutputTokensPerCall,
+                    _completionLimits.MaxInputTokensPerCall,
+                    _completionLimits.MaxOutputTokensPerCall,
                     MaxTotalTokensPerCall = checked(
-                        (long)_options.MaxInputTokensPerCall + _options.MaxOutputTokensPerCall)
+                        (long)_completionLimits.MaxInputTokensPerCall + _completionLimits.MaxOutputTokensPerCall)
                 });
             var input = OperationIdentity.ComputeInputFingerprint(inputEnvelope);
             var operationId = OperationIdentity.CreateOperationId(
@@ -511,8 +539,8 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
             var useStructuredOutput = !structuredOutputWasRejected;
             var requestUserPrompt = normalizedUserPrompt + correction;
             EnsureConfigured();
-            var reservedInputTokens = (long)_options.MaxInputTokensPerCall;
-            var reservedOutputTokens = (long)_options.MaxOutputTokensPerCall;
+            var reservedInputTokens = (long)_completionLimits.MaxInputTokensPerCall;
+            var reservedOutputTokens = (long)_completionLimits.MaxOutputTokensPerCall;
             var reservedTotalTokens = checked(reservedInputTokens + reservedOutputTokens);
             var requestHash = ComputeCanonicalHash(new
             {
@@ -577,7 +605,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                             var settings = new OpenAIPromptExecutionSettings
                             {
                                 Temperature = 0.1,
-                                MaxTokens = _options.MaxOutputTokensPerCall
+                                MaxTokens = _completionLimits.MaxOutputTokensPerCall
                             };
                             if (useStructuredOutput)
                                 settings.ResponseFormat = typeof(T);
@@ -761,7 +789,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                         $"Provider returned durable LLM dispatch {authorization.DispatchNo}, but execution stopped before its raw response checkpoint.", ex);
                 }
 
-                if (content.Length > _options.MaxResponseCharacters)
+                if (content.Length > _completionLimits.MaxResponseCharacters)
                 {
                     try
                     {
@@ -792,7 +820,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
 
                     throw new DurableOperationException(
                         $"Provider returned {content.Length} characters for durable LLM dispatch " +
-                        $"{authorization.DispatchNo}, above the configured limit {_options.MaxResponseCharacters}.");
+                        $"{authorization.DispatchNo}, above the configured limit {_completionLimits.MaxResponseCharacters}.");
                 }
 
                 var rawHash = ComputeHash(content);
@@ -855,11 +883,11 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
 
         try
         {
-            if (raw.Length > _options.MaxResponseCharacters)
+            if (raw.Length > _completionLimits.MaxResponseCharacters)
             {
                 TryLog(() => _logger.LogWarning(
                     "Durable LLM dispatch {DispatchNo} contains {ResponseCharacters} raw characters, above the configured limit {MaximumCharacters}.",
-                    dispatch.DispatchNo, raw.Length, _options.MaxResponseCharacters));
+                    dispatch.DispatchNo, raw.Length, _completionLimits.MaxResponseCharacters));
                 return await _operationStore.RecordRejectedAsync(
                     lease, snapshot.OperationId, dispatch.DispatchNo,
                     "local_response_limit", RawResponseTooLargeCode, cancellationToken);
@@ -1260,7 +1288,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         var routingRequest = new AgentModelRequest(
             purpose, systemPrompt.Length + userPrompt.Length, typeof(T).Name);
 
-        for (var attempt = 0; attempt <= _options.JsonRetryCount; attempt++)
+        for (var attempt = 0; attempt <= _completionLimits.JsonRetryCount; attempt++)
         {
             AgentChatCompletionContext? completion = null;
             var providerResponseObserved = false;
@@ -1274,7 +1302,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 var settings = new OpenAIPromptExecutionSettings
                 {
                     Temperature = 0.1,
-                    MaxTokens = _options.MaxOutputTokensPerCall
+                    MaxTokens = _completionLimits.MaxOutputTokensPerCall
                 };
                 if (useStructuredOutput)
                     settings.ResponseFormat = typeof(T);
@@ -1300,9 +1328,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
 
                 providerResponseObserved = true;
                 var content = response.Content ?? string.Empty;
-                if (content.Length > _options.MaxResponseCharacters)
+                if (content.Length > _completionLimits.MaxResponseCharacters)
                     throw new JsonException(
-                        $"模型响应 {content.Length} 字符，超过上限 {_options.MaxResponseCharacters}。");
+                        $"模型响应 {content.Length} 字符，超过上限 {_completionLimits.MaxResponseCharacters}。");
 
                 TryLog(() => _logger.LogInformation(
                     "Agent model completed: purpose={Purpose}, responseType={ResponseType}, model={ModelId}, attempt={Attempt}.",
@@ -1320,7 +1348,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 TryLog(() => _logger.LogWarning(
                     "模型 {ModelId} 拒绝 JSON Schema（HTTP {StatusCode}），已降级为提示词 JSON 模式。",
                     completion.ModelId, ex.StatusCode));
-                if (attempt < _options.JsonRetryCount)
+                if (attempt < _completionLimits.JsonRetryCount)
                     await DelayBeforeRetryAsync(attempt, cancellationToken);
             }
             catch (Exception ex) when (
@@ -1427,7 +1455,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 lastError = ex;
                 excludedModels.Add(completion.ModelId);
                 correction = "\n\n上一次输出未通过严格 JSON 合同。请只返回一个根 JSON 对象；不要使用 Markdown 或解释，不要添加未知/重复字段，并保持字段名和枚举值的精确大小写。";
-                if (attempt < _options.JsonRetryCount)
+                if (attempt < _completionLimits.JsonRetryCount)
                     TryLog(() => _logger.LogWarning(ex,
                         "模型 {ModelId} 的完整响应已观察但本地输出校验失败；下次重试将自主切换备用模型。",
                         completion.ModelId));
@@ -1435,7 +1463,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         }
 
         throw new InvalidOperationException(
-            $"可用模型连续 {_options.JsonRetryCount + 1} 次未返回有效的 {typeof(T).Name} JSON。",
+            $"可用模型连续 {_completionLimits.JsonRetryCount + 1} 次未返回有效的 {typeof(T).Name} JSON。",
             lastError);
     }
 
