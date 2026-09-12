@@ -25,6 +25,13 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
         AllowDuplicateProperties = false,
         Converters = { new JsonStringEnumConverter() }
     };
+    // Ledger fields authorize replay and write-ahead recovery. Reject ambiguous authority
+    // before it can replace the requested entry identity or touch conversation history.
+    private readonly JsonSerializerOptions _idempotencyReadOptions = new(JsonSerializerDefaults.Web)
+    {
+        RespectRequiredConstructorParameters = true,
+        AllowDuplicateProperties = false
+    };
     private string StoragePath { get; } = Path.GetFullPath(storagePath);
 
     public async Task<ConversationWriteResult> AddIdempotentAsync(
@@ -319,7 +326,7 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
             await using var stream = File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             var record = await JsonSerializer.DeserializeAsync<ConversationFileIdempotencyRecord>(
                 stream,
-                _jsonOptions,
+                _idempotencyReadOptions,
                 cancellationToken)
                 ?? throw new JsonException("Conversation idempotency record deserialized to null.");
             if (record.SchemaVersion != 1 ||
