@@ -921,7 +921,8 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         }
         catch (Exception ex) when (ex is JsonException or NotSupportedException)
         {
-            TryLog(() => _logger.LogWarning(ex,
+            // Parser exceptions can contain private response fields or values; never send them to log sinks.
+            TryLog(() => _logger.LogWarning(
                 "Durable LLM dispatch {DispatchNo} failed local JSON verification; raw response remains checkpointed.",
                 dispatch.DispatchNo));
             return await _operationStore.RecordRejectedAsync(
@@ -1455,8 +1456,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 lastError = ex;
                 excludedModels.Add(completion.ModelId);
                 correction = "\n\n上一次输出未通过严格 JSON 合同。请只返回一个根 JSON 对象；不要使用 Markdown 或解释，不要添加未知/重复字段，并保持字段名和枚举值的精确大小写。";
+                // Keep the native terminal error above, but do not export its model-controlled contents to logs.
                 if (attempt < _completionLimits.JsonRetryCount)
-                    TryLog(() => _logger.LogWarning(ex,
+                    TryLog(() => _logger.LogWarning(
                         "模型 {ModelId} 的完整响应已观察但本地输出校验失败；下次重试将自主切换备用模型。",
                         completion.ModelId));
             }

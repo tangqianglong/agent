@@ -294,6 +294,155 @@ public sealed class SemanticKernelJsonClientLoggingBoundaryTests
         fixture.AssertSingleDispatch();
     }
 
+    // Synthetic canaries deliberately enter native parser exceptions, never production logs.
+    private const string PrivacyCanary = "synthetic-private-json-field-667";
+    private const string PrivacyValid = "{\"value\":\"Coding\"}";
+    private sealed record PrivacyReply(AgentModelPurpose Value);
+
+    [Theory]
+    [InlineData("member")]
+    [InlineData("enum")]
+    public async Task Privacy_LegacyRetry_OmitsRawExceptionWithoutChangingRetry(string kind)
+    {
+        var raw = PrivacyInvalidResponse(kind);
+        var entries = new ConcurrentQueue<Entry>();
+        using var logs = PrivacyLoggerFactory(entries);
+        using var fixture = new Fixture(logs.CreateLogger<SemanticKernelJsonClient>(), new Step(raw), new Step(PrivacyValid));
+        Assert.Equal(AgentModelPurpose.Coding, (await fixture.Complete<PrivacyReply>()).Value);
+        Assert.Equal(2, fixture.Chat.Calls);
+        Assert.Equal(2, fixture.Budget.GetCurrent()!.ConsumedLlmCalls);
+        Assert.Equal(2, fixture.Provider.RouteCalls);
+        Assert.Empty(fixture.Provider.Exclusions[0]);
+        Assert.Equal(new[] { Model }, fixture.Provider.Exclusions[1]);
+        Assert.Equal(new[] { true, true }, fixture.Chat.StructuredOutput);
+        AssertPrivacyDiagnostics(entries, warnings: 1, durable: false);
+    }
+
+    [Theory]
+    [InlineData("member")]
+    [InlineData("enum")]
+    public async Task Privacy_LegacyExhaustion_KeepsNativeTerminalErrorButNotLogException(string kind)
+    {
+        var raw = PrivacyInvalidResponse(kind);
+        var entries = new ConcurrentQueue<Entry>();
+        using var logs = PrivacyLoggerFactory(entries);
+        var options = Options();
+        options.JsonRetryCount = 1;
+        using var fixture = new Fixture(logs.CreateLogger<SemanticKernelJsonClient>(), options, new Step(raw), new Step(raw));
+        var failure = await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Complete<PrivacyReply>());
+        var native = Assert.IsType<JsonException>(failure.InnerException);
+        Assert.Contains(PrivacyCanary, native.Message, StringComparison.Ordinal);
+        Assert.Equal(2, fixture.Chat.Calls);
+        Assert.Equal(2, fixture.Budget.GetCurrent()!.ConsumedLlmCalls);
+        Assert.Equal(2, fixture.Provider.RouteCalls);
+        Assert.Empty(fixture.Provider.Exclusions[0]);
+        Assert.Equal(new[] { Model }, fixture.Provider.Exclusions[1]);
+        Assert.Equal(new[] { true, true }, fixture.Chat.StructuredOutput);
+        AssertPrivacyDiagnostics(entries, warnings: 1, durable: false);
+    }
+
+    [Theory]
+    [InlineData("member", false)]
+    [InlineData("member", true)]
+    [InlineData("enum", false)]
+    [InlineData("enum", true)]
+    public async Task Privacy_DurableRejection_KeepsCheckpointAndReasonWithoutLogException(string kind, bool recovered)
+    {
+        var raw = PrivacyInvalidResponse(kind);
+        var entries = new ConcurrentQueue<Entry>();
+        using var stopAfterCheckpoint = new CancellationTokenSource();
+        using var logs = LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Trace)
+            .AddProvider(new CallbackProvider(entries.Enqueue))
+            .AddProvider(new CallbackProvider(entry =>
+            {
+                if (recovered && entry.Message.StartsWith("Durable agent model response checkpointed:", StringComparison.Ordinal))
+                    stopAfterCheckpoint.Cancel();
+            })));
+        var options = Options();
+        options.JsonRetryCount = 0;
+        using var fixture = new Fixture(logs.CreateLogger<SemanticKernelJsonClient>(), options, new Step(raw));
+        if (recovered)
+        {
+            var cancelled = await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+                fixture.Complete<PrivacyReply>(true, stopAfterCheckpoint.Token));
+            Assert.Equal(stopAfterCheckpoint.Token, cancelled.CancellationToken);
+            Assert.Equal(LlmOperationStatus.RawObserved, fixture.Store.Snapshot!.Status);
+            Assert.Equal(0, fixture.Store.Rejections);
+            Assert.DoesNotContain(entries, entry => entry.Level == LogLevel.Warning);
+        }
+        await Assert.ThrowsAsync<DurableOperationException>(() => fixture.Complete<PrivacyReply>(true));
+        await Assert.ThrowsAsync<DurableOperationException>(() => fixture.Complete<PrivacyReply>(true));
+        var snapshot = fixture.Store.Snapshot!;
+        var dispatch = Assert.Single(snapshot.Dispatches);
+        Assert.Equal(LlmOperationStatus.Failed, snapshot.Status);
+        Assert.Equal(LlmDispatchStatus.Rejected, dispatch.Status);
+        Assert.Equal("local_json_verification", dispatch.FailureClass);
+        Assert.Equal("json_validation_rejected", dispatch.ErrorCode);
+        Assert.Equal(raw, dispatch.RawResponse);
+        Assert.Equal(Hash(raw), dispatch.RawResponseHash);
+        Assert.Equal(LlmTokenAccountingState.Settled, dispatch.TokenAccountingState);
+        Assert.Null(snapshot.ParsedResponse);
+        Assert.Null(snapshot.WinnerDispatchNo);
+        Assert.Equal(1, fixture.Store.RawWrites);
+        Assert.Equal(1, fixture.Store.Rejections);
+        Assert.Equal(0, fixture.Store.Verifications);
+        fixture.AssertSingleDispatch();
+        AssertPrivacyDiagnostics(entries, warnings: 1, durable: true);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Privacy_HealthyResponse_RemainsAcceptedAndDurableReplayDoesNotRedispatch(bool durable)
+    {
+        var entries = new ConcurrentQueue<Entry>();
+        using var logs = PrivacyLoggerFactory(entries);
+        using var fixture = new Fixture(logs.CreateLogger<SemanticKernelJsonClient>(), new Step(PrivacyValid));
+        Assert.Equal(AgentModelPurpose.Coding, (await fixture.Complete<PrivacyReply>(durable)).Value);
+        if (durable)
+        {
+            Assert.Equal(AgentModelPurpose.Coding, (await fixture.Complete<PrivacyReply>(true)).Value);
+            Assert.Equal(LlmOperationStatus.Verified, fixture.Store.Snapshot!.Status);
+            Assert.Equal(1, fixture.Store.RawWrites);
+            Assert.Equal(1, fixture.Store.Verifications);
+            Assert.Equal(0, fixture.Store.Rejections);
+        }
+        fixture.AssertSingleDispatch();
+        AssertPrivacyDiagnostics(entries, warnings: 0, durable);
+    }
+
+    private static string PrivacyInvalidResponse(string kind)
+    {
+        var raw = kind switch
+        {
+            "member" => "{\"value\":\"Coding\",\"" + PrivacyCanary + "\":0}",
+            "enum" => "{\"value\":\"" + PrivacyCanary + "\"}",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind))
+        };
+        var native = Assert.Throws<JsonException>(() => SemanticKernelJsonClient.DeserializeJsonResponse<PrivacyReply>(raw));
+        Assert.Contains(PrivacyCanary, native.Message, StringComparison.Ordinal);
+        return raw;
+    }
+
+    private static ILoggerFactory PrivacyLoggerFactory(ConcurrentQueue<Entry> entries) =>
+        LoggerFactory.Create(builder => builder.SetMinimumLevel(LogLevel.Trace).AddProvider(new CallbackProvider(entries.Enqueue)));
+
+    private static void AssertPrivacyDiagnostics(IEnumerable<Entry> entries, int warnings, bool durable)
+    {
+        var recorded = entries.ToArray();
+        Assert.NotEmpty(recorded);
+        var warningEntries = recorded.Where(entry => entry.Level == LogLevel.Warning).ToArray();
+        Assert.Equal(warnings, warningEntries.Length);
+        Assert.All(warningEntries, entry => Assert.Equal(durable
+            ? "Durable LLM dispatch 1 failed local JSON verification; raw response remains checkpointed."
+            : $"模型 {Model} 的完整响应已观察但本地输出校验失败；下次重试将自主切换备用模型。", entry.Message));
+        Assert.All(recorded, entry =>
+        {
+            Assert.DoesNotContain(PrivacyCanary, entry.Message + entry.Error, StringComparison.Ordinal);
+            Assert.Null(entry.Error);
+        });
+    }
+
     private static OpenAIOptions Options() => new()
     {
         Endpoint = "https://provider.example/v1", ApiKey = Key, ModelId = Model,
@@ -364,12 +513,13 @@ public sealed class SemanticKernelJsonClientLoggingBoundaryTests
             _run = Budget.BeginRun(Lease.RunId, 16);
             Client = new(provider ?? Provider, options, new AgentOptions(), Budget, Store, _accessor, logger);
         }
-        public async Task<Reply> Complete(bool durable = false, CancellationToken token = default)
+        public Task<Reply> Complete(bool durable = false, CancellationToken token = default) => Complete<Reply>(durable, token);
+        public async Task<T> Complete<T>(bool durable = false, CancellationToken token = default)
         {
             using var lease = durable ? _accessor.Push(Lease) : null;
             return await (durable
-                ? Client.CompleteAsync<Reply>(Operation, AgentModelPurpose.Coding, "Return JSON", "hello", token)
-                : Client.CompleteAsync<Reply>(AgentModelPurpose.Coding, "Return JSON", "hello", token))
+                ? Client.CompleteAsync<T>(Operation, AgentModelPurpose.Coding, "Return JSON", "hello", token)
+                : Client.CompleteAsync<T>(AgentModelPurpose.Coding, "Return JSON", "hello", token))
                 .WaitAsync(TimeSpan.FromSeconds(10));
         }
         public void AssertSingleDispatch()
