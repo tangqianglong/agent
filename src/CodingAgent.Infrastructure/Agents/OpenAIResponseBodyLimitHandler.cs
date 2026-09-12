@@ -162,21 +162,26 @@ internal sealed class OpenAIResponseBodyLimitContent : HttpContent
         {
             try
             {
+                // Forwarding a token is not proof that an external operation observed it.
+                cancellationToken.ThrowIfCancellationRequested();
                 source = await _innerContent.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
                 ThrowIfDisposalRequested();
+                cancellationToken.ThrowIfCancellationRequested();
                 buffer = _copyBufferPool.Rent(CopyBufferBytes);
                 long observedBytes = 0;
                 while (true)
                 {
                     ThrowIfDisposalRequested();
+                    cancellationToken.ThrowIfCancellationRequested();
                     var remainingWithProbe = _maximumResponseBodyBytes - observedBytes + 1;
                     var requestedBytes = (int)Math.Min(buffer.Length, remainingWithProbe);
                     var read = await source.ReadAsync(
                         buffer.AsMemory(0, requestedBytes),
                         cancellationToken).ConfigureAwait(false);
                     ThrowIfDisposalRequested();
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (read == 0)
-                        return;
+                        break;
 
                     observedBytes += read;
                     if (observedBytes > _maximumResponseBodyBytes)
@@ -201,6 +206,9 @@ internal sealed class OpenAIResponseBodyLimitContent : HttpContent
                     _copyBufferPool.Return(buffer);
                 }
             }
+            // Pool return can block too. Do not publish success until cleanup has settled,
+            // and do not release byte ownership merely because cancellation was requested.
+            cancellationToken.ThrowIfCancellationRequested();
         }
         catch
         {
