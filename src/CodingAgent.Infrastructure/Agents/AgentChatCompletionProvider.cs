@@ -202,6 +202,12 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
         ArgumentNullException.ThrowIfNull(logger);
         var routingSnapshot = OpenAIModelRoutingSnapshot.Capture(options);
         options.ValidateProductionRanges();
+        if (modelCatalog is IOpenAIModelRoutingSnapshotSource source &&
+            !routingSnapshot.Matches(source.RoutingSnapshot))
+        {
+            throw new InvalidOperationException(
+                "The OpenAI model catalog routing policy does not match the frozen provider routing policy.");
+        }
         if (!string.Equals(
                 endpoint.EndpointFingerprint,
                 kernelFactory.EndpointFingerprint,

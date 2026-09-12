@@ -8,7 +8,7 @@ internal interface IOpenAIModelRoutingSnapshotSource
 /// <summary>Owned routing policy shared by selection and durable evidence, never caller-owned lists.</summary>
 internal sealed class OpenAIModelRoutingSnapshot
 {
-    // Only the unchanged router sees this private mutable representation. No reference escapes.
+    // Only the unchanged router and default selector see this private representation. No reference escapes.
     private readonly OpenAIOptions _routing;
 
     private OpenAIModelRoutingSnapshot(OpenAIOptions routing)
@@ -52,6 +52,9 @@ internal sealed class OpenAIModelRoutingSnapshot
     internal IReadOnlyList<OpenAIModelRouter.Candidate> Route(
         IReadOnlyCollection<string> models, AgentModelRequest request) =>
         OpenAIModelRouter.Route(_routing, models, request);
+
+    internal OpenAIModelSelector.Selection SelectDefault(IReadOnlyCollection<string> models) =>
+        OpenAIModelSelector.Select(_routing, models);
 
     internal bool Matches(OpenAIModelRoutingSnapshot other) =>
         string.Equals(ModelId, other.ModelId, StringComparison.Ordinal) &&

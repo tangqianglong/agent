@@ -11,7 +11,7 @@ namespace CodingAgent.Infrastructure.Agents;
 /// Discovers models from an OpenAI-compatible <c>/models</c> endpoint without exposing the API key.
 /// The response is bounded, validated, de-duplicated and cached for a short deterministic interval.
 /// </summary>
-public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
+public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable, IOpenAIModelRoutingSnapshotSource
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
@@ -23,6 +23,8 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
     private static readonly TimeSpan DefaultCancellationGrace = TimeSpan.FromSeconds(1);
 
     private readonly OpenAIOptions _options;
+    private readonly OpenAIModelRoutingSnapshot _routingSnapshot;
+    private readonly int _maximumResponseCharacters;
     private readonly string _apiKey;
     private readonly OpenAIEndpointDescriptor _endpoint;
     private readonly HttpClient _httpClient;
@@ -97,11 +99,16 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
         ArgumentNullException.ThrowIfNull(endpoint);
         ArgumentNullException.ThrowIfNull(handler);
         ArgumentNullException.ThrowIfNull(logger);
-        options.ValidateDurablePayloadLimits();
+        // Validate the same response budget that the HTTP reader will consume.
+        var maximumResponseCharacters = options.MaxResponseCharacters;
+        new OpenAIOptions { MaxResponseCharacters = maximumResponseCharacters }.ValidateDurablePayloadLimits();
+        var routingSnapshot = OpenAIModelRoutingSnapshot.Capture(options);
         options.ValidateProductionRanges();
 
         _timeProvider = timeProvider ?? TimeProvider.System;
         _options = options;
+        _routingSnapshot = routingSnapshot;
+        _maximumResponseCharacters = maximumResponseCharacters;
         // Bind credentials to the frozen endpoint; rotation requires a new service instance.
         _apiKey = options.ApiKey;
         _endpoint = endpoint;
@@ -112,6 +119,8 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
         EnsurePositive(_cancellationGrace, nameof(cancellationGrace));
         _httpClient = new HttpClient(handler, disposeHandler: true);
     }
+
+    OpenAIModelRoutingSnapshot IOpenAIModelRoutingSnapshotSource.RoutingSnapshot => _routingSnapshot;
 
     public Task<OpenAIModelCatalog> GetModelsAsync(CancellationToken cancellationToken)
     {
@@ -215,7 +224,7 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
 
         var payload = await ReadBoundedAsync(
             response.Content,
-            _options.MaxResponseCharacters,
+            _maximumResponseCharacters,
             cancellationToken);
         var document = JsonSerializer.Deserialize<ModelListResponse>(payload, JsonOptions)
             ?? throw new InvalidDataException("The model endpoint returned an empty JSON document.");
@@ -242,8 +251,8 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
             .OrderBy(id => id, StringComparer.OrdinalIgnoreCase)
             .ToArray();
 
-        var configuredModel = _options.ModelId.Trim();
-        var selection = OpenAIModelSelector.Select(_options, models);
+        var configuredModel = _routingSnapshot.ModelId.Trim();
+        var selection = _routingSnapshot.SelectDefault(models);
         var completedAt = _timeProvider.GetUtcNow();
         var result = new OpenAIModelCatalog(
             _endpoint.CanonicalEndpoint,
@@ -260,8 +269,7 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
                 .Where(purpose => purpose != AgentModelPurpose.General)
                 .ToImmutableDictionary(
                     purpose => purpose.ToString(),
-                    purpose => OpenAIModelRouter.Route(
-                        _options,
+                    purpose => _routingSnapshot.Route(
                         models,
                         new AgentModelRequest(purpose, 0, "CatalogPreview"))[0].ModelId,
                     StringComparer.OrdinalIgnoreCase)
