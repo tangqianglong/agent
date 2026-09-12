@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using CodingAgent.Api.Configuration;
 using CodingAgent.Api.Journal;
 using CodingAgent.Api.Jobs;
@@ -19,7 +20,22 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
     // A read-only boundary: do not change the shared writer codec or persisted bytes.
     private static readonly JsonSerializerOptions RestoreSerializerOptions = new(SqlConversationPayloadCodec.SerializerOptions)
     {
-        AllowDuplicateProperties = false
+        AllowDuplicateProperties = false,
+        TypeInfoResolver = new DefaultJsonTypeInfoResolver
+        {
+            Modifiers =
+            {
+                static typeInfo =>
+                {
+                    if (typeInfo.Type != typeof(ConversationEntry)) return;
+                    // The writer emits every mapped field, including explicit defaults/nulls.
+                    // Missing evidence must not silently become a different type, run or recipient.
+                    // Apply requiredness only on restore; keep the shared writer contract unchanged.
+                    foreach (var property in typeInfo.Properties)
+                        property.IsRequired = true;
+                }
+            }
+        }
     };
     private static readonly ColumnSpecification[] RequiredColumns =
     [
