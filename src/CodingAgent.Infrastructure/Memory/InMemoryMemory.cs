@@ -63,7 +63,7 @@ public sealed class InMemoryConversationMemory : IConversationMemory
         cancellationToken.ThrowIfCancellationRequested();
         ValidateEntry(entry);
         if (idempotency is null)
-            return Task.FromResult(new ConversationWriteResult(AddCore(owner, entry), Replayed: false));
+            return Task.FromResult(new ConversationWriteResult(AddCore(owner, entry).ToEntry(), Replayed: false));
 
         var key = new ConversationIdempotencyKey(owner, idempotency.KeyHash);
         var state = _idempotency.GetOrAdd(
@@ -75,10 +75,10 @@ public sealed class InMemoryConversationMemory : IConversationMemory
             if (!state.RequestHash.Equals(idempotency.RequestHash, StringComparison.Ordinal))
                 throw new ConversationIdempotencyConflictException();
             if (state.Entry is not null)
-                return Task.FromResult(new ConversationWriteResult(state.Entry, Replayed: true));
+                return Task.FromResult(new ConversationWriteResult(state.Entry.ToEntry(), Replayed: true));
 
             state.Entry = AddCore(owner, entry);
-            return Task.FromResult(new ConversationWriteResult(state.Entry, Replayed: false));
+            return Task.FromResult(new ConversationWriteResult(state.Entry.ToEntry(), Replayed: false));
         }
     }
 
@@ -91,10 +91,10 @@ public sealed class InMemoryConversationMemory : IConversationMemory
         ArgumentNullException.ThrowIfNull(entry);
         cancellationToken.ThrowIfCancellationRequested();
         ValidateEntry(entry);
-        return Task.FromResult(AddCore(owner, entry));
+        return Task.FromResult(AddCore(owner, entry).ToEntry());
     }
 
-    private ConversationEntry AddCore(AgentResourceOwner owner, ConversationEntry entry)
+    private StoredConversationEntry AddCore(AgentResourceOwner owner, ConversationEntry entry)
     {
         var key = new ConversationKey(owner, entry.ConversationId);
         var channel = _channels.GetOrAdd(key, static _ => new ConversationChannel());
@@ -108,9 +108,10 @@ public sealed class InMemoryConversationMemory : IConversationMemory
 
             entry.Sequence = ++channel.LastSequence;
             entry.Timestamp = DateTimeOffset.UtcNow;
-            channel.Entries.Add(entry);
-            channel.EntriesById.Add(entry.Id, entry);
-            return entry;
+            var stored = StoredConversationEntry.From(entry);
+            channel.Entries.Add(stored);
+            channel.EntriesById.Add(stored.Id, stored);
+            return stored;
         }
     }
 
@@ -169,11 +170,12 @@ public sealed class InMemoryConversationMemory : IConversationMemory
                 .Where(entry => entry.Sequence > Math.Max(0, afterSequence))
                 .OrderBy(entry => entry.Sequence)
                 .Take(limit)
+                .Select(entry => entry.ToEntry())
                 .ToArray());
         }
     }
 
-    private static void EnsureSameLogicalEntry(ConversationEntry existing, ConversationEntry requested)
+    private static void EnsureSameLogicalEntry(StoredConversationEntry existing, ConversationEntry requested)
     {
         if (existing.ConversationId != requested.ConversationId ||
             existing.RunId != requested.RunId ||
@@ -187,19 +189,49 @@ public sealed class InMemoryConversationMemory : IConversationMemory
 
     private readonly record struct ConversationKey(AgentResourceOwner Owner, Guid ConversationId);
 
+    // Only immutable values belong to the store; callers own every mutable entry they receive.
+    private sealed record StoredConversationEntry(
+        Guid Id,
+        Guid ConversationId,
+        Guid RunId,
+        long Sequence,
+        ConversationEntryType Type,
+        string Role,
+        string? RecipientRole,
+        string Content,
+        DateTimeOffset Timestamp)
+    {
+        public static StoredConversationEntry From(ConversationEntry entry) => new(
+            entry.Id, entry.ConversationId, entry.RunId, entry.Sequence, entry.Type,
+            entry.Role, entry.RecipientRole, entry.Content, entry.Timestamp);
+
+        public ConversationEntry ToEntry() => new()
+        {
+            Id = Id,
+            ConversationId = ConversationId,
+            RunId = RunId,
+            Sequence = Sequence,
+            Type = Type,
+            Role = Role,
+            RecipientRole = RecipientRole,
+            Content = Content,
+            Timestamp = Timestamp
+        };
+    }
+
     private sealed class ConversationChannel
     {
         public object SyncRoot { get; } = new();
         public long LastSequence { get; set; }
-        public List<ConversationEntry> Entries { get; } = [];
-        public Dictionary<Guid, ConversationEntry> EntriesById { get; } = [];
+        public List<StoredConversationEntry> Entries { get; } = [];
+        public Dictionary<Guid, StoredConversationEntry> EntriesById { get; } = [];
     }
 
     private sealed class ConversationIdempotencyState(string requestHash)
     {
         public object SyncRoot { get; } = new();
         public string RequestHash { get; } = requestHash;
-        public ConversationEntry? Entry { get; set; }
+        public StoredConversationEntry? Entry { get; set; }
     }
 
     private readonly record struct ConversationIdempotencyKey(AgentResourceOwner Owner, string KeyHash);
