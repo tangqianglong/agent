@@ -24,7 +24,7 @@ RUN test ! -e /tmp/coding-agent-nuget \
 COPY tools/CodingAgent.CsiProbe/ tools/CodingAgent.CsiProbe/
 RUN --network=none dotnet publish tools/CodingAgent.CsiProbe/CodingAgent.CsiProbe.csproj     --configuration Release     --no-restore     --output /out     --nologo     /p:UseAppHost=false     /p:PublishReadyToRun=false
 
-FROM mcr.microsoft.com/dotnet/aspnet:10.0.11-noble@sha256:a4556ed033fa96f984bb7a8d348851cb2d36b1281dd2420070045f664fbb5f94 AS runtime
+FROM mcr.microsoft.com/dotnet/aspnet:10.0.12-noble@sha256:6a94333d37514e385650a3c81a55e5350b67253dbe136e9cf17e499c35606a8c AS runtime
 WORKDIR /app
 COPY --from=build --chown=1654:1654 /out/ ./
 RUN --network=none find /app -type d -exec chmod 0555 {} +     && find /app -type f -exec chmod 0444 {} +
