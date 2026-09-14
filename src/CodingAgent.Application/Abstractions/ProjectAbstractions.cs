@@ -33,11 +33,17 @@ public interface IConversationMemory
         ConversationEntry entry,
         CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Returns the newest at most 200 entries for this owner and conversation, ordered by ascending Sequence.
+    /// This is a bounded raw-history window; callers apply recipient visibility and prompt limits afterwards.
+    /// Use the cursor overload to enumerate history from the beginning instead of this recent context window.
+    /// </summary>
     Task<IReadOnlyList<ConversationEntry>> GetAsync(
         AgentResourceOwner owner,
         Guid conversationId,
         CancellationToken cancellationToken);
 
+    /// <summary>Returns an ascending forward page after the exclusive sequence cursor, not a recent window.</summary>
     Task<IReadOnlyList<ConversationEntry>> GetAsync(
         AgentResourceOwner owner,
         Guid conversationId,

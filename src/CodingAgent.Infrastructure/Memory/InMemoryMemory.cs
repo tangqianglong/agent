@@ -149,8 +149,22 @@ public sealed class InMemoryConversationMemory : IConversationMemory
     public Task<IReadOnlyList<ConversationEntry>> GetAsync(
         AgentResourceOwner owner,
         Guid conversationId,
-        CancellationToken cancellationToken) =>
-        GetAsync(owner, conversationId, 0, 200, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(owner);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!_channels.TryGetValue(new ConversationKey(owner, conversationId), out var channel))
+            return Task.FromResult<IReadOnlyList<ConversationEntry>>([]);
+        lock (channel.SyncRoot)
+        {
+            // Entries are appended with increasing sequences under the same channel lock.
+            // Select only the tail and keep returning detached caller-owned snapshots.
+            return Task.FromResult<IReadOnlyList<ConversationEntry>>(channel.Entries
+                .TakeLast(200)
+                .Select(entry => entry.ToEntry())
+                .ToArray());
+        }
+    }
 
     public Task<IReadOnlyList<ConversationEntry>> GetAsync(
         AgentResourceOwner owner,

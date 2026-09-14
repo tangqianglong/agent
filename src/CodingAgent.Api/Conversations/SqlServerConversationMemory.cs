@@ -154,13 +154,22 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
         AgentResourceOwner owner,
         Guid conversationId,
         CancellationToken cancellationToken) =>
-        GetAsync(owner, conversationId, 0, 200, cancellationToken);
+        GetCoreAsync(owner, conversationId, 0, 200, recent: true, cancellationToken);
 
-    public async Task<IReadOnlyList<ConversationEntry>> GetAsync(
+    public Task<IReadOnlyList<ConversationEntry>> GetAsync(
         AgentResourceOwner owner,
         Guid conversationId,
         long afterSequence,
         int limit,
+        CancellationToken cancellationToken) =>
+        GetCoreAsync(owner, conversationId, afterSequence, limit, recent: false, cancellationToken);
+
+    private async Task<IReadOnlyList<ConversationEntry>> GetCoreAsync(
+        AgentResourceOwner owner,
+        Guid conversationId,
+        long afterSequence,
+        int limit,
+        bool recent,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(owner);
@@ -174,14 +183,15 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
             cancellationToken);
         await using var connection = await OpenConnectionAsync(cancellationToken);
         await using var command = connection.CreateCommand();
-        command.CommandText = """
+        // Only the internal read mode selects direction; all caller values remain parameters.
+        command.CommandText = $"""
             SELECT TOP (@Limit) EntryId, Sequence, CreatedAt, DATALENGTH(Payload), Payload
             FROM agent.AgentConversationEntries WITH (INDEX(PK_AgentConversationEntries))
             WHERE TenantIdSha256 = @TenantIdSha256
               AND PrincipalIdSha256 = @PrincipalIdSha256
               AND ConversationId = @ConversationId
               AND Sequence > @AfterSequence
-            ORDER BY Sequence ASC;
+            ORDER BY Sequence {(recent ? "DESC" : "ASC")};
             """;
         AddOwner(command, owner);
         AddConversationId(command, conversationId);
@@ -208,6 +218,9 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
                 cancellationToken: cancellationToken));
         }
 
+        // TOP must select the newest rows first; restore chronological order only after
+        // every selected payload has passed the unchanged integrity and byte-budget checks.
+        if (recent) entries.Reverse();
         return entries;
     }
 

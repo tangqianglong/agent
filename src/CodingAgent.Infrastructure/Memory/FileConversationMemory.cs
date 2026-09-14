@@ -149,13 +149,22 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
         AgentResourceOwner owner,
         Guid conversationId,
         CancellationToken cancellationToken) =>
-        GetAsync(owner, conversationId, 0, 200, cancellationToken);
+        GetCoreAsync(owner, conversationId, 0, 200, recent: true, cancellationToken);
 
-    public async Task<IReadOnlyList<ConversationEntry>> GetAsync(
+    public Task<IReadOnlyList<ConversationEntry>> GetAsync(
         AgentResourceOwner owner,
         Guid conversationId,
         long afterSequence,
         int limit,
+        CancellationToken cancellationToken) =>
+        GetCoreAsync(owner, conversationId, afterSequence, limit, recent: false, cancellationToken);
+
+    private async Task<IReadOnlyList<ConversationEntry>> GetCoreAsync(
+        AgentResourceOwner owner,
+        Guid conversationId,
+        long afterSequence,
+        int limit,
+        bool recent,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(owner);
@@ -167,6 +176,12 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
         {
             var path = GetPath(owner, conversationId);
             var entries = await LoadCoreAsync(path, conversationId, cancellationToken);
+            // Validate all persisted evidence before selecting either bounded read view.
+            if (recent)
+                return entries.OrderByDescending(entry => entry.Sequence)
+                    .Take(limit)
+                    .OrderBy(entry => entry.Sequence)
+                    .ToArray();
             return entries.Where(entry => entry.Sequence > Math.Max(0, afterSequence))
                 .OrderBy(entry => entry.Sequence)
                 .Take(limit)
