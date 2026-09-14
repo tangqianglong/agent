@@ -326,8 +326,11 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
         }
         catch (JsonException ex)
         {
-            logger.LogError(ex, "共享会话文件损坏：{ConversationPath}", path);
-            throw new InvalidOperationException($"共享会话文件无法解析：{conversationId}", ex);
+            // Parser paths/messages can contain private payload keys. Keep only bounded diagnostics.
+            var diagnostic = new JsonException("Conversation history JSON is invalid.",
+                path: null, ex.LineNumber, ex.BytePositionInLine);
+            logger.LogError(diagnostic, "共享会话文件损坏：{ConversationId}", conversationId);
+            throw new InvalidOperationException($"共享会话文件无法解析：{conversationId}", diagnostic);
         }
     }
 
@@ -356,8 +359,11 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
         }
         catch (JsonException exception)
         {
-            logger.LogError(exception, "共享会话幂等账本损坏：{IdempotencyPath}", path);
-            throw new InvalidOperationException("共享会话幂等账本无法解析。", exception);
+            // Do not retain the original exception or owner/key-bearing storage path.
+            var diagnostic = new JsonException("Conversation idempotency JSON is invalid.",
+                path: null, exception.LineNumber, exception.BytePositionInLine);
+            logger.LogError(diagnostic, "共享会话幂等账本损坏。");
+            throw new InvalidOperationException("共享会话幂等账本无法解析。", diagnostic);
         }
     }
 
