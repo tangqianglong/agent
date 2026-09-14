@@ -23,6 +23,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
     private readonly IDotnetTool dotnetTool;
     private readonly AgentOptions options;
     private readonly int maxCommandOutputLength;
+    private readonly bool requireAuthenticatedDeveloperVerificationBeforeFinish;
     private readonly IDurableOperationStore commandOperationStore;
     private readonly IAgentExecutionLeaseAccessor executionLeaseAccessor;
     private readonly IDurableFileMutationExecutor fileMutationExecutor;
@@ -52,6 +53,8 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         this.options = options ?? throw new ArgumentNullException(nameof(options));
         options.ValidateCommandExecutionPolicy();
         maxCommandOutputLength = options.MaxCommandOutputLength;
+        requireAuthenticatedDeveloperVerificationBeforeFinish =
+            options.RequireAuthenticatedDeveloperVerificationBeforeFinish;
         this.commandOperationStore = commandOperationStore ?? DisabledDurableOperationStore.Instance;
         this.executionLeaseAccessor = executionLeaseAccessor ?? new AgentExecutionLeaseAccessor();
         fileMutationExecutor = durableFileMutationExecutor ?? new DurableFileMutationExecutor(
@@ -891,7 +894,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         if (operation is null || string.IsNullOrWhiteSpace(session.DurableIdentitySha256))
             return null;
 
-        var authenticationRequired = options.RequireAuthenticatedDeveloperVerificationBeforeFinish;
+        var authenticationRequired = requireAuthenticatedDeveloperVerificationBeforeFinish;
         if (CanSignReceiptOrThrow(authenticationRequired))
         {
             try
@@ -927,7 +930,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         string workspaceSnapshotSha256,
         CancellationToken cancellationToken)
     {
-        var authenticationRequired = options.RequireAuthenticatedDeveloperVerificationBeforeFinish;
+        var authenticationRequired = requireAuthenticatedDeveloperVerificationBeforeFinish;
         if (CanSignReceiptOrThrow(authenticationRequired))
         {
             try
