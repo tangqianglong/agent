@@ -13,7 +13,10 @@ public sealed class PatchApplier : IPatchApplier
 {
     private const string SourceIntegrationHandlerVersion = "source-integration-patch-set/v1";
     private static readonly Encoding PatchEncoding = new UTF8Encoding(false);
-    private readonly AgentOptions options;
+    private readonly int maxPatchPreparationBytes;
+    private readonly int maxPatchFiles;
+    private readonly int maxPatchSetPreparationBytes;
+    private readonly int maxPatchSetChanges;
     private readonly IProjectPathValidator pathValidator;
     private readonly IDurableFileMutationExecutor? durableFileMutationExecutor;
 
@@ -36,7 +39,11 @@ public sealed class PatchApplier : IPatchApplier
     {
         this.pathValidator = pathValidator;
         this.durableFileMutationExecutor = durableFileMutationExecutor;
-        this.options = options ?? throw new ArgumentNullException(nameof(options));
+        ArgumentNullException.ThrowIfNull(options);
+        maxPatchPreparationBytes = options.MaxPatchPreparationBytes;
+        maxPatchFiles = options.MaxPatchFiles;
+        maxPatchSetPreparationBytes = options.MaxPatchSetPreparationBytes;
+        maxPatchSetChanges = options.MaxPatchSetChanges;
     }
 
     public Task<PatchRollbackToken> ApplyAsync(
@@ -310,8 +317,8 @@ public sealed class PatchApplier : IPatchApplier
         IReadOnlyList<CodePatch> patches, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var maximumBytes = options.MaxPatchSetPreparationBytes;
-        var maximumChanges = options.MaxPatchSetChanges;
+        var maximumBytes = maxPatchSetPreparationBytes;
+        var maximumChanges = maxPatchSetChanges;
         if (maximumBytes is < 1 or > AgentOptions.MaximumPatchSetPreparationBytes ||
             maximumChanges is < 1 or > AgentOptions.MaximumPatchSetChanges)
             throw PatchSetInputLimitExceeded();
@@ -387,8 +394,8 @@ public sealed class PatchApplier : IPatchApplier
         var inputs = patch.Changes;
         ArgumentNullException.ThrowIfNull(inputs);
         var count = inputs.Count;
-        var maximumBytes = options.MaxPatchPreparationBytes;
-        var maximumFiles = options.MaxPatchFiles;
+        var maximumBytes = maxPatchPreparationBytes;
+        var maximumFiles = maxPatchFiles;
         if (maximumBytes is < 1 or > AgentOptions.MaximumPatchPreparationBytes ||
             maximumFiles is < 1 or > 100_000 || count > maximumFiles)
             throw PreparationLimitExceeded();
