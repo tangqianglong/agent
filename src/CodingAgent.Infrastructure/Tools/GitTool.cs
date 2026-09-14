@@ -20,13 +20,16 @@ public sealed class GitTool : IGitTool
     private const string WorkspaceMarkerLiteralPathspec =
         $":(top,literal){WorkspaceMarkerStore.FileName}";
     private readonly IShellTool _shell;
-    private readonly AgentOptions _options;
+    private readonly int _maxAttributeScanDirectories;
+    private readonly int _maxAttributeFileBytes;
 
     public GitTool(IShellTool shell) : this(shell, new AgentOptions()) { }
     public GitTool(IShellTool shell, AgentOptions options)
     {
+        ArgumentNullException.ThrowIfNull(options);
         _shell = shell;
-        _options = options;
+        _maxAttributeScanDirectories = options.MaxWorkspaceFiles;
+        _maxAttributeFileBytes = options.MaxIndexFileBytes;
     }
 
     public bool SupportsAtomicReferenceUpdates => true;
@@ -1257,7 +1260,7 @@ public sealed class GitTool : IGitTool
         while (pending.TryPop(out var directory))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            if (++directories > _options.MaxWorkspaceFiles)
+            if (++directories > _maxAttributeScanDirectories)
                 return Rejected("Git attributes 安全扫描超过目录上限。", "safety-check");
             foreach (var file in Directory.EnumerateFiles(directory, ".gitattributes", SearchOption.TopDirectoryOnly))
             {
@@ -1280,7 +1283,7 @@ public sealed class GitTool : IGitTool
         var info = new FileInfo(path);
         if (SafeFileTree.IsLink(path, false))
             return Rejected($"Git attributes 文件不能是符号链接：{path}", "safety-check");
-        if (info.Length > _options.MaxIndexFileBytes)
+        if (info.Length > _maxAttributeFileBytes)
             return Rejected($"Git attributes 文件超过安全扫描上限：{path}", "safety-check");
         // Git reads attribute rules as bytes, not BOM-selected UTF-16/32 text.
         // Preserve ASCII rule tokens even after a misleading encoding preamble.
