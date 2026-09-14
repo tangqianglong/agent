@@ -89,14 +89,7 @@ public sealed class ConversationPayloadAdmissionGate
                 // Registration can cancel synchronously. Only admitted, still-waiting work owns a timer.
                 if (waiter.Node?.List is not null)
                 {
-                    waiter.Timer = QueueTimeProvider.CreateTimer(
-                        static state =>
-                        {
-                            var registration = (CancellationRegistration)state!;
-                            registration.Gate.CheckDeadline(registration.Waiter);
-                        },
-                        new CancellationRegistration(this, waiter),
-                        Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+                    waiter.Timer = CreateQueueTimerWithoutContext(waiter);
                     ArmTimerLocked(waiter, RemainingQueueWait(waiter));
                 }
             }
@@ -110,6 +103,26 @@ public sealed class ConversationPayloadAdmissionGate
         }
         return WaitForLeaseAsync(waiter);
     }
+
+    private ITimer CreateQueueTimerWithoutContext(Waiter waiter)
+    {
+        // Queue timers belong to the gate, not the request's ambient identity or tracing.
+        // Suppress only synchronous scheduling and restore only suppression owned here.
+        if (ExecutionContext.IsFlowSuppressed())
+            return CreateQueueTimer(waiter);
+        using (ExecutionContext.SuppressFlow())
+            return CreateQueueTimer(waiter);
+    }
+
+    private ITimer CreateQueueTimer(Waiter waiter) =>
+        QueueTimeProvider.CreateTimer(
+            static state =>
+            {
+                var registration = (CancellationRegistration)state!;
+                registration.Gate.CheckDeadline(registration.Waiter);
+            },
+            new CancellationRegistration(this, waiter),
+            Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
 
     private static async ValueTask<IDisposable> WaitForLeaseAsync(Waiter waiter)
     {
