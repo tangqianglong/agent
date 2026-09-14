@@ -305,6 +305,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         var routingSnapshot = OpenAIModelRoutingSnapshot.Capture(options);
         // Admit process policy before dependency identity getters can execute caller code.
         var completionLimits = CompletionLimits.Capture(options);
+        var maxConcurrentLlmCalls = Math.Max(1, agentOptions.MaxConcurrentLlmCalls);
         var apiKeyConfigured = !string.IsNullOrWhiteSpace(options.ApiKey);
         options.ValidateDurablePayloadLimits();
         options.ValidateProductionRanges();
@@ -346,7 +347,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         _leaseAccessor = leaseAccessor;
         _durabilityCheckpoint = durabilityCheckpoint;
         _logger = logger;
-        _llmConcurrency = new SemaphoreSlim(Math.Max(1, agentOptions.MaxConcurrentLlmCalls));
+        _llmConcurrency = new SemaphoreSlim(maxConcurrentLlmCalls);
         _providerRequestTimeout = providerRequestTimeout;
         _providerCancellationGrace = providerCancellationGrace;
     }
