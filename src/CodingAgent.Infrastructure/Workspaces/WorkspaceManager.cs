@@ -31,7 +31,11 @@ public sealed class WorkspaceManager : IWorkspaceManager
     private const string WorkspaceEnumerationFailedMessage =
         "无法安全枚举工作区源目录，已拒绝继续物化。";
 
-    private readonly AgentOptions _options;
+    private readonly string _workspaceBaseRoot;
+    private readonly int _maxWorkspaceFiles;
+    private readonly int _maxWorkspaceTreeEntries;
+    private readonly long _maxWorkspaceBytes;
+    private readonly long _maxWorkspaceFileBytes;
     private readonly IGitTool? _git;
     private readonly IExecutionSandboxLifecycle? _sandboxLifecycle;
     private readonly IWorkspaceCheckpointStore _checkpoints;
@@ -72,7 +76,15 @@ public sealed class WorkspaceManager : IWorkspaceManager
         IAgentExecutionLeaseAccessor? leaseAccessor,
         Func<string, CancellationToken, Task> deleteWorkspaceTree)
     {
-        _options = options ?? throw new ArgumentNullException(nameof(options));
+        ArgumentNullException.ThrowIfNull(options);
+        // Resolve once: mutable caller configuration must not redirect later creation, recovery or cleanup.
+        _workspaceBaseRoot = Path.IsPathRooted(options.WorkspaceRoot)
+            ? NormalizeCanonicalPath(options.WorkspaceRoot)
+            : NormalizeCanonicalPath(Path.Combine(Path.GetTempPath(), "CodingAgent", options.WorkspaceRoot));
+        _maxWorkspaceFiles = options.MaxWorkspaceFiles;
+        _maxWorkspaceTreeEntries = options.MaxWorkspaceTreeEntries;
+        _maxWorkspaceBytes = options.MaxWorkspaceBytes;
+        _maxWorkspaceFileBytes = options.MaxWorkspaceFileBytes;
         _git = git;
         _sandboxLifecycle = sandboxLifecycle;
         _checkpoints = checkpoints ?? throw new ArgumentNullException(nameof(checkpoints));
@@ -1345,10 +1357,10 @@ public sealed class WorkspaceManager : IWorkspaceManager
 
                     if (string.Equals(name, WorkspaceMarkerStore.FileName, StringComparison.OrdinalIgnoreCase))
                         continue;
-                    if (++observedFiles > _options.MaxWorkspaceFiles)
+                    if (++observedFiles > _maxWorkspaceFiles)
                     {
                         throw new IOException(
-                            $"{WorkspaceFileCountLimitExceededMessagePrefix}{_options.MaxWorkspaceFiles}。");
+                            $"{WorkspaceFileCountLimitExceededMessagePrefix}{_maxWorkspaceFiles}。");
                     }
 
                     await using var output = new FileStream(
@@ -1362,8 +1374,8 @@ public sealed class WorkspaceManager : IWorkspaceManager
                         source,
                         normalizedEntry,
                         output,
-                        _options.MaxWorkspaceFileBytes,
-                        _options.MaxWorkspaceBytes - completedBytes,
+                        _maxWorkspaceFileBytes,
+                        _maxWorkspaceBytes - completedBytes,
                         cancellationToken);
                     completedBytes += copiedFileBytes;
                 }
@@ -1499,13 +1511,13 @@ public sealed class WorkspaceManager : IWorkspaceManager
             throw CreateWorkspaceEnumerationException(exception);
         }
 
-        var entries = new List<string>(Math.Min(4_096, _options.MaxWorkspaceTreeEntries - observedEntries));
+        var entries = new List<string>(Math.Min(4_096, _maxWorkspaceTreeEntries - observedEntries));
         using (enumerator)
         {
             while (MoveNextWorkspaceEntry(enumerator))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (observedEntries >= _options.MaxWorkspaceTreeEntries)
+                if (observedEntries >= _maxWorkspaceTreeEntries)
                     throw new IOException(WorkspaceTreeEntryLimitExceededMessage);
                 observedEntries++;
                 entries.Add(enumerator.Current);
@@ -1547,9 +1559,7 @@ public sealed class WorkspaceManager : IWorkspaceManager
 
     private string GetWorkspaceBaseRoot(bool create)
     {
-        var baseRoot = Path.IsPathRooted(_options.WorkspaceRoot)
-            ? NormalizeCanonicalPath(_options.WorkspaceRoot)
-            : NormalizeCanonicalPath(Path.Combine(Path.GetTempPath(), "CodingAgent", _options.WorkspaceRoot));
+        var baseRoot = _workspaceBaseRoot;
         if (create) Directory.CreateDirectory(baseRoot);
         if (Directory.Exists(baseRoot)) SafePathGuard.ValidateExistingDirectory(baseRoot);
         return baseRoot;
