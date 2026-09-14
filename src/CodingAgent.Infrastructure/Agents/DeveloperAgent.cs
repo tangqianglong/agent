@@ -137,6 +137,9 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
     public async Task<CodePatch> RunSessionAsync(DeveloperContext context, Guid runId, IAgentRunProgressReporter progressReporter, CancellationToken cancellationToken)
     {
         if (_tools is null) return await CreatePatchAsync(context, cancellationToken);
+        var finishRequirements = new FinishVerificationRequirements(
+            _options.RequireFreshDeveloperVerificationBeforeFinish,
+            _options.RequireAuthenticatedDeveloperVerificationBeforeFinish);
         var budget = new DeveloperExecutionBudget
         {
             MaxRounds = Math.Max(1, _options.MaxDeveloperToolRounds),
@@ -488,6 +491,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                             sharedMessages,
                             budget,
                             _options,
+                            finishRequirements,
                             toolSession,
                             _receiptAuthenticator);
                         if (toolSession.DurableStepJournalManaged)
@@ -1049,6 +1053,10 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
         Abort
     }
 
+    private readonly record struct FinishVerificationRequirements(
+        bool RequireFresh,
+        bool RequireAuthenticated);
+
     private enum FinishVerificationPolicy
     {
         Legacy,
@@ -1162,13 +1170,14 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
         IReadOnlyList<ConversationEntry> sharedMessages,
         DeveloperExecutionBudget budget,
         AgentOptions options,
+        FinishVerificationRequirements finishRequirements,
         DeveloperToolSession toolSession,
         IDeveloperReceiptAuthenticator receiptAuthenticator)
     {
         var prompt = new StringBuilder();
-        if (options.RequireAuthenticatedDeveloperVerificationBeforeFinish)
+        if (finishRequirements.RequireAuthenticated)
         {
-            if (!options.RequireFreshDeveloperVerificationBeforeFinish ||
+            if (!finishRequirements.RequireFresh ||
                 string.IsNullOrWhiteSpace(toolSession.DurableIdentitySha256))
             {
                 throw new InvalidOperationException(
@@ -1177,7 +1186,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             EnsureReceiptSigningAvailable(receiptAuthenticator);
             prompt.AppendLine(AuthenticatedWorkspaceSnapshotCoherentFinishVerificationPolicyPromptLine);
         }
-        else if (options.RequireFreshDeveloperVerificationBeforeFinish)
+        else if (finishRequirements.RequireFresh)
         {
             prompt.AppendLine(string.IsNullOrWhiteSpace(toolSession.DurableIdentitySha256)
                 ? CommandReceiptFinishVerificationPolicyPromptLine

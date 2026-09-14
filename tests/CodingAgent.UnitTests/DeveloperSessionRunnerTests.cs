@@ -8,7 +8,7 @@ using CodingAgent.Infrastructure.Memory;
 
 namespace CodingAgent.UnitTests;
 
-public sealed class DeveloperSessionRunnerTests
+public sealed partial class DeveloperSessionRunnerTests
 {
     [Fact]
     public async Task RunSession_CompletedPatchReturnsWithoutLlmOrStepJournalReplay()
