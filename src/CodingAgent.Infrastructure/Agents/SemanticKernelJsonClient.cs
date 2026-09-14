@@ -48,7 +48,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
     }
 
     private readonly IAgentChatCompletionProvider _chatCompletionProvider;
-    private readonly OpenAIOptions _options;
+    private readonly bool _apiKeyConfigured;
     private readonly OpenAIModelRoutingSnapshot _routingSnapshot;
     private readonly CompletionLimits _completionLimits;
     private readonly int _maxOperationDispatches;
@@ -79,7 +79,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         int JsonRetryCount,
         int MaxResponseCharacters,
         int MaxInputTokensPerCall,
-        int MaxOutputTokensPerCall)
+        int MaxOutputTokensPerCall,
+        int RetryBaseDelayMilliseconds,
+        int RetryMaxDelaySeconds)
     {
         public static CompletionLimits Capture(OpenAIOptions options)
         {
@@ -89,7 +91,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 JsonRetryCount = options.JsonRetryCount,
                 MaxResponseCharacters = options.MaxResponseCharacters,
                 MaxInputTokensPerCall = options.MaxInputTokensPerCall,
-                MaxOutputTokensPerCall = options.MaxOutputTokensPerCall
+                MaxOutputTokensPerCall = options.MaxOutputTokensPerCall,
+                RetryBaseDelayMilliseconds = options.RetryBaseDelayMilliseconds,
+                RetryMaxDelaySeconds = options.RetryMaxDelaySeconds
             };
             captured.ValidateDurablePayloadLimits();
             captured.ValidateProductionRanges();
@@ -97,7 +101,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 captured.JsonRetryCount,
                 captured.MaxResponseCharacters,
                 captured.MaxInputTokensPerCall,
-                captured.MaxOutputTokensPerCall);
+                captured.MaxOutputTokensPerCall,
+                captured.RetryBaseDelayMilliseconds,
+                captured.RetryMaxDelaySeconds);
         }
     }
 
@@ -297,6 +303,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         ArgumentNullException.ThrowIfNull(durabilityCheckpoint);
         ArgumentNullException.ThrowIfNull(logger);
         var routingSnapshot = OpenAIModelRoutingSnapshot.Capture(options);
+        // Admit process policy before dependency identity getters can execute caller code.
+        var completionLimits = CompletionLimits.Capture(options);
+        var apiKeyConfigured = !string.IsNullOrWhiteSpace(options.ApiKey);
         options.ValidateDurablePayloadLimits();
         options.ValidateProductionRanges();
         EnsurePositive(providerRequestTimeout, nameof(providerRequestTimeout));
@@ -326,9 +335,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         }
 
         _chatCompletionProvider = chatCompletionProvider;
-        _options = options;
+        _apiKeyConfigured = apiKeyConfigured;
         _routingSnapshot = routingSnapshot;
-        _completionLimits = CompletionLimits.Capture(options);
+        _completionLimits = completionLimits;
         _maxOperationDispatches = checked(_completionLimits.JsonRetryCount + 1);
         _endpoint = endpoint;
         _transport = transport;
@@ -1881,7 +1890,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
 
     private void EnsureConfigured()
     {
-        if (string.IsNullOrWhiteSpace(_options.ApiKey))
+        if (!_apiKeyConfigured)
             throw new InvalidOperationException("OpenAI 配置不完整。请配置 OpenAI:ApiKey。");
     }
 
@@ -2002,10 +2011,10 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
 
     private async Task DelayBeforeRetryAsync(int attempt, CancellationToken cancellationToken)
     {
-        var baseDelay = Math.Max(0, _options.RetryBaseDelayMilliseconds);
+        var baseDelay = Math.Max(0, _completionLimits.RetryBaseDelayMilliseconds);
         if (baseDelay == 0) return;
 
-        var maximumDelay = Math.Max(baseDelay, Math.Max(1, _options.RetryMaxDelaySeconds) * 1000);
+        var maximumDelay = Math.Max(baseDelay, Math.Max(1, _completionLimits.RetryMaxDelaySeconds) * 1000);
         var exponentialDelay = baseDelay * Math.Pow(2, Math.Min(attempt, 10));
         var boundedDelay = (int)Math.Min(maximumDelay, exponentialDelay);
         var jitter = Random.Shared.Next(0, Math.Max(1, boundedDelay / 4 + 1));
