@@ -119,15 +119,8 @@ public sealed class DeveloperSessionBaselineFingerprintProvider(AgentOptions opt
 
                 AppendUtf8(hash, item.RelativePath);
                 AppendUtf8(hash, expectedLength.ToString(CultureInfo.InvariantCulture));
-                long observedLength = 0;
-                int read;
-                while ((read = await stream.ReadAsync(
-                           buffer.AsMemory(0, buffer.Length),
-                           cancellationToken)) > 0)
-                {
-                    hash.AppendData(buffer, 0, read);
-                    observedLength += read;
-                }
+                var observedLength = await AppendFileContentAsync(
+                    stream, hash, buffer, expectedLength, item.RelativePath, cancellationToken);
                 hash.AppendData([0]);
 
                 var finalInfo = new FileInfo(item.FullPath);
@@ -138,6 +131,7 @@ public sealed class DeveloperSessionBaselineFingerprintProvider(AgentOptions opt
                         $"Developer parent workspace changed while fingerprinting: {item.RelativePath}");
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
         }
         finally
@@ -145,6 +139,31 @@ public sealed class DeveloperSessionBaselineFingerprintProvider(AgentOptions opt
             // Erase the entire rental while we still own it, even when Return drops it or throws.
             CryptographicOperations.ZeroMemory(buffer);
             _bufferPool.Return(buffer);
+        }
+    }
+
+    private static async Task<long> AppendFileContentAsync(
+        Stream stream,
+        IncrementalHash hash,
+        byte[] buffer,
+        long expectedLength,
+        string relativePath,
+        CancellationToken cancellationToken)
+    {
+        long observedLength = 0;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var remaining = expectedLength - observedLength;
+            // Keep a positive one-byte EOF/growth probe; never drain a growing file.
+            var requested = remaining >= buffer.Length ? buffer.Length : checked((int)remaining + 1);
+            var read = await stream.ReadAsync(buffer.AsMemory(0, requested), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (read == 0) return observedLength;
+            if (read > remaining)
+                throw new IOException($"Developer parent workspace changed while fingerprinting: {relativePath}");
+            hash.AppendData(buffer, 0, read);
+            observedLength += read;
         }
     }
 
