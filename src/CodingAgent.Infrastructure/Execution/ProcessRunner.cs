@@ -95,6 +95,9 @@ internal sealed class ProcessRunner : IProcessRunner
             ? logicalArguments
             : CommandArgumentPolicy.CaptureProcessTransportValid(invocation.Arguments, "invocation.Arguments");
 
+        ProcessPathPolicy.EnsureProcessTransportValid(invocation.FileName, "invocation.FileName");
+        ProcessPathPolicy.EnsureProcessTransportValid(invocation.WorkingDirectory, "invocation.WorkingDirectory");
+
         var executable = Path.GetFileNameWithoutExtension(logicalCommand.FileName);
         var argumentsText = CommandDisplay.FormatProcessArguments(logicalArguments);
         var start = Stopwatch.GetTimestamp();

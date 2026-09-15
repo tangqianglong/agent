@@ -455,6 +455,8 @@ internal sealed class GitWorktreeCustodyLease : IGitWorktreeCustodyLease
     {
         ArgumentNullException.ThrowIfNull(command);
         var arguments = CommandArgumentPolicy.CaptureProcessTransportValid(command.Arguments, "command.Arguments");
+        ProcessPathPolicy.EnsureProcessTransportValid(command.FileName, "command.FileName");
+        ProcessPathPolicy.EnsureProcessTransportValid(command.WorkingDirectory, "command.WorkingDirectory");
         var startInfo = new ProcessStartInfo
         {
             FileName = command.FileName,
