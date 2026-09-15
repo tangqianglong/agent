@@ -45,8 +45,12 @@ public sealed class DeveloperSessionBaselineFingerprintProvider(AgentOptions opt
         ArgumentException.ThrowIfNullOrWhiteSpace(workspaceRoot);
         var maximumFiles = options.MaxWorkspaceFiles;
         var maximumEntries = options.MaxWorkspaceTreeEntries;
+        var maximumFileBytes = options.MaxWorkspaceFileBytes;
+        var maximumBytes = options.MaxWorkspaceBytes;
         ArgumentOutOfRangeException.ThrowIfLessThan(maximumFiles, 1);
         ArgumentOutOfRangeException.ThrowIfLessThan(maximumEntries, 1);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maximumFileBytes, 1L);
+        ArgumentOutOfRangeException.ThrowIfLessThan(maximumBytes, 1L);
         var root = Path.GetFullPath(workspaceRoot);
         if (!Directory.Exists(root))
             throw new DirectoryNotFoundException($"Developer parent workspace does not exist: {root}");
@@ -109,12 +113,12 @@ public sealed class DeveloperSessionBaselineFingerprintProvider(AgentOptions opt
                     buffer.Length,
                     FileOptions.Asynchronous | FileOptions.SequentialScan);
                 var expectedLength = stream.Length;
-                if (expectedLength > options.MaxWorkspaceFileBytes)
+                if (expectedLength > maximumFileBytes)
                     throw new IOException(
                         $"Developer baseline file exceeds the per-file safety limit: {item.RelativePath}");
                 var expectedLastWriteUtc = File.GetLastWriteTimeUtc(item.FullPath);
                 totalBytes = checked(totalBytes + expectedLength);
-                if (totalBytes > options.MaxWorkspaceBytes)
+                if (totalBytes > maximumBytes)
                     throw new IOException("Developer parent workspace exceeds the byte safety limit.");
 
                 AppendUtf8(hash, item.RelativePath);
