@@ -95,13 +95,8 @@ public sealed class WorkspaceFingerprintProvider : IWorkspaceFingerprintProvider
 
                 AppendUtf8(hash, item.RelativePath);
                 AppendUtf8(hash, expectedLength.ToString(CultureInfo.InvariantCulture));
-                int read;
-                long observedLength = 0;
-                while ((read = await stream.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)) > 0)
-                {
-                    hash.AppendData(buffer, 0, read);
-                    observedLength += read;
-                }
+                var observedLength = await AppendFileContentAsync(
+                    stream, hash, buffer, expectedLength, item.RelativePath, cancellationToken);
                 hash.AppendData([0]);
                 var finalInfo = new FileInfo(item.FullPath);
                 finalInfo.Refresh();
@@ -111,6 +106,7 @@ public sealed class WorkspaceFingerprintProvider : IWorkspaceFingerprintProvider
                     throw new IOException($"Workspace file changed while fingerprinting: {item.RelativePath}");
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
         }
         finally
@@ -118,6 +114,33 @@ public sealed class WorkspaceFingerprintProvider : IWorkspaceFingerprintProvider
             // Erase the entire rental while we still own it, even when Return drops it or throws.
             CryptographicOperations.ZeroMemory(buffer);
             _bufferPool.Return(buffer);
+        }
+    }
+
+    private static async Task<long> AppendFileContentAsync(
+        Stream stream,
+        IncrementalHash hash,
+        byte[] buffer,
+        long expectedLength,
+        string relativePath,
+        CancellationToken cancellationToken)
+    {
+        long observedLength = 0;
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var remaining = expectedLength - observedLength;
+            // A positive one-byte probe detects growth without draining an expanding file.
+            // Branch before adding one so even the private helper's long.MaxValue case is safe.
+            var requested = remaining >= buffer.Length ? buffer.Length : (int)remaining + 1;
+            var read = await stream.ReadAsync(buffer.AsMemory(0, requested), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (read == 0) return observedLength;
+            if (read > remaining)
+                throw new IOException($"Workspace file changed while fingerprinting: {relativePath}");
+
+            hash.AppendData(buffer, 0, read);
+            observedLength += read;
         }
     }
 
