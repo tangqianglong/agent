@@ -43,6 +43,10 @@ internal sealed class DockerClientInvocationPolicy
         if (!IsValidConfiguration)
             throw new InvalidOperationException("Docker client invocation profile is invalid.");
 
+        var capturedOperationArguments =
+            CommandArgumentPolicy.CaptureProcessTransportValid(
+                operationArguments, nameof(operationArguments));
+
         DockerClientTlsMaterialSnapshot? tlsSnapshot = null;
         if (UsesExplicitMutualTls)
             tlsSnapshot = _tlsMaterialIdentityProvider.ResolveSnapshotAndVerify();
@@ -52,11 +56,11 @@ internal sealed class DockerClientInvocationPolicy
         {
             return new ProcessInvocation(
                 executable.Path,
-                operationArguments,
+                capturedOperationArguments,
                 workingDirectory);
         }
 
-        var arguments = new List<string>(operationArguments.Count + ExplicitGlobalArgumentCount)
+        var arguments = new List<string>(capturedOperationArguments.Length + ExplicitGlobalArgumentCount)
         {
             "--config", _options.DockerCliConfigDirectory,
             "--host", _options.DockerHost,
@@ -65,7 +69,8 @@ internal sealed class DockerClientInvocationPolicy
             "--tlscert", tlsSnapshot.ClientCertificatePath,
             "--tlskey", tlsSnapshot.ClientKeyPath
         };
-        arguments.AddRange(operationArguments);
+        arguments.AddRange(capturedOperationArguments);
+        CommandArgumentPolicy.EnsureProcessTransportValid(arguments, nameof(operationArguments));
         return new ProcessInvocation(
             executable.Path,
             arguments,
