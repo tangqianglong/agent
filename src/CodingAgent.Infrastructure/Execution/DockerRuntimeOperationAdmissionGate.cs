@@ -262,6 +262,9 @@ public sealed class DockerDaemonRuntimeOperationAdmissionGate(
         CachedDecision cached,
         DockerRuntimeAdmissionFreshness freshness,
         long requestedAtTimestamp) =>
+        // Publication or a caller continuation can be delayed beyond the probe lifetime.
+        // Request ordering alone must not authorize evidence that has expired at use.
+        Stopwatch.GetTimestamp() < cached.ExpiresAtTimestamp &&
         CanUse(
             freshness,
             requestedAtTimestamp,
