@@ -1443,36 +1443,70 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
 
     private async Task CopyDirectoryAsync(string source, string destination, CancellationToken cancellationToken)
     {
+        // Capture one operation's budgets; this is not an atomic snapshot of mutable AgentOptions.
+        var maximumFiles = options.MaxWorkspaceFiles;
+        var maximumEntries = options.MaxWorkspaceTreeEntries;
+        var maximumFileBytes = options.MaxWorkspaceFileBytes;
+        var maximumBytes = options.MaxWorkspaceBytes;
+        if (maximumFiles <= 0 || maximumEntries <= 0 || maximumFileBytes <= 0 || maximumBytes <= 0)
+            throw new IOException("Developer 会话副本超过资源上限。");
+        cancellationToken.ThrowIfCancellationRequested();
+
+        source = SafePathGuard.ValidateExistingDirectory(source);
+        destination = Path.GetFullPath(destination);
+        var destinationParent = SafePathGuard.ValidateExistingDirectory(Path.GetDirectoryName(destination)!);
         var stack = new Stack<(string Source, string Destination)>(); stack.Push((source, destination));
-        var files = 0; long bytes = 0;
+        var files = 0; var entries = 0; long bytes = 0;
         while (stack.TryPop(out var item))
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            SafePathGuard.EnsureContainedPath(source, item.Source, targetMustExist: true);
+            SafePathGuard.EnsureContainedPath(destinationParent, item.Destination, targetMustExist: false);
             Directory.CreateDirectory(item.Destination);
-            foreach (var file in Directory.EnumerateFiles(item.Source))
+            SafePathGuard.ValidateExistingDirectory(item.Destination);
+            foreach (var entry in Directory.EnumerateFileSystemEntries(item.Source, "*", new EnumerationOptions
+            {
+                RecurseSubdirectories = false,
+                IgnoreInaccessible = false,
+                ReturnSpecialDirectories = false,
+                AttributesToSkip = 0
+            }))
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var info = new FileInfo(file);
-                if (info.LinkTarget is not null ||
-                    (info.Attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new DeveloperSessionCheckpointException(
-                        $"Developer session copy cannot include reparse-point file '{info.Name}'.");
-                if (++files > options.MaxWorkspaceFiles || info.Length > options.MaxWorkspaceFileBytes || bytes > options.MaxWorkspaceBytes - info.Length)
+                if (entries >= maximumEntries)
                     throw new IOException("Developer 会话副本超过资源上限。");
-                bytes += info.Length;
-                await using var input = File.OpenRead(file); await using var output = File.Create(Path.Combine(item.Destination, info.Name));
-                await input.CopyToAsync(output, cancellationToken);
-            }
-            foreach (var directory in Directory.EnumerateDirectories(item.Source))
-            {
-                var info = new DirectoryInfo(directory);
-                if (DeveloperSessionFilePolicy.IsIgnoredDirectory(info.Name)) continue;
-                if (info.LinkTarget is not null ||
-                    (info.Attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new DeveloperSessionCheckpointException(
-                        $"Developer session copy cannot traverse reparse-point directory '{info.Name}'.");
-                stack.Push((directory, Path.Combine(item.Destination, info.Name)));
+                entries++;
+                var attributes = File.GetAttributes(entry);
+                var isDirectory = (attributes & FileAttributes.Directory) != 0;
+                FileSystemInfo info = isDirectory ? new DirectoryInfo(entry) : new FileInfo(entry);
+                if (info.LinkTarget is not null || (attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new DeveloperSessionCheckpointException(isDirectory
+                        ? $"Developer session copy cannot traverse reparse-point directory '{info.Name}'."
+                        : $"Developer session copy cannot include reparse-point file '{info.Name}'.");
+                SafePathGuard.EnsureContainedPath(source, entry, targetMustExist: true);
+                if (isDirectory)
+                {
+                    // Ignored directory entries consume budget, but their descendants are not enumerated.
+                    if (!DeveloperSessionFilePolicy.IsIgnoredDirectory(info.Name))
+                        stack.Push((entry, Path.Combine(item.Destination, info.Name)));
+                    continue;
+                }
+
+                var length = ((FileInfo)info).Length;
+                if (files >= maximumFiles || length > maximumFileBytes || length > maximumBytes - bytes)
+                    throw new IOException("Developer 会话副本超过资源上限。");
+                files++;
+                var target = Path.Combine(item.Destination, info.Name);
+                SafePathGuard.EnsureContainedPath(destinationParent, target, targetMustExist: false);
+                await using var output = new FileStream(
+                    target, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous);
+                // Metadata is only an early rejection; bound reads/writes and charge actual copied bytes.
+                var copiedBytes = await SafeFileAccess.CopyFileWithinLimitsAsync(
+                    source, entry, output, maximumFileBytes, maximumBytes - bytes, cancellationToken);
+                bytes = checked(bytes + copiedBytes);
             }
         }
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
 }
