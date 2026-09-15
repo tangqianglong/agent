@@ -73,6 +73,8 @@ public sealed class WorkspaceFingerprintProvider : IWorkspaceFingerprintProvider
         var buffer = _bufferPool.Rent(128 * 1024);
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            SafePathGuard.ValidateExistingDirectory(root);
             foreach (var item in files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -80,34 +82,37 @@ public sealed class WorkspaceFingerprintProvider : IWorkspaceFingerprintProvider
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidOperationException($"Workspace fingerprint cannot traverse reparse-point file '{item.RelativePath}'.");
 
-                await using var stream = new FileStream(
-                    item.FullPath,
-                    FileMode.Open,
-                    FileAccess.Read,
-                    FileShare.Read,
-                    buffer.Length,
-                    FileOptions.Asynchronous | FileOptions.SequentialScan);
-                var expectedLength = stream.Length;
-                var expectedLastWriteUtc = File.GetLastWriteTimeUtc(item.FullPath);
-                totalBytes = checked(totalBytes + expectedLength);
-                if (totalBytes > MaximumTotalBytes)
-                    throw new InvalidOperationException("Workspace fingerprint input exceeds the 20 GiB safety limit.");
+                await SafeFileAccess.WithValidatedReadStreamAsync(
+                    root, item.FullPath, buffer.Length, async (stream, token) =>
+                    {
+                        var expectedLength = stream.Length;
+                        var expectedLastWriteUtc = File.GetLastWriteTimeUtc(stream.SafeFileHandle);
+                        totalBytes = checked(totalBytes + expectedLength);
+                        if (totalBytes > MaximumTotalBytes)
+                            throw new InvalidOperationException("Workspace fingerprint input exceeds the 20 GiB safety limit.");
 
-                AppendUtf8(hash, item.RelativePath);
-                AppendUtf8(hash, expectedLength.ToString(CultureInfo.InvariantCulture));
-                var observedLength = await AppendFileContentAsync(
-                    stream, hash, buffer, expectedLength, item.RelativePath, cancellationToken);
-                hash.AppendData([0]);
-                var finalInfo = new FileInfo(item.FullPath);
-                finalInfo.Refresh();
-                if (observedLength != expectedLength ||
-                    finalInfo.Length != expectedLength ||
-                    finalInfo.LastWriteTimeUtc != expectedLastWriteUtc)
-                    throw new IOException($"Workspace file changed while fingerprinting: {item.RelativePath}");
+                        AppendUtf8(hash, item.RelativePath);
+                        AppendUtf8(hash, expectedLength.ToString(CultureInfo.InvariantCulture));
+                        var observedLength = await AppendFileContentAsync(
+                            stream, hash, buffer, expectedLength, item.RelativePath, token);
+                        hash.AppendData([0]);
+                        var finalInfo = new FileInfo(item.FullPath);
+                        finalInfo.Refresh();
+                        if (observedLength != expectedLength ||
+                            finalInfo.Length != expectedLength ||
+                            finalInfo.LastWriteTimeUtc != expectedLastWriteUtc ||
+                            File.GetLastWriteTimeUtc(stream.SafeFileHandle) != expectedLastWriteUtc)
+                            throw new IOException($"Workspace file changed while fingerprinting: {item.RelativePath}");
+                    }, cancellationToken);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            SafePathGuard.ValidateExistingDirectory(root);
             return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        }
+        catch (UnauthorizedAccessException exception)
+        {
+            throw new InvalidOperationException("Workspace fingerprint cannot safely read workspace files.", exception);
         }
         finally
         {

@@ -145,12 +145,11 @@ internal static partial class SafeFileAccess
 
     private const uint GenericRead = 0x80000000;
     private const uint FileReadAttributes = 0x00000080;
-    private const uint FileShareRead = 0x00000001;
-    private const uint FileShareWrite = 0x00000002;
     private const uint OpenExisting = 3;
     private const uint FileFlagOpenReparsePoint = 0x00200000;
     private const uint FileFlagBackupSemantics = 0x02000000;
     private const uint FileFlagSequentialScan = 0x08000000;
+    private const uint FileFlagOverlapped = 0x40000000;
     private const int FileAttributeTagInfo = 9;
     private const int FileAttributeDirectory = 0x10;
     private const int FileAttributeReparsePoint = 0x400;
@@ -295,6 +294,54 @@ internal static partial class SafeFileAccess
             cancellationToken.ThrowIfCancellationRequested();
             ValidateAfterRead(fileHandle, canonicalRoot, normalizedRoot, normalizedPath);
             return new SafeBinaryFile(bytes, lastWriteTimeUtc);
+        }
+        finally
+        {
+            try
+            {
+                ReleaseReadLock(fileHandle);
+            }
+            finally
+            {
+                if (stream is not null) await stream.DisposeAsync();
+            }
+        }
+    }
+
+    // The internal consumer borrows this stream only for the awaited callback. It must not
+    // dispose or retain it. Validation, lock release and descriptor disposal remain owned here.
+    internal static async Task WithValidatedReadStreamAsync(
+        string projectRoot,
+        string fullPath,
+        int bufferSize,
+        Func<FileStream, CancellationToken, Task> read,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        ArgumentOutOfRangeException.ThrowIfLessThan(bufferSize, 1);
+        cancellationToken.ThrowIfCancellationRequested();
+        var normalizedRoot = SafePathGuard.ValidateExistingDirectory(projectRoot);
+        var normalizedPath = Path.GetFullPath(fullPath);
+        SafePathGuard.EnsureContainedPath(normalizedRoot, normalizedPath, targetMustExist: true);
+
+        using var rootHandle = OpenNoFollow(normalizedRoot, isDirectory: true);
+        var canonicalRoot = GetCanonicalPath(rootHandle);
+        // Fingerprints previously denied both writers and deletion. Do not inherit the
+        // Read|Write sharing used by other safe readers, or downgrade native async I/O.
+        using var fileHandle = OpenNoFollow(
+            normalizedPath, isDirectory: false, share: FileShare.Read, options: FileOptions.Asynchronous);
+        FileStream? stream = null;
+        try
+        {
+            ValidateOpenedFile(fileHandle, canonicalRoot);
+            SafePathGuard.ValidateExistingDirectory(normalizedRoot);
+            SafePathGuard.EnsureContainedPath(normalizedRoot, normalizedPath, targetMustExist: true);
+            cancellationToken.ThrowIfCancellationRequested();
+            stream = new FileStream(fileHandle, FileAccess.Read, bufferSize, isAsync: true);
+            await read(stream, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            SafePathGuard.ValidateExistingDirectory(normalizedRoot);
+            ValidateAfterRead(fileHandle, canonicalRoot, normalizedRoot, normalizedPath);
         }
         finally
         {
@@ -501,11 +548,12 @@ internal static partial class SafeFileAccess
             throw new UnauthorizedAccessException("打开后的文件路径超出项目根目录，已拒绝读取。");
     }
 
-    private static SafeFileHandle OpenNoFollow(string path, bool isDirectory)
+    private static SafeFileHandle OpenNoFollow(
+        string path, bool isDirectory, FileShare share = FileShare.ReadWrite, FileOptions options = FileOptions.None)
     {
         try
         {
-            if (OperatingSystem.IsWindows()) return OpenWindows(path, isDirectory);
+            if (OperatingSystem.IsWindows()) return OpenWindows(path, isDirectory, share, options);
             if (OperatingSystem.IsLinux()) return OpenUnix(path, isDirectory, 0x20000, 0x10000, 0x80000, 0x800);
             if (OperatingSystem.IsMacOS()) return OpenUnix(path, isDirectory, 0x100, 0x100000, 0x01000000, 0x4);
             throw new PlatformNotSupportedException("当前平台没有可用的 no-follow 文件打开实现，已拒绝读取。");
@@ -516,14 +564,15 @@ internal static partial class SafeFileAccess
         }
     }
 
-    private static SafeFileHandle OpenWindows(string path, bool isDirectory)
+    private static SafeFileHandle OpenWindows(string path, bool isDirectory, FileShare share, FileOptions options)
     {
         var desiredAccess = isDirectory ? FileReadAttributes : GenericRead;
         var flags = FileFlagOpenReparsePoint | (isDirectory ? FileFlagBackupSemantics : FileFlagSequentialScan);
+        if ((options & FileOptions.Asynchronous) != 0) flags |= FileFlagOverlapped;
         var handle = CreateFileW(
             path,
             desiredAccess,
-            FileShareRead | FileShareWrite,
+            (uint)share,
             IntPtr.Zero,
             OpenExisting,
             flags,

@@ -97,6 +97,8 @@ public sealed class DeveloperSessionBaselineFingerprintProvider(AgentOptions opt
         var buffer = _bufferPool.Rent(128 * 1024);
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
+            SafePathGuard.ValidateExistingDirectory(root);
             foreach (var item in files)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -105,38 +107,41 @@ public sealed class DeveloperSessionBaselineFingerprintProvider(AgentOptions opt
                     throw new DeveloperSessionCheckpointException(
                         $"Developer baseline cannot include reparse-point file '{item.RelativePath}'.");
 
-                await using var stream = new FileStream(
-                    item.FullPath,
-                    FileMode.Open,
-                    FileAccess.Read,
-                    FileShare.Read,
-                    buffer.Length,
-                    FileOptions.Asynchronous | FileOptions.SequentialScan);
-                var expectedLength = stream.Length;
-                if (expectedLength > maximumFileBytes)
-                    throw new IOException(
-                        $"Developer baseline file exceeds the per-file safety limit: {item.RelativePath}");
-                var expectedLastWriteUtc = File.GetLastWriteTimeUtc(item.FullPath);
-                totalBytes = checked(totalBytes + expectedLength);
-                if (totalBytes > maximumBytes)
-                    throw new IOException("Developer parent workspace exceeds the byte safety limit.");
+                await SafeFileAccess.WithValidatedReadStreamAsync(
+                    root, item.FullPath, buffer.Length, async (stream, token) =>
+                    {
+                        var expectedLength = stream.Length;
+                        if (expectedLength > maximumFileBytes)
+                            throw new IOException(
+                                $"Developer baseline file exceeds the per-file safety limit: {item.RelativePath}");
+                        var expectedLastWriteUtc = File.GetLastWriteTimeUtc(stream.SafeFileHandle);
+                        totalBytes = checked(totalBytes + expectedLength);
+                        if (totalBytes > maximumBytes)
+                            throw new IOException("Developer parent workspace exceeds the byte safety limit.");
 
-                AppendUtf8(hash, item.RelativePath);
-                AppendUtf8(hash, expectedLength.ToString(CultureInfo.InvariantCulture));
-                var observedLength = await AppendFileContentAsync(
-                    stream, hash, buffer, expectedLength, item.RelativePath, cancellationToken);
-                hash.AppendData([0]);
+                        AppendUtf8(hash, item.RelativePath);
+                        AppendUtf8(hash, expectedLength.ToString(CultureInfo.InvariantCulture));
+                        var observedLength = await AppendFileContentAsync(
+                            stream, hash, buffer, expectedLength, item.RelativePath, token);
+                        hash.AppendData([0]);
 
-                var finalInfo = new FileInfo(item.FullPath);
-                finalInfo.Refresh();
-                if (observedLength != expectedLength || finalInfo.Length != expectedLength ||
-                    finalInfo.LastWriteTimeUtc != expectedLastWriteUtc)
-                    throw new IOException(
-                        $"Developer parent workspace changed while fingerprinting: {item.RelativePath}");
+                        var finalInfo = new FileInfo(item.FullPath);
+                        finalInfo.Refresh();
+                        if (observedLength != expectedLength || finalInfo.Length != expectedLength ||
+                            finalInfo.LastWriteTimeUtc != expectedLastWriteUtc ||
+                            File.GetLastWriteTimeUtc(stream.SafeFileHandle) != expectedLastWriteUtc)
+                            throw new IOException(
+                                $"Developer parent workspace changed while fingerprinting: {item.RelativePath}");
+                    }, cancellationToken);
             }
 
             cancellationToken.ThrowIfCancellationRequested();
+            SafePathGuard.ValidateExistingDirectory(root);
             return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        }
+        catch (UnauthorizedAccessException)
+        {
+            throw new DeveloperSessionCheckpointException("Developer baseline cannot safely read workspace files.");
         }
         finally
         {
