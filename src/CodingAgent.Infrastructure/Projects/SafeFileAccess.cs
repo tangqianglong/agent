@@ -402,6 +402,7 @@ internal static partial class SafeFileAccess
                 var bytesRead = await source.ReadAsync(
                     buffer.AsMemory(0, requestedBytes),
                     cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 if (bytesRead == 0) break;
                 if (bytesRead > remainingBytes)
                     throw CreateWorkspaceCopyLimitException(maximumFileBytes, maximumCopyBytes);
@@ -443,6 +444,7 @@ internal static partial class SafeFileAccess
             long totalBytes = 0;
             while (true)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var remainingBytes = maximumBytes - totalBytes;
                 var requestedBytes = remainingBytes >= buffer.Length
                     ? buffer.Length
@@ -451,6 +453,7 @@ internal static partial class SafeFileAccess
                 var bytesRead = await stream.ReadAsync(
                     buffer.AsMemory(0, requestedBytes),
                     cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 if (bytesRead == 0) break;
                 if (bytesRead > maximumBytes - totalBytes)
                     return null;
