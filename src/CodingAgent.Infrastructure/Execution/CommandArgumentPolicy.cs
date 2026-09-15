@@ -96,6 +96,26 @@ internal static class CommandArgumentPolicy
         }
     }
 
+    // IReadOnlyList does not promise stable contents or a matching enumerator.
+    // Validate exactly the bounded indexed values that downstream consumers use.
+    public static string[] CaptureProcessTransportValid(IReadOnlyList<string>? arguments, string parameterName)
+    {
+        if (arguments is null)
+            throw new ArgumentException("Command arguments are required.", parameterName);
+
+        var count = arguments.Count;
+        if (count < 0)
+            throw new ArgumentException("Command argument count must not be negative.", parameterName);
+        if (count > MaximumArgumentCount)
+            throw new ArgumentException(
+                $"Command argument count exceeds the production maximum of {MaximumArgumentCount}.", parameterName);
+
+        var captured = new string[count];
+        for (var index = 0; index < count; index++) captured[index] = arguments[index];
+        EnsureProcessTransportValid(captured, parameterName);
+        return captured;
+    }
+
     public static bool TryValidateFormatted(string? arguments, out string error) =>
         TryValidateFormatted(arguments, requireCanonicalUnicode: true, out error);
 

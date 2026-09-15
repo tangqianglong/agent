@@ -89,11 +89,14 @@ internal sealed class ProcessRunner : IProcessRunner
     {
         ArgumentNullException.ThrowIfNull(invocation);
         ArgumentNullException.ThrowIfNull(logicalCommand);
-        CommandArgumentPolicy.EnsureProcessTransportValid(logicalCommand.Arguments, "logicalCommand.Arguments");
-        CommandArgumentPolicy.EnsureProcessTransportValid(invocation.Arguments, "invocation.Arguments");
+        var logicalArguments = CommandArgumentPolicy.CaptureProcessTransportValid(
+            logicalCommand.Arguments, "logicalCommand.Arguments");
+        var nativeArguments = ReferenceEquals(logicalCommand.Arguments, invocation.Arguments)
+            ? logicalArguments
+            : CommandArgumentPolicy.CaptureProcessTransportValid(invocation.Arguments, "invocation.Arguments");
 
         var executable = Path.GetFileNameWithoutExtension(logicalCommand.FileName);
-        var argumentsText = CommandDisplay.FormatProcessArguments(logicalCommand.Arguments);
+        var argumentsText = CommandDisplay.FormatProcessArguments(logicalArguments);
         var start = Stopwatch.GetTimestamp();
         var commandTimeout = logicalCommand.Timeout ?? _defaultCommandTimeout;
         // Reject invalid or unbounded timeouts before any child can perform a side effect.
@@ -113,7 +116,7 @@ internal sealed class ProcessRunner : IProcessRunner
                 CreateNoWindow = true
             }
         };
-        foreach (var argument in invocation.Arguments) process.StartInfo.ArgumentList.Add(argument);
+        foreach (var argument in nativeArguments) process.StartInfo.ArgumentList.Add(argument);
         ProcessEnvironmentPolicy.Apply(
             process.StartInfo,
             invocation.ClearEnvironment,
@@ -546,8 +549,8 @@ internal static class CommandDisplay
 
     public static string FormatProcessArguments(IReadOnlyList<string> arguments)
     {
-        CommandArgumentPolicy.EnsureProcessTransportValid(arguments, nameof(arguments));
-        var formatted = FormatArgumentText(arguments);
+        var captured = CommandArgumentPolicy.CaptureProcessTransportValid(arguments, nameof(arguments));
+        var formatted = FormatArgumentText(captured);
         CommandArgumentPolicy.EnsureFormattedProcessTransportValid(formatted, nameof(arguments));
         return formatted;
     }

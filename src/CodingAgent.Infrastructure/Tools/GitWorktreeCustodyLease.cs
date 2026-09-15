@@ -454,6 +454,7 @@ internal sealed class GitWorktreeCustodyLease : IGitWorktreeCustodyLease
     internal static ProcessStartInfo CreateGuardProcessStartInfo(ShellCommand command)
     {
         ArgumentNullException.ThrowIfNull(command);
+        var arguments = CommandArgumentPolicy.CaptureProcessTransportValid(command.Arguments, "command.Arguments");
         var startInfo = new ProcessStartInfo
         {
             FileName = command.FileName,
@@ -464,7 +465,7 @@ internal sealed class GitWorktreeCustodyLease : IGitWorktreeCustodyLease
             UseShellExecute = false,
             CreateNoWindow = true
         };
-        foreach (var argument in command.Arguments)
+        foreach (var argument in arguments)
             startInfo.ArgumentList.Add(argument);
         ProcessEnvironmentPolicy.Apply(
             startInfo,
