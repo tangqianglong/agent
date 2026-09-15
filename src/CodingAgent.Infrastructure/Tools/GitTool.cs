@@ -135,7 +135,7 @@ public sealed class GitTool : IGitTool
             if (commonDirectory is null)
                 return commonDirectoryResult is { IsSuccess: false } ? commonDirectoryResult
                     : Rejected("Git 未返回可信的 common directory，无法完成安全扫描。", "safety-check");
-            var infoCheck = ScanAttributeFile(Path.Combine(commonDirectory, "info", "attributes"));
+            var infoCheck = ScanAttributeFile(Path.Combine(commonDirectory, "info", "attributes"), cancellationToken);
             if (infoCheck is not null) return infoCheck;
 
             // 从 HEAD 的 blob 直接 grep 所有 .gitattributes；git grep <tree> 不进行 checkout/clean/smudge。
@@ -1264,7 +1264,7 @@ public sealed class GitTool : IGitTool
                 return Rejected("Git attributes 安全扫描超过目录上限。", "safety-check");
             foreach (var file in Directory.EnumerateFiles(directory, ".gitattributes", SearchOption.TopDirectoryOnly))
             {
-                var check = ScanAttributeFile(file);
+                var check = ScanAttributeFile(file, cancellationToken);
                 if (check is not null) return check;
             }
             foreach (var child in Directory.EnumerateDirectories(directory))
@@ -1277,7 +1277,7 @@ public sealed class GitTool : IGitTool
         return null;
     }
 
-    private CommandResult? ScanAttributeFile(string path)
+    private CommandResult? ScanAttributeFile(string path, CancellationToken cancellationToken)
     {
         if (!File.Exists(path)) return null;
         var info = new FileInfo(path);
@@ -1285,19 +1285,75 @@ public sealed class GitTool : IGitTool
             return Rejected($"Git attributes 文件不能是符号链接：{path}", "safety-check");
         if (info.Length > _maxAttributeFileBytes)
             return Rejected($"Git attributes 文件超过安全扫描上限：{path}", "safety-check");
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        return ScanAttributeStream(stream, path, cancellationToken);
+    }
+
+    private CommandResult? ScanAttributeStream(Stream stream, string path, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_maxAttributeFileBytes < 0)
+            return Rejected($"Git attributes 文件超过安全扫描上限：{path}", "safety-check");
+        using var bounded = new AttributeReadLimitStream(stream, _maxAttributeFileBytes, cancellationToken);
         // Git reads attribute rules as bytes, not BOM-selected UTF-16/32 text.
         // Preserve ASCII rule tokens even after a misleading encoding preamble.
-        using var reader = new StreamReader(path, Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
-        while (reader.ReadLine() is { } line)
+        using var reader = new StreamReader(bounded, Encoding.UTF8, detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+        try
         {
-            // Match Git's blank set, not Unicode whitespace or ASCII VT/FF:
-            // those bytes can start a pattern even when followed by '#'.
-            var trimmed = line.AsSpan().TrimStart(" \t\r\n");
-            if (trimmed.Length == 0 || trimmed[0] == '#') continue;
-            if (RiskyAttribute.IsMatch(trimmed))
-                return Rejected($"Git attributes 包含 filter 或 merge driver，拒绝在宿主 Git 中执行：{path}", "safety-check");
+            while (true)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var line = reader.ReadLine();
+                cancellationToken.ThrowIfCancellationRequested();
+                if (line is null) return null;
+                // Match Git's blank set, not Unicode whitespace or ASCII VT/FF:
+                // those bytes can start a pattern even when followed by '#'.
+                var trimmed = line.AsSpan().TrimStart(" \t\r\n");
+                if (trimmed.Length == 0 || trimmed[0] == '#') continue;
+                if (RiskyAttribute.IsMatch(trimmed))
+                    return Rejected($"Git attributes 包含 filter 或 merge driver，拒绝在宿主 Git 中执行：{path}", "safety-check");
+            }
         }
-        return null;
+        catch (IOException) when (bounded.LimitExceeded)
+        {
+            return Rejected($"Git attributes 文件超过安全扫描上限：{path}", "safety-check");
+        }
+    }
+
+    // Budget bytes actually returned by the input, not pre-open length metadata.
+    // The one-byte EOF probe never reaches the decoder when it exceeds the limit.
+    // This wrapper leaves the caller-owned stream open; FileStream may read ahead.
+    private sealed class AttributeReadLimitStream(Stream inner, int maximumBytes, CancellationToken cancellationToken) : Stream
+    {
+        private long _remaining = maximumBytes;
+        public bool LimitExceeded { get; private set; }
+        public override bool CanRead => inner.CanRead;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+        public override int Read(Span<byte> buffer)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (buffer.IsEmpty) return 0;
+            var requested = (int)Math.Min(buffer.Length, _remaining + 1);
+            var read = inner.Read(buffer[..requested]);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (read < 0 || read > requested)
+                throw new IOException("Git attribute stream returned an invalid byte count.");
+            if (read > _remaining)
+            {
+                LimitExceeded = true;
+                throw new IOException("Git attribute stream exceeded its read budget.");
+            }
+            _remaining -= read;
+            return read;
+        }
+        public override void Flush() => throw new NotSupportedException();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 
     private static ShellCommand CreateCommand(
