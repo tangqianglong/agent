@@ -209,6 +209,9 @@ internal sealed class OpenAIResponseBodyLimitContent : HttpContent
             // Pool return can block too. Do not publish success until cleanup has settled,
             // and do not release byte ownership merely because cancellation was requested.
             cancellationToken.ThrowIfCancellationRequested();
+            // EOF does not settle the copy: disposal can win while the pooled rental is returned.
+            // Reject that late success through the same terminal cleanup path, after cancellation.
+            ThrowIfDisposalRequested();
         }
         catch
         {
