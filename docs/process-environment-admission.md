@@ -53,8 +53,10 @@ These are scoped local results, not live deployment acceptance.
 - This validates explicit overrides, not inherited OS environment entries. It
   does not establish an environment-variable allowlist or make loader/runtime
   variables, credential inheritance or arbitrary shell behavior safe.
-- No entry-count/aggregate-size bound, arbitrary producer termination guarantee,
-  concurrency transaction or complete command-security claim is introduced.
+- The original NUL-only repair did not add entry-count/aggregate-size bounds.
+  The subsequent bounded-capture contract below supersedes that limitation.
+  Neither repair guarantees arbitrary producer termination, a concurrency
+  transaction, or complete command security.
 - No Replay tuple, NuGet direct/transitive audit, Gate, production settings,
   process cleanup contract or Git custody protocol changes.
 - Native behavior above was observed locally on Windows. Portable test branches
@@ -67,3 +69,48 @@ repository's deployment or the safety of individual variable names.
 Scoped conclusion is conditional on recorded tests and Gates:
 **repository/local contract passed; live production acceptance pending**.
 Overall repository contracts and live production acceptance remain incomplete.
+
+## Bounded explicit environment capture
+
+The shared native boundary now limits the **actual captured enumeration**, not
+caller-supplied `Count`: 128 entries, 256 UTF-16 code units per name, and 65,536 per
+non-null value. These per-entry limits reuse the existing durable command limits.
+A separate raw-input budget is 131,072 UTF-16 code units, charging
+`name.Length + (value?.Length ?? 0) + 2` for each entry. The two units conservatively
+account for name/value and entry separation. This is not canonical JSON byte size,
+UTF-8 size, a guarantee of OS acceptance, or a limit on the inherited OS block.
+Duplicate entries and deletions consume the same input budget: repeatedly replacing
+one key cannot turn bounded output into unbounded capture work or retention.
+
+Capture calls `GetEnumerator` once and never depends on caller `Count`, `Keys`,
+`Values`, or indexers. At the count boundary it performs at most 129 `MoveNext`
+checks and reads at most 128 `Current` values. The extra check detects overflow
+without reading its value. Length limits precede scanning content, and the
+remaining-budget comparison occurs before retaining the entry. All admission and
+enumerator disposal complete before clearing or changing the destination. Fixed
+`ArgumentException` messages name `environmentVariables` without echoing input.
+
+Raw values, original order, last-write/null-removal behavior, clear semantics,
+source-alias capture, and producer-exception propagation remain unchanged for
+admitted input. This bounds work between producer callbacks; it cannot terminate
+arbitrary blocking `GetEnumerator`/`MoveNext`/`Current`/`Dispose` implementations.
+It is not an allocation-failure rollback or a concurrent mutation transaction.
+The native environment allowlist, cleanup and Git custody behavior are unchanged.
+
+### Frozen regression evidence
+
+44 tests were frozen against pristine production and documentation: 21 failed,
+23 passed. Four controlled Runner/Host children really launched with 129 explicit
+entries in RED. Four poison-producer cases exposed reads beyond the allowed
+boundary without running an actual endless producer. Tests also cover oversized
+names, values and aggregate input, unchanged destination on rejection, exact
+boundaries, dishonest/unsupported `Count`, Git factory admission and source aliases.
+The same frozen cases are used for GREEN; no canary files or parent-environment
+mutations are needed. Children use a fixed command with absolute system `cmd.exe`
+and `/d`, printing only fixture data. Fixture identity is not executable supply-chain
+attestation, and portable POSIX branches are not local POSIX acceptance.
+
+Limits apply to explicit overrides only. Replay tuple, dependency audit and Gates
+are not changed. Scoped acceptance requires the recorded local tests and Gates;
+**repository/local contract passed; live production acceptance pending** does not
+mean overall repository contracts or real production deployment were accepted.
