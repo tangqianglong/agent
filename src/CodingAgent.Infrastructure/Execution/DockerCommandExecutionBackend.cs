@@ -905,7 +905,7 @@ public sealed partial class DockerCommandExecutionBackend : ICommandExecutionBac
     {
         Status = CommandExecutionStatus.Rejected,
         FileName = Path.GetFileNameWithoutExtension(command.FileName),
-        Arguments = CommandDisplay.FormatArguments(command.Arguments),
+        Arguments = CommandDisplay.FormatRejectedArguments(command.Arguments),
         StandardError = error
     };
 }

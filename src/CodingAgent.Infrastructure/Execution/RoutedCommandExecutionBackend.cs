@@ -33,7 +33,7 @@ public sealed class RoutedCommandExecutionBackend(
         {
             Status = CommandExecutionStatus.Rejected,
             FileName = executable,
-            Arguments = CommandDisplay.FormatArguments(command.Arguments),
+            Arguments = CommandDisplay.FormatRejectedArguments(command.Arguments),
             StandardError = $"不支持的 AgentExecution:Backend: {execution.Backend}"
         });
     }

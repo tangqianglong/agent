@@ -544,10 +544,28 @@ internal static class CommandDisplay
 {
     public static string FormatArguments(IReadOnlyList<string> arguments)
     {
-        CommandArgumentPolicy.EnsureValid(arguments, nameof(arguments));
-        var formatted = FormatArgumentText(arguments);
+        var captured = CommandArgumentPolicy.CaptureValid(arguments, nameof(arguments));
+        var formatted = FormatArgumentText(captured);
         CommandArgumentPolicy.EnsureFormattedValid(formatted, nameof(arguments));
         return formatted;
+    }
+
+    // Best-effort diagnostics only after denial. Authoritative result/receipt formatting
+    // must keep using FormatArguments so invalid canonical arguments cannot be hidden.
+    public static string FormatRejectedArguments(IReadOnlyList<string>? arguments)
+    {
+        try
+        {
+            return FormatArguments(arguments!);
+        }
+        catch (Exception exception) when (exception is
+                   ArgumentException or
+                   InvalidOperationException or
+                   IndexOutOfRangeException or
+                   NotSupportedException)
+        {
+            return string.Empty;
+        }
     }
 
     public static string FormatProcessArguments(IReadOnlyList<string> arguments)

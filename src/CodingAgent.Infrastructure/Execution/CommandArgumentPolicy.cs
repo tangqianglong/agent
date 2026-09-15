@@ -98,7 +98,21 @@ internal static class CommandArgumentPolicy
 
     // IReadOnlyList does not promise stable contents or a matching enumerator.
     // Validate exactly the bounded indexed values that downstream consumers use.
+    public static string[] CaptureValid(IReadOnlyList<string>? arguments, string parameterName)
+    {
+        var captured = CaptureBoundedArguments(arguments, parameterName);
+        EnsureValid(captured, parameterName);
+        return captured;
+    }
+
     public static string[] CaptureProcessTransportValid(IReadOnlyList<string>? arguments, string parameterName)
+    {
+        var captured = CaptureBoundedArguments(arguments, parameterName);
+        EnsureProcessTransportValid(captured, parameterName);
+        return captured;
+    }
+
+    private static string[] CaptureBoundedArguments(IReadOnlyList<string>? arguments, string parameterName)
     {
         if (arguments is null)
             throw new ArgumentException("Command arguments are required.", parameterName);
@@ -112,7 +126,6 @@ internal static class CommandArgumentPolicy
 
         var captured = new string[count];
         for (var index = 0; index < count; index++) captured[index] = arguments[index];
-        EnsureProcessTransportValid(captured, parameterName);
         return captured;
     }
 

@@ -128,7 +128,7 @@ public sealed class ShellTool : IShellTool
         var rawFileName = command.FileName?.Trim() ?? string.Empty;
         var executable = Path.GetFileNameWithoutExtension(rawFileName);
         var arguments = CanRenderRejectedArguments(evaluation.ReasonCode)
-            ? CommandDisplay.FormatArguments(command.Arguments)
+            ? CommandDisplay.FormatRejectedArguments(command.Arguments)
             : string.Empty;
         return new CommandResult
         {
