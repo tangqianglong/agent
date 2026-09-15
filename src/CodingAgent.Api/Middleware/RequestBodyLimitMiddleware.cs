@@ -14,6 +14,14 @@ namespace CodingAgent.Api.Middleware;
 /// </summary>
 public sealed class RequestBodyLimitMiddleware
 {
+    // Bound simultaneous buffering lifetimes, not arrival rate. Dedicated listeners do not
+    // share permits with public traffic. There is deliberately no queue or per-caller map.
+    private readonly SemaphoreSlim _publicBuffers = new(64, 64);
+    private readonly SemaphoreSlim _managementBuffers = new(4, 4);
+    private readonly SemaphoreSlim _operatorBuffers = new(8, 8);
+    private readonly int? _managementPort;
+    private readonly int? _operatorPort;
+    private const string BufferCapacityReason = "buffer-capacity";
     private const string DeclaredTooLargeReason = "declared-too-large";
     private const string StreamedTooLargeReason = "streamed-too-large";
     private const string UnsupportedContentEncodingReason = "unsupported-content-encoding";
@@ -29,10 +37,30 @@ public sealed class RequestBodyLimitMiddleware
     {
     }
 
+    // The application host resolves the dedicated-listener options through this constructor.
+    public RequestBodyLimitMiddleware(
+        RequestDelegate next,
+        AgentHttpTransportOptions options,
+        AgentManagementListenerOptions managementOptions,
+        AgentOperatorListenerOptions operatorOptions)
+        : this(next, options, ArrayPool<byte>.Shared, managementOptions, operatorOptions)
+    {
+    }
+
     internal RequestBodyLimitMiddleware(
         RequestDelegate next,
         AgentHttpTransportOptions options,
         ArrayPool<byte> bufferPool)
+        : this(next, options, bufferPool, null, null)
+    {
+    }
+
+    private RequestBodyLimitMiddleware(
+        RequestDelegate next,
+        AgentHttpTransportOptions options,
+        ArrayPool<byte> bufferPool,
+        AgentManagementListenerOptions? managementOptions,
+        AgentOperatorListenerOptions? operatorOptions)
     {
         ArgumentNullException.ThrowIfNull(next);
         ArgumentNullException.ThrowIfNull(options);
@@ -40,6 +68,9 @@ public sealed class RequestBodyLimitMiddleware
         _next = next;
         _maxRequestBodyBytes = options.MaxRequestBodyBytes;
         _bufferPool = new RequestBodyBufferPool(bufferPool);
+        // Freeze the partition identity; later mutation cannot move an active capacity boundary.
+        _managementPort = managementOptions is { Enabled: true } ? managementOptions.Port : null;
+        _operatorPort = operatorOptions is { Enabled: true } ? operatorOptions.Port : null;
     }
 
     public async Task InvokeAsync(HttpContext context)
@@ -66,6 +97,30 @@ public sealed class RequestBodyLimitMiddleware
             return;
         }
 
+        context.RequestAborted.ThrowIfCancellationRequested();
+        var admission = context.Connection.LocalPort == _managementPort ? _managementBuffers
+            : context.Connection.LocalPort == _operatorPort ? _operatorBuffers : _publicBuffers;
+        if (!admission.Wait(0))
+        {
+            await RejectAsync(context, StatusCodes.Status503ServiceUnavailable, BufferCapacityReason);
+            return;
+        }
+
+        try
+        {
+            context.RequestAborted.ThrowIfCancellationRequested();
+            await BufferBodyAsync(context);
+        }
+        finally
+        {
+            // Keep ownership until the physical pre-read, endpoint and both buffer cleanups
+            // settle. Cancellation alone must not admit replacement work over retained buffers.
+            admission.Release();
+        }
+    }
+
+    private async Task BufferBodyAsync(HttpContext context)
+    {
         var originalBody = context.Request.Body;
         await using var limitedBody = new RequestBodyCountingStream(originalBody, _maxRequestBodyBytes);
         await using var bufferedBody = new FileBufferingReadStream(
@@ -194,9 +249,21 @@ public sealed class RequestBodyLimitMiddleware
         context.Response.Clear();
         context.Response.StatusCode = statusCode;
         context.Response.ContentType = "application/problem+json";
+        if (statusCode == StatusCodes.Status503ServiceUnavailable)
+            context.Response.Headers.RetryAfter = "1";
 
         var problem = statusCode switch
         {
+            StatusCodes.Status503ServiceUnavailable => new ProblemDetails
+            {
+                Status = statusCode,
+                Title = "Request body buffering is busy",
+                Detail = "The listener's request body buffer capacity is in use. Retry later.",
+                Extensions =
+                {
+                    ["correlationId"] = CorrelationIdMiddleware.GetCorrelationId(context)
+                }
+            },
             StatusCodes.Status400BadRequest => new ProblemDetails
             {
                 Status = statusCode,

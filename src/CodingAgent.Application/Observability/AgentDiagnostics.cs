@@ -1442,6 +1442,7 @@ public static class AgentDiagnostics
             "streamed-too-large" => "streamed-too-large",
             "unsupported-content-encoding" => "unsupported-content-encoding",
             "request-body-rate-timeout" => "request-body-rate-timeout",
+            "buffer-capacity" => "buffer-capacity",
             _ => null
         };
         if (stableReason is null)

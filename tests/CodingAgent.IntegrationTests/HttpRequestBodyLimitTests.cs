@@ -497,10 +497,12 @@ public sealed class HttpRequestBodyLimitTests
         }
 
         Assert.True(AgentDiagnostics.TryRecordHttpRequestBodyRejection("request-body-rate-timeout"));
+        Assert.True(AgentDiagnostics.TryRecordHttpRequestBodyRejection("buffer-capacity"));
         Assert.Contains("declared-too-large", observed);
         Assert.Contains("streamed-too-large", observed);
         Assert.Contains("unsupported-content-encoding", observed);
         Assert.Contains("request-body-rate-timeout", observed);
+        Assert.Contains("buffer-capacity", observed);
         Assert.All(observed, reason => Assert.Contains(
             reason,
             new[]
@@ -508,7 +510,8 @@ public sealed class HttpRequestBodyLimitTests
                 "declared-too-large",
                 "streamed-too-large",
                 "unsupported-content-encoding",
-                "request-body-rate-timeout"
+                "request-body-rate-timeout",
+                "buffer-capacity"
             }));
         Assert.False(AgentDiagnostics.TryRecordHttpRequestBodyRejection("attacker-controlled-value"));
     }
