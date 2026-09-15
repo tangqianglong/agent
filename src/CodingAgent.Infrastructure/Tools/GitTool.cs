@@ -1267,14 +1267,32 @@ public sealed class GitTool : IGitTool
                 var check = ScanAttributeFile(file, cancellationToken);
                 if (check is not null) return check;
             }
-            foreach (var child in Directory.EnumerateDirectories(directory))
-            {
-                var info = new DirectoryInfo(child);
-                if (info.Name.Equals(".git", StringComparison.OrdinalIgnoreCase) || SafeFileTree.IsLink(child, true)) continue;
-                pending.Push(child);
-            }
+            var queueCheck = QueueAttributeDirectories(Directory.EnumerateDirectories(directory), pending, directories, cancellationToken);
+            if (queueCheck is not null) return queueCheck;
         }
         return null;
+    }
+
+    private CommandResult? QueueAttributeDirectories(IEnumerable<string> children, Stack<string> pending, int visited, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var iterator = children.GetEnumerator();
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var hasNext = iterator.MoveNext();
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!hasNext) return null;
+            var child = iterator.Current;
+            var info = new DirectoryInfo(child);
+            if (info.Name.Equals(".git", StringComparison.OrdinalIgnoreCase) || SafeFileTree.IsLink(child, true)) continue;
+            cancellationToken.ThrowIfCancellationRequested();
+            // Include the pending frontier: a wide parent must not queue its entire
+            // listing before the existing visited-directory limit can reject it.
+            if ((long)visited + pending.Count >= _maxAttributeScanDirectories)
+                return Rejected("Git attributes 安全扫描超过目录上限。", "safety-check");
+            pending.Push(child);
+        }
     }
 
     private CommandResult? ScanAttributeFile(string path, CancellationToken cancellationToken)
