@@ -85,6 +85,15 @@ internal static class CommandArgumentPolicy
     {
         if (!TryValidate(arguments, requireCanonicalUnicode: false, out var error))
             throw new ArgumentException(error, parameterName);
+
+        // Native argument transport cannot represent an embedded string terminator.
+        // Do not let a child execute a truncated alias of the admitted managed text.
+        for (var index = 0; index < arguments!.Count; index++)
+        {
+            if (arguments[index].Contains('\0'))
+                throw new ArgumentException(
+                    $"Process argument at index {index} must not contain NUL characters.", parameterName);
+        }
     }
 
     public static bool TryValidateFormatted(string? arguments, out string error) =>
@@ -146,6 +155,10 @@ internal static class CommandArgumentPolicy
     {
         if (!TryValidateFormatted(arguments, requireCanonicalUnicode: false, out var error))
             throw new ArgumentException(error, parameterName);
+
+        if (arguments!.Contains('\0'))
+            throw new ArgumentException(
+                "Formatted process arguments must not contain NUL characters.", parameterName);
     }
 
     public static void EnsureFormattedValid(string? arguments, string parameterName)
