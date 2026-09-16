@@ -162,3 +162,9 @@ No archive scan/cleanup or Gitmetadata deletion was retried. The user cleanup th
 10,000,000,000 decimal bytes; archive size/compliance is currently unattested after earlier
 denials. The working checkout remains; GitHub-only retention is not claimed complete.
 No extra agent, worktree, source backup, tool root or scheduled task was created.
+
+## Successor boundary
+
+Round 716 adds fresh observation/command/receipt custody during recording; see
+developer-runner-observation-ownership.md. It does not expand this patch-return
+acceptance into a full lifecycle or live production claim.

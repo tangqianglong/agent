@@ -200,6 +200,16 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             bool actionCounted)
         {
             EnsureAdmittedActionUnchanged();
+            var observationSnapshot = DeveloperObservationSnapshot.Capture(observation);
+            observation = observationSnapshot.Value;
+
+            void EnsureRecordingInputsUnchanged()
+            {
+                // Preserve cancellation and accepted-action priority over observation drift.
+                EnsureAdmittedActionUnchanged();
+                observationSnapshot.EnsureUnchanged();
+            }
+
             state.Observations.Add(observation);
             UpdateSessionVerificationState(
                 action,
@@ -208,8 +218,8 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                 CreateCommandVerificationExpectation(context, toolSession, action, roundNo),
                 CreatePatchVerificationExpectation(context, toolSession, action, roundNo),
                 _receiptAuthenticator);
-            // Receipt authentication may call injected code retaining the model action.
-            EnsureAdmittedActionUnchanged();
+            // Authenticate the owned graph, then reject callback drift before recording it.
+            EnsureRecordingInputsUnchanged();
             noProgress = observation.ProducedNewInformation ? 0 : noProgress + 1;
             state.Round = roundNo;
             AppendHistory(history, roundNo, actionPayload, observation, budget.MaxTotalPromptCharacters);
@@ -249,7 +259,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                     HasChanges = state.HasChanges
                 };
                 await _tools.CompleteStepAsync(toolSession, completion, cancellationToken);
-                EnsureAdmittedActionUnchanged();
+                EnsureRecordingInputsUnchanged();
                 preparedStep = null;
             }
 
@@ -273,7 +283,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                     "developer.action-cycle-detected",
                     $"Detected an exact action-observation cycle with period {cycle.CyclePeriod} repeated {cycle.RepeatCount} times.",
                     cancellationToken);
-                EnsureAdmittedActionUnchanged();
+                EnsureRecordingInputsUnchanged();
                 throw TerminalFailure(
                     "repeated-action-observation-cycle",
                     "Developer 进入重复的 action-observation 周期，已确定性终止。");
@@ -287,7 +297,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                 $"developer.tool.{observation.ActionType.ToLowerInvariant()}",
                 observation.Summary,
                 cancellationToken);
-            EnsureAdmittedActionUnchanged();
+            EnsureRecordingInputsUnchanged();
             if (noProgress >= budget.MaxConsecutiveNoProgressActions)
                 throw TerminalFailure("no-progress-limit", "Developer 连续操作没有产生新信息，已确定性终止。");
         }
