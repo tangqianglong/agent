@@ -201,3 +201,15 @@ is retried; previous denials remain in force. The decimal 10,000,000,000-byte th
 is not attested satisfied; inherited size is stale. Existing checkout is retained, so
 GitHub-only retention is incomplete. No new task, subagent, backup, scattered version
 copy or archive/tool root is created. Full goal remains ACTIVE.
+
+## Successor: issue merge memory
+
+Round 727 addresses a distinct completed-response boundary in
+[reviewer-issue-merge-memory.md](reviewer-issue-merge-memory.md). Strictly parsed review
+responses within both existing durable character limits still caused whole normalized
+issue-key copies and duplicate-element grouping buffers. The frozen 198-case fixture
+retains 14 pristine allocation failures and 184 merge-semantic controls; all pass with
+bounded-scratch comparison and stable streaming winners. Expanded selected validation
+passes 5619 units and 11 local integration tests, not the full suite. The target-count
+and target-path lookup protections above, result snapshots, panel lifecycle and Replay
+remain unchanged. See the successor for evidence and remaining acceptance limits.

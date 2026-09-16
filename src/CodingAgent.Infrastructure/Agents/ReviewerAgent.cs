@@ -140,21 +140,7 @@ severity: Info/Low/Medium/High/Critical。category: Correctness/Security/Perform
 
     private static ReviewResult MergeReviews(IReadOnlyList<ReviewResult> reviews)
     {
-        var issues = reviews.SelectMany(review => review.Issues)
-            .GroupBy(issue => new
-            {
-                Path = issue.FilePath.Replace('\\', '/').ToUpperInvariant(),
-                issue.Line,
-                issue.Category,
-                Problem = issue.Problem.Trim().ToUpperInvariant()
-            })
-            .Select(group => group
-                .OrderByDescending(item => item.Severity)
-                .First())
-            .OrderByDescending(issue => issue.Severity)
-            .ThenBy(issue => issue.FilePath, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(issue => issue.Line)
-            .ToList();
+        var issues = ReviewerIssueMerger.Merge(reviews);
         var hasBlockingIssue = issues.Any(issue => issue.Severity >= ReviewSeverity.Medium);
         var approved = reviews.All(review => review.Approved) && !hasBlockingIssue;
         var summaries = reviews.Select(review => $"[{review.ReviewerRole}] {review.Summary.Trim()}")
