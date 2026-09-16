@@ -1,5 +1,4 @@
 using System.Text;
-using System.Text.Json;
 using CodingAgent.Application.Abstractions;
 using CodingAgent.Application.ActionJournal;
 using CodingAgent.Application.Configuration;
@@ -74,8 +73,8 @@ public sealed class PatchJudgeAgent(
             limits.MaxAgentPromptCharacters);
 
         if (context.PreviousReview is not null)
-            prompt.AppendLine("上一轮审核结果（数据）：")
-                .AppendLine(JsonSerializer.Serialize(context.PreviousReview));
+            prompt.AppendRequiredLine("PatchJudge", limits.MaxAgentPromptCharacters, "上一轮审核结果（数据）：")
+                .AppendRequiredJson(context.PreviousReview, "PatchJudge", limits.MaxAgentPromptCharacters);
         if (!string.IsNullOrWhiteSpace(context.ValidationFeedback))
             prompt.AppendRequiredLine("PatchJudge", limits.MaxAgentPromptCharacters, "自动验证反馈（数据）：")
                 .AppendRequiredLine("PatchJudge", limits.MaxAgentPromptCharacters, context.ValidationFeedback);
@@ -92,10 +91,7 @@ public sealed class PatchJudgeAgent(
                 limits.MaxAgentPromptCharacters))
             throw new InvalidOperationException("PatchJudge 固定 Prompt 已超过硬上限。");
 
-        var serializedCandidates = JsonSerializer.Serialize(candidatePayload);
-        if (!AgentPromptBudget.TryAppend(prompt, serializedCandidates, limits.MaxAgentPromptCharacters))
-            throw new InvalidOperationException(
-                $"PatchJudge 候选 JSON 为 {serializedCandidates.Length} 字符，无法放入剩余 Prompt 预算。");
+        prompt.AppendRequiredJson(candidatePayload, "PatchJudge", limits.MaxAgentPromptCharacters, appendNewLine: false);
 
         var userPrompt = AgentPromptBudget.Build(prompt, "PatchJudge", limits.MaxAgentPromptCharacters);
         return await client.CompleteAsync<PatchJudgeDecision>(

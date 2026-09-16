@@ -188,3 +188,11 @@ User/CRM files remain untouched. No archive scan, cleanup or deletion was attemp
 denials are not retried. The 10,000,000,000-byte cleanup threshold is not attested satisfied,
 and inherited archive size is stale. The working checkout remains, so GitHub-only retention
 is incomplete. Full goal stays ACTIVE with meaningful progress, not overall complete/blocked.
+
+## Successor: bounded ordinary-agent JSON materialization
+
+Round 723 extends the resource boundary to five ordinary-agent JSON sections, with a frozen
+public-entry fixture and unchanged default JSON/identity controls. See
+agent-prompt-json-materialization.md for the repair, retained RED/GREEN and limits.
+This does not replace the required-text/file-section contracts above, change Replay,
+or establish full repository or live production acceptance.

@@ -105,7 +105,9 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             .AppendRequiredJoinedLine("Developer", limits.MaxAgentPromptCharacters, "允许路径：", ", ", step.AllowedPaths)
             .AppendRequiredJoinedLine("Developer", limits.MaxAgentPromptCharacters, "目标文件：", ", ", step.TargetFiles)
             .AppendRequiredJoinedLine("Developer", limits.MaxAgentPromptCharacters, "验收标准：", "；", step.AcceptanceCriteria);
-        if (context.PreviousReview is not null) prompt.AppendLine("上一轮审查：").AppendLine(JsonSerializer.Serialize(context.PreviousReview));
+        if (context.PreviousReview is not null)
+            prompt.AppendRequiredLine("Developer", limits.MaxAgentPromptCharacters, "上一轮审查：")
+                .AppendRequiredJson(context.PreviousReview, "Developer", limits.MaxAgentPromptCharacters);
         if (!string.IsNullOrWhiteSpace(context.ValidationFeedback))
             prompt.AppendRequiredLine("Developer", limits.MaxAgentPromptCharacters, "验证失败输出：")
                 .AppendRequiredLine("Developer", limits.MaxAgentPromptCharacters, context.ValidationFeedback);
