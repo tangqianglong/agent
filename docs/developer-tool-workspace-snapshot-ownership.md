@@ -183,9 +183,11 @@ promise. Checks prevent normal publication/further dispatch after observed loss;
 reconciliation is still required. Extra Restore hashing and repeated change-view checks
 have not been benchmarked. Mutable options/global resource/concurrency bounds remain open.
 
-ReadFiles, recovered-patch ownership, mutable action graphs, public change consumption
-outside executor boundaries and whole-agent context remain separate gaps. Inspect the
-recovered-patch return path next; do not duplicate 705-710 or repoll terminal CI runs.
+Successor round 711 closes recovered-patch return custody; see
+[developer-recovered-patch-ownership.md](developer-recovered-patch-ownership.md).
+ReadFiles, mutable action graphs, public change consumption outside executor boundaries
+and whole-agent context remain separate gaps. Do not duplicate 705-711 or repoll
+terminal CI runs.
 The official documentation lookup attempted this round returned no usable source content;
 no external-source design or production-acceptance claim is based on it.
 

@@ -95,7 +95,7 @@ internal static class OrchestrationArtifactSnapshot
         SameSequence(expected.ValidationErrors, actual.ValidationErrors, SameString) &&
         SamePatch(expected.Patch, actual.Patch);
 
-    private static bool SamePatch(CodePatch? expected, CodePatch? actual) =>
+    internal static bool SamePatch(CodePatch? expected, CodePatch? actual) =>
         expected is null ? actual is null : actual is not null &&
         expected.WorkItemId == actual.WorkItemId &&
         expected.AuthorRole == actual.AuthorRole &&

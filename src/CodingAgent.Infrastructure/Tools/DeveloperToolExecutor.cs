@@ -332,6 +332,12 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         cancellationToken.ThrowIfCancellationRequested();
         if (action is BuildAction or TestAction or ApplyTextEditsAction or GetDiffAction)
             ValidateDurableOperation(session, durableOperation, action);
+        if (action is not AbortAction && session.HasRecoveredPatch)
+        {
+            session.EnsureRecoveredPatchUnchanged();
+            throw new DeveloperSessionCheckpointException(
+                "Completed Developer recovery cannot re-enter tool execution.");
+        }
         if (action is not AbortAction) EnsureSessionStateAllowedForModel(session);
 
         var observation = action switch
@@ -363,6 +369,9 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        // Completion already owns its summary and payload. Export a fresh detached copy without
+        // requiring a physical workspace, command receipt, new lease, or second completion write.
+        if (session.HasRecoveredPatch) return session.CaptureRecoveredPatchForReturn()!;
         EnsureSessionStateAllowedForModel(session);
         var patch = new CodePatch
         {

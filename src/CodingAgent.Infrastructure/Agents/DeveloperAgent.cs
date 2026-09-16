@@ -278,10 +278,13 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
 
         Exception? primaryFailure = null;
         Exception? abortCheckpointFailure = null;
+        CodePatch? recoveredReturn = null;
         try
         {
-            if (toolSession.RecoveredPatch is not null)
+            if (toolSession.HasRecoveredPatch)
             {
+                cancellationToken.ThrowIfCancellationRequested();
+                recoveredReturn = toolSession.CaptureRecoveredPatchForReturn()!;
                 await Report(
                     progressReporter,
                     runId,
@@ -290,7 +293,9 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                     "developer.patch.resume",
                     "Recovered the immutable completed patch without re-entering the model loop.",
                     cancellationToken);
-                return toolSession.RecoveredPatch;
+                cancellationToken.ThrowIfCancellationRequested();
+                toolSession.EnsureRecoveredPatchUnchanged();
+                return recoveredReturn;
             }
 
             if (toolSession.DurableStepJournalManaged)
@@ -671,6 +676,13 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                 throw new AggregateException(
                     "Developer session execution failed and physical session cleanup also failed.",
                     failures);
+            }
+            // A return is evaluated before finally awaits cleanup. Recheck only a successful
+            // recovered return; never replace an existing primary or cleanup exception.
+            if (primaryFailure is null && recoveredReturn is not null)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                toolSession.EnsureRecoveredPatchUnchanged();
             }
         }
     }

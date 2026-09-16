@@ -34,7 +34,10 @@ public sealed partial class DeveloperSessionRunnerTests
             reporter,
             CancellationToken.None);
 
-        Assert.Same(expected, patch);
+        Assert.NotSame(expected, patch);
+        Assert.Equal(
+            DeveloperSessionCompletionArtifactProtocol.Create(expected),
+            DeveloperSessionCompletionArtifactProtocol.Create(patch));
         Assert.Equal(0, client.Calls);
         Assert.Equal(0, tools.LoadStepsCalls);
         Assert.Empty(tools.Actions);

@@ -259,7 +259,23 @@ public sealed class DeveloperToolSession
     public Guid? DurableSessionGeneration { get; init; }
     public string? DurableIdentitySha256 { get; init; }
     public bool OwnsPhysicalWorkspace { get; init; } = true;
-    public CodePatch? RecoveredPatch { get; init; }
+    private CodePatch? recoveredPatch;
+    private DeveloperToolRecoveredPatchState? recoveredPatchState;
+    // Preserve the public view without returning it as the accepted completed artifact.
+    public CodePatch? RecoveredPatch
+    {
+        get => recoveredPatch;
+        init
+        {
+            recoveredPatchState = value is null ? null : new DeveloperToolRecoveredPatchState(value);
+            recoveredPatch = value;
+        }
+    }
+    internal bool HasRecoveredPatch => recoveredPatchState is not null;
+    internal CodePatch? CaptureRecoveredPatchForReturn() =>
+        recoveredPatchState?.CaptureForReturn(recoveredPatch, executionAuthority);
+    internal void EnsureRecoveredPatchUnchanged() =>
+        recoveredPatchState?.EnsureUnchanged(recoveredPatch, executionAuthority);
     internal DeveloperToolChangeState ChangeState { get; } = new();
     // A stable, detached view; only the real executor may author accepted change history.
     public Dictionary<string, FilePatch> Changes { get; } = new(StringComparer.OrdinalIgnoreCase);
