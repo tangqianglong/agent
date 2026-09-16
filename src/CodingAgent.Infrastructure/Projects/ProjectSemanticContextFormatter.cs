@@ -65,7 +65,7 @@ internal static class ProjectSemanticContextFormatter
                      .Where(item => paths.Contains(item.RelativePath) ||
                                     symbolIds.Contains(item.CallerSymbolId) ||
                                     symbolIds.Contains(item.CalleeSymbolId))
-                     .DistinctBy(item => $"{item.CallerSymbolId}|{item.CalleeSymbolId}|{item.RelativePath}|{item.Line}")
+                     .DistinctBy(SemanticCallEdgeKey.Capture, SemanticCallEdgeKey.Comparer)
                      .Take(maxEdges))
         {
             builder.Append("- CALL ").Append(edge.CallerQualifiedName).Append(" -> ").Append(edge.CalleeQualifiedName)
