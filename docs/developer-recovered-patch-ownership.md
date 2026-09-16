@@ -218,3 +218,8 @@ untouched. Round-700 seal/pointer is unchanged and is not current HEAD. No archi
 scan/cleanup, source backup, extra checkout or Git metadata deletion was attempted.
 Cleanup threshold remains 10,000,000,000 decimal bytes; archive compliance and
 GitHub-only retention are unestablished. Inherited denials are not retried.
+
+## Successor boundary
+
+Round 712 documents executor-invocation action ownership in developer-tool-action-ownership.md.
+It does not close model-client/progress/journal action custody in the DeveloperAgent lifecycle.

@@ -340,19 +340,36 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         }
         if (action is not AbortAction) EnsureSessionStateAllowedForModel(session);
 
+        // Retain inherited cancellation, durable/session denial, count and payload precedence.
+        // Admit metadata before making an owned copy; never clone an oversized edit graph.
+        EditPreparationBudget? preparationBudget = null;
+        if (action is ApplyTextEditsAction edits)
+        {
+            if (edits.Edits.Count == 0) throw new InvalidOperationException("ApplyTextEdits 至少需要一个编辑。");
+            preparationBudget = CreatePreparationBudget(edits);
+        }
+        var actionSnapshot = DeveloperToolActionSnapshot.Capture(action);
+        action = actionSnapshot.Value;
+        void EnsureActionUnchanged()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            actionSnapshot.EnsureUnchanged();
+        }
+        EnsureActionUnchanged();
+
         var observation = action switch
         {
-            SearchTextAction value => await SearchAsync(session, value, cancellationToken),
+            SearchTextAction value => await SearchAsync(session, value, EnsureActionUnchanged, cancellationToken),
             ListFilesAction value => await ListFilesAsync(session, value, cancellationToken),
-            ReadFileAction value => await ReadFileAsync(session, value.FilePath, null, null, cancellationToken),
-            ReadFileRangeAction value => await ReadFileAsync(session, value.FilePath, value.StartLine, value.EndLine, cancellationToken),
+            ReadFileAction value => await ReadFileAsync(session, value.FilePath, null, null, EnsureActionUnchanged, cancellationToken),
+            ReadFileRangeAction value => await ReadFileAsync(session, value.FilePath, value.StartLine, value.EndLine, EnsureActionUnchanged, cancellationToken),
             FindSymbolAction value => FindSymbol(session, value),
             FindReferencesAction value => FindReferences(session, value),
             InspectProjectAction value => InspectProject(session, value),
-            ApplyTextEditsAction value => await ApplyEditsAsync(session, value, durableOperation, cancellationToken),
-            GetDiffAction => await GetDiffAsync(session, durableOperation, cancellationToken),
-            BuildAction => await RunBuildAsync(session, durableOperation, cancellationToken),
-            TestAction value => await RunTestAsync(session, value, durableOperation, cancellationToken),
+            ApplyTextEditsAction value => await ApplyEditsAsync(session, value, durableOperation, preparationBudget!, EnsureActionUnchanged, cancellationToken),
+            GetDiffAction => await GetDiffAsync(session, durableOperation, EnsureActionUnchanged, cancellationToken),
+            BuildAction => await RunBuildAsync(session, durableOperation, EnsureActionUnchanged, cancellationToken),
+            TestAction value => await RunTestAsync(session, value, durableOperation, EnsureActionUnchanged, cancellationToken),
             FinishAction => Observation(action, true, false, "Finish 请求已验证。", BuildCombinedDiff(session)),
             AbortAction value => Observation(action, false, false, value.Message, string.Empty),
             _ => throw new InvalidOperationException($"不支持的 DeveloperAction：{action.GetType().Name}")
@@ -360,6 +377,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         // Check only successful returns, outside signing fallback and primary-error paths.
         cancellationToken.ThrowIfCancellationRequested();
         if (action is not AbortAction) EnsureSessionStateAllowedForModel(session);
+        EnsureActionUnchanged();
         return observation;
     }
 
@@ -433,13 +451,14 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             ? sessionWorkspaceCleanup.CleanupAsync(session.WorkingPath, cancellationToken)
             : Task.CompletedTask;
 
-    private async Task<DeveloperObservation> SearchAsync(DeveloperToolSession session, SearchTextAction action, CancellationToken cancellationToken)
+    private async Task<DeveloperObservation> SearchAsync(DeveloperToolSession session, SearchTextAction action, Action ensureActionUnchanged, CancellationToken cancellationToken)
     {
         var query = action.Query;
         var matches = new List<string>();
         foreach (var file in EnumerateReadableFiles(session, action.PathGlob, cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            ensureActionUnchanged();
             if (matches.Count >= Math.Clamp(action.Limit, 1, 100)) break;
             string content;
             try
@@ -449,6 +468,9 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
                     file.FullPath,
                     options.MaxIndexFileBytes,
                     cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                EnsureSessionStateAllowedForModel(session);
+                ensureActionUnchanged();
                 if (safeFile is null) continue;
                 content = safeFile.Content;
                 // Classify the complete bounded snapshot, not a matching line or a stale index entry.
@@ -479,7 +501,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             BoundedText.TruncateMiddle(string.Join('\n', files), options.MaxDeveloperObservationCharacters), files));
     }
 
-    private async Task<DeveloperObservation> ReadFileAsync(DeveloperToolSession session, string rawPath, int? startLine, int? endLine, CancellationToken cancellationToken)
+    private async Task<DeveloperObservation> ReadFileAsync(DeveloperToolSession session, string rawPath, int? startLine, int? endLine, Action ensureActionUnchanged, CancellationToken cancellationToken)
     {
         var relative = ValidateReadPath(session, rawPath);
         var target = pathValidator.ResolveContainedPath(session.WorkingPath, relative);
@@ -489,6 +511,9 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             target,
             options.MaxIndexFileBytes,
             cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureSessionStateAllowedForModel(session);
+        ensureActionUnchanged();
         if (safeFile is null)
             throw new IOException("文件超过允许的模型读取大小限制，已拒绝读取。");
         var content = safeFile.Content;
@@ -540,20 +565,22 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         DeveloperToolSession session,
         ApplyTextEditsAction action,
         DurableOperationContext? durableOperation,
+        EditPreparationBudget preparationBudget,
+        Action ensureActionUnchanged,
         CancellationToken cancellationToken)
     {
-        if (action.Edits.Count == 0) throw new InvalidOperationException("ApplyTextEdits 至少需要一个编辑。");
-        var preparationBudget = CreatePreparationBudget(action);
-        _ = await EnsureExpectedWorkspaceSnapshotAsync(session, cancellationToken);
+        _ = await EnsureExpectedWorkspaceSnapshotAsync(session, ensureActionUnchanged, cancellationToken);
         var grouped = action.Edits.GroupBy(x => ValidateWritePath(session, x.FilePath), StringComparer.OrdinalIgnoreCase).ToArray();
         EnsureSessionStateAllowedForModel(session);
+        ensureActionUnchanged();
         // Authorize the whole batch before dispatch. Ordinary edit conflicts are deferred
         // to their execution position so partial edits still refresh the workspace snapshot.
         var prepared = new List<PreparedFileEdits>(grouped.Length);
         foreach (var group in grouped)
-            prepared.Add(await PrepareFileEditsAsync(session, group.Key, group.ToList(), preparationBudget, cancellationToken));
+            prepared.Add(await PrepareFileEditsAsync(session, group.Key, group.ToList(), preparationBudget, ensureActionUnchanged, cancellationToken));
         cancellationToken.ThrowIfCancellationRequested();
         EnsureSessionStateAllowedForModel(session);
+        ensureActionUnchanged();
         EnsureProjectedPatchWithinLimits(session, prepared);
 
         var results = new List<TextEditResult>();
@@ -568,12 +595,14 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
                 session,
                 file,
                 fileOperation,
+                ensureActionUnchanged,
                 cancellationToken));
             var updatedSnapshot = await workspaceFingerprintProvider.ComputeAsync(
                 session.WorkingPath,
                 cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             EnsureSessionStateAllowedForModel(session);
+            ensureActionUnchanged();
             session.AdvanceWorkspaceSnapshot(updatedSnapshot);
         }
         session.LastDiff = BuildCombinedDiff(session);
@@ -608,6 +637,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         string relative,
         List<TextEdit> edits,
         EditPreparationBudget preparationBudget,
+        Action ensureActionUnchanged,
         CancellationToken cancellationToken)
     {
         var target = pathValidator.ResolveContainedPath(session.WorkingPath, relative);
@@ -616,6 +646,9 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         var exists = File.Exists(target);
         byte[]? originalBytes = exists
             ? await ReadEditBytesAsync(session, target, cancellationToken, preparationBudget) : null;
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureSessionStateAllowedForModel(session);
+        ensureActionUnchanged();
         var sourceCharacters = exists ? TextContentHasher.CountCharacters(originalBytes!) : 0;
         EnsureFileCharacterLimit(sourceCharacters);
         preparationBudget.Charge(2L * sourceCharacters);
@@ -713,10 +746,12 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         DeveloperToolSession session,
         PreparedFileEdits prepared,
         DurableOperationContext fileOperation,
+        Action ensureActionUnchanged,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         EnsureSessionStateAllowedForModel(session);
+        ensureActionUnchanged();
         prepared.ValidationFailure?.Throw();
         var (target, relative, edits, op, originalBytes, originalText, originalHash, updatedBytes, mutation) = prepared;
         var exists = originalBytes is not null;
@@ -733,9 +768,11 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
 
         cancellationToken.ThrowIfCancellationRequested();
         EnsureSessionStateAllowedForModel(session);
+        ensureActionUnchanged();
         var newBytes = File.Exists(target) ? await ReadEditBytesAsync(session, target, cancellationToken) : null;
         cancellationToken.ThrowIfCancellationRequested();
         EnsureSessionStateAllowedForModel(session);
+        ensureActionUnchanged();
         var newText = newBytes is null ? null : Decode(newBytes, out _);
         if (newText is not null)
             SensitiveFilePolicy.EnsureContentAllowedForModelRead(newText);
@@ -782,9 +819,10 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
     private async Task<DeveloperObservation> GetDiffAsync(
         DeveloperToolSession session,
         DurableOperationContext? durableOperation,
+        Action ensureActionUnchanged,
         CancellationToken cancellationToken)
     {
-        var workspaceSnapshot = await EnsureExpectedWorkspaceSnapshotAsync(session, cancellationToken);
+        var workspaceSnapshot = await EnsureExpectedWorkspaceSnapshotAsync(session, ensureActionUnchanged, cancellationToken);
         var diff = BuildCombinedDiff(session);
         session.LastDiff = diff;
         var changes = session.ChangeState.CaptureChanges();
@@ -813,15 +851,17 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
     private async Task<DeveloperObservation> RunBuildAsync(
         DeveloperToolSession session,
         DurableOperationContext? commandOperation,
+        Action ensureActionUnchanged,
         CancellationToken cancellationToken)
     {
-        var workspaceSnapshot = await EnsureExpectedWorkspaceSnapshotAsync(session, cancellationToken);
+        var workspaceSnapshot = await EnsureExpectedWorkspaceSnapshotAsync(session, ensureActionUnchanged, cancellationToken);
         var restoreOperation = commandOperation?.ForAction("restore");
         var restore = restoreOperation is null
             ? await dotnetTool.RestoreAsync(session.WorkingPath, cancellationToken)
             : await dotnetTool.RestoreAsync(session.WorkingPath, restoreOperation, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         EnsureSessionStateAllowedForModel(session);
+        ensureActionUnchanged();
         restore.StandardOutput = BoundedText.TruncateMiddle(restore.StandardOutput, maxCommandOutputLength);
         restore.StandardError = BoundedText.TruncateMiddle(restore.StandardError, maxCommandOutputLength);
         // Restore can execute project logic too. Do not dispatch Build on a drifted source tree.
@@ -830,6 +870,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         EnsureSessionStateAllowedForModel(session);
+        ensureActionUnchanged();
         var restoreSnapshotCoherent = FixedTimeSha256Equals(workspaceSnapshot, postRestoreSnapshot);
         if (!restore.IsSuccess || !restoreSnapshotCoherent)
         {
@@ -852,6 +893,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             : await dotnetTool.BuildAsync(session.WorkingPath, buildOperation, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         EnsureSessionStateAllowedForModel(session);
+        ensureActionUnchanged();
         command.StandardOutput = BoundedText.TruncateMiddle(command.StandardOutput, maxCommandOutputLength);
         command.StandardError = BoundedText.TruncateMiddle(command.StandardError, maxCommandOutputLength);
         var postBuildSnapshot = await workspaceFingerprintProvider.ComputeAsync(
@@ -859,6 +901,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         EnsureSessionStateAllowedForModel(session);
+        ensureActionUnchanged();
         var snapshotCoherent = FixedTimeSha256Equals(workspaceSnapshot, postBuildSnapshot);
         var succeeded = command.IsSuccess && snapshotCoherent;
         return new DeveloperObservation
@@ -887,16 +930,18 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         DeveloperToolSession session,
         TestAction action,
         DurableOperationContext? commandOperation,
+        Action ensureActionUnchanged,
         CancellationToken cancellationToken)
     {
         if (!string.IsNullOrWhiteSpace(action.ProjectPath)) ValidateReadPath(session, action.ProjectPath);
-        var workspaceSnapshot = await EnsureExpectedWorkspaceSnapshotAsync(session, cancellationToken);
+        var workspaceSnapshot = await EnsureExpectedWorkspaceSnapshotAsync(session, ensureActionUnchanged, cancellationToken);
         var testOperation = commandOperation?.ForAction("test");
         var command = testOperation is null
             ? await dotnetTool.TestAsync(session.WorkingPath, cancellationToken)
             : await dotnetTool.TestAsync(session.WorkingPath, testOperation, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         EnsureSessionStateAllowedForModel(session);
+        ensureActionUnchanged();
         command.StandardOutput = BoundedText.TruncateMiddle(command.StandardOutput, maxCommandOutputLength);
         command.StandardError = BoundedText.TruncateMiddle(command.StandardError, maxCommandOutputLength);
         var postTestSnapshot = await workspaceFingerprintProvider.ComputeAsync(
@@ -904,6 +949,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         EnsureSessionStateAllowedForModel(session);
+        ensureActionUnchanged();
         var snapshotCoherent = FixedTimeSha256Equals(workspaceSnapshot, postTestSnapshot);
         var succeeded = command.IsSuccess && snapshotCoherent;
         return new DeveloperObservation
@@ -1028,6 +1074,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
 
     private async Task<string> EnsureExpectedWorkspaceSnapshotAsync(
         DeveloperToolSession session,
+        Action ensureActionUnchanged,
         CancellationToken cancellationToken)
     {
         var expectedSnapshot = session.VerificationWorkspaceSnapshotSha256;
@@ -1039,6 +1086,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         EnsureSessionStateAllowedForModel(session);
+        ensureActionUnchanged();
         if (!FixedTimeSha256Equals(expectedSnapshot, current))
             throw new InvalidOperationException(
                 "Developer source workspace changed outside the controlled edit pipeline; verification is fail-closed.");
