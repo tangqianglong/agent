@@ -223,8 +223,8 @@ public sealed class AgentOrchestrator(
             // before graph validation, rewiring, snapshot allocation or plan publication.
             OrchestrationRawPlanAdmission.Validate(suppliedPlan, policy.MaxRawPlanSteps,
                 policy.MaxRawPlanCollectionEntries, policy.MaxRawPlanCharacters);
-            var removedValidationSteps = NormalizePlan(suppliedPlan, index);
-            // Preserve normalization-before-limits and reject oversized authority before copying.
+            var removedValidationSteps = NormalizePlanCore(suppliedPlan, index, Math.Max(1, policy.MaxDependenciesPerStep));
+            // Keep remaining effective-plan validation after normalization and before snapshot copying.
             ValidatePlan(suppliedPlan, policy, allowEmptyPlan: removedValidationSteps.Count > 0);
             var plan = OrchestrationPlanSnapshot.Capture(suppliedPlan);
             // Validate the owned graph too; the producer's object is never execution authority.
@@ -1236,7 +1236,10 @@ public sealed class AgentOrchestrator(
     /// 清理不能产生独立代码交付物的冗余步骤，包括统一验证步骤，以及与后续开发步骤修改同一文件的纯架构前置步骤。
     /// 若后续步骤依赖被移除步骤，则把依赖安全地重连到该步骤的前置依赖。
     /// </summary>
-    internal static IReadOnlyList<string> NormalizePlan(TaskPlan plan, ProjectIndex? projectIndex = null)
+    internal static IReadOnlyList<string> NormalizePlan(TaskPlan plan, ProjectIndex? projectIndex = null) =>
+        NormalizePlanCore(plan, projectIndex, int.MaxValue);
+
+    private static IReadOnlyList<string> NormalizePlanCore(TaskPlan plan, ProjectIndex? projectIndex, int maxDependenciesPerStep)
     {
         var byId = new Dictionary<string, TaskStep>(StringComparer.OrdinalIgnoreCase);
         foreach (var step in plan.Steps)
@@ -1264,7 +1267,18 @@ public sealed class AgentOrchestrator(
         // Cache only for this normalization. Shared removed DAGs must not be expanded once
         // per path; terminal strings/order are properties of the removed node's own edges.
         var resolvedRemoved = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
-        IReadOnlyList<string> Resolve(string dependencyId)
+        void AddTerminal(HashSet<string> seen, List<string> terminals, string terminal, string ownerId)
+        {
+            if (seen.Contains(terminal)) return;
+            // Check before growing either collection. Duplicate/case-varied edges consume
+            // no new slot; the effective policy was captured before invoking collaborators.
+            if (seen.Count >= maxDependenciesPerStep)
+                throw new InvalidOperationException($"任务 {ownerId} 的依赖数量超过上限 {maxDependenciesPerStep}。");
+            seen.Add(terminal);
+            terminals.Add(terminal);
+        }
+
+        IReadOnlyList<string> Resolve(string dependencyId, string ownerId)
         {
             if (!removed.TryGetValue(dependencyId, out var removedStep))
                 return [dependencyId];
@@ -1298,12 +1312,12 @@ public sealed class AgentOrchestrator(
                     if (removed.ContainsKey(childId))
                     {
                         foreach (var terminal in resolvedRemoved[childId])
-                            if (seen.Add(terminal)) terminals.Add(terminal);
+                            AddTerminal(seen, terminals, terminal, ownerId);
                     }
-                    else if (seen.Add(childId))
+                    else
                     {
                         // Preserve the original edge spelling, not the retained node's ID.
-                        terminals.Add(childId);
+                        AddTerminal(seen, terminals, childId, ownerId);
                     }
                 }
                 resolvedRemoved.Add(current.Id, terminals.ToArray());
@@ -1312,15 +1326,23 @@ public sealed class AgentOrchestrator(
             return resolvedRemoved[dependencyId];
         }
 
+        // A reachable removed node's terminals are a subset of its retained caller's
+        // final union. The complete graph is acyclic, so none can be that caller itself.
+        // Bound each closure as well as the union, but do not resolve disconnected nodes.
+        // Stage all rewrites so an expansion-limit failure leaves the producer untouched.
+        var rewrites = new List<(TaskStep Step, List<string> Dependencies)>();
         foreach (var step in plan.Steps.Where(x => !removed.ContainsKey(x.Id)))
         {
-            step.Dependencies = step.Dependencies
-                .SelectMany(Resolve)
-                .Where(x => !x.Equals(step.Id, StringComparison.OrdinalIgnoreCase))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
+            var dependencies = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var dependencyId in step.Dependencies)
+            foreach (var terminal in Resolve(dependencyId, step.Id))
+                if (!terminal.Equals(step.Id, StringComparison.OrdinalIgnoreCase))
+                    AddTerminal(seen, dependencies, terminal, step.Id);
+            rewrites.Add((step, dependencies));
         }
 
+        foreach (var (step, dependencies) in rewrites) step.Dependencies = dependencies;
         plan.Steps.RemoveAll(x => removed.ContainsKey(x.Id));
         EnsureEmptyRepositoryScaffoldPrecedesSource(plan, projectIndex);
         return removed.Keys.OrderBy(x => x, StringComparer.OrdinalIgnoreCase).ToArray();
