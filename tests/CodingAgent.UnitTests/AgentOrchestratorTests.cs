@@ -15,7 +15,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 
 namespace CodingAgent.UnitTests;
 
-public sealed class AgentOrchestratorTests : IDisposable
+public sealed partial class AgentOrchestratorTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "coding-agent-orchestrator", Guid.NewGuid().ToString("N"));
     private readonly string _project;
@@ -1442,7 +1442,8 @@ public sealed class AgentOrchestratorTests : IDisposable
         IGitTool? gitTool = null,
         ISourceIntegrationJournal? sourceIntegrationJournal = null,
         IAgentExecutionLeaseAccessor? executionLeaseAccessor = null,
-        IProjectLockProvider? projectLockProvider = null)
+        IProjectLockProvider? projectLockProvider = null,
+        IAgentExecutionBudget? executionBudget = null)
     {
         var options = new AgentOptions
         {
@@ -1485,7 +1486,7 @@ public sealed class AgentOrchestratorTests : IDisposable
             sourceIntegrationCoordinator,
             sourceIntegrationFingerprintProvider,
             executionLeaseAccessor,
-            new AgentExecutionBudget(),
+            executionBudget ?? new AgentExecutionBudget(),
             options,
             NullLogger<AgentOrchestrator>.Instance);
     }
@@ -2150,6 +2151,7 @@ public sealed class AgentOrchestratorTests : IDisposable
 
         public int CommitCalls { get; private set; }
         public bool RevisionDiffCalled { get; private set; }
+        public string WorkingDiff { get; set; } = "working diff";
         public string ParentSha { get; set; }
         public string? MessageOverride { get; set; }
         public IReadOnlyList<string> CommittedPaths { get; set; } = ["Sample.cs"];
@@ -2179,7 +2181,7 @@ public sealed class AgentOrchestratorTests : IDisposable
             string revision,
             CancellationToken cancellationToken) => Task.FromResult(MessageOverride ?? _message);
         public Task<CommandResult> DiffAsync(string projectPath, CancellationToken cancellationToken) =>
-            Task.FromResult(Success("diff", "working diff"));
+            Task.FromResult(Success("diff", WorkingDiff));
         public Task<CommandResult> DiffAsync(
             string projectPath,
             string baseRevision,

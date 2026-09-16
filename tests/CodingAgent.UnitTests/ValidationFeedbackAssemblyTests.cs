@@ -4,7 +4,6 @@ using CodingAgent.Application.Configuration;
 using CodingAgent.Application.Orchestration;
 using CodingAgent.Application.Utilities;
 using CodingAgent.Domain.Models;
-using Microsoft.Extensions.Logging.Abstractions;
 using Xunit.Abstractions;
 
 namespace CodingAgent.UnitTests;
@@ -202,16 +201,9 @@ public sealed class ValidationFeedbackAssemblyTests(ITestOutputHelper output)
     private static Func<ValidationSummary, string> CreateBuilder(int limit)
     {
         // Only this pure formatter is invoked; integration of feedback into RunAsync is tested separately.
-        var orchestrator = new AgentOrchestrator(
-            planner: null!, developer: null!, patchJudge: null!, reviewer: null!, indexer: null!,
-            projectMemory: null!, conversationMemory: null!, pathValidator: null!, workspaceManager: null!,
-            projectLockProvider: null!, patchApplier: null!, dotnetTool: null!, gitTool: null!,
-            sourceIntegrationCoordinator: null!, sourceIntegrationFingerprintProvider: null!,
-            executionLeaseAccessor: null!, executionBudget: null!,
-            options: new AgentOptions { MaxValidationFeedbackCharacters = limit },
-            logger: NullLogger<AgentOrchestrator>.Instance);
-        var method = typeof(AgentOrchestrator).GetMethod("BuildValidationFeedback", BindingFlags.NonPublic | BindingFlags.Instance);
+        var method = typeof(AgentOrchestrator).GetMethod("BuildValidationFeedback", BindingFlags.NonPublic | BindingFlags.Static);
         Assert.NotNull(method);
-        return method.CreateDelegate<Func<ValidationSummary, string>>(orchestrator);
+        var formatter = method.CreateDelegate<Func<ValidationSummary, int, string>>();
+        return summary => formatter(summary, limit);
     }
 }

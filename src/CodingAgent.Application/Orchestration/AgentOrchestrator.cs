@@ -35,6 +35,45 @@ public sealed class AgentOrchestrator(
     AgentOptions options,
     ILogger<AgentOrchestrator> logger) : IAgentOrchestrator
 {
+    // This detaches scalar values, not the entire mutable options object or request graph.
+    // Configuration owners must serialize changes if they need an atomic multi-field reload.
+    private sealed record RunPolicy(
+        int MaxRunDurationSeconds,
+        int MaxLlmCallsPerRun,
+        int MaxParallelism,
+        int DeveloperCandidateCount,
+        int MaxDeveloperCandidateCount,
+        int MaxBuildFixIterations,
+        int MaxPatchCharacters,
+        int MaxReviewIterations,
+        int MaxRepeatedPatchSelections,
+        int MaxPlanSteps,
+        int MaxAllowedPathsPerStep,
+        int MaxTargetFilesPerStep,
+        int MaxDependenciesPerStep,
+        int MaxPatchFiles,
+        int MaxFilePatchCharacters,
+        int MaxValidationFeedbackCharacters)
+    {
+        public static RunPolicy Capture(AgentOptions options) => new(
+            options.MaxRunDurationSeconds,
+            options.MaxLlmCallsPerRun,
+            options.MaxParallelism,
+            options.DeveloperCandidateCount,
+            options.MaxDeveloperCandidateCount,
+            options.MaxBuildFixIterations,
+            options.MaxPatchCharacters,
+            options.MaxReviewIterations,
+            options.MaxRepeatedPatchSelections,
+            options.MaxPlanSteps,
+            options.MaxAllowedPathsPerStep,
+            options.MaxTargetFilesPerStep,
+            options.MaxDependenciesPerStep,
+            options.MaxPatchFiles,
+            options.MaxFilePatchCharacters,
+            options.MaxValidationFeedbackCharacters);
+    }
+
     private const string RepairDiagnosticBudgetMessage = "Repair diagnostic parsing exceeded its safety budget.";
     // Build output is untrusted. Preserve diagnostic captures without quadratic near-miss scans.
     private static readonly Regex RepairDiagnosticPattern = new(
@@ -67,6 +106,15 @@ public sealed class AgentOrchestrator(
         IAgentRunProgressReporter progressReporter,
         CancellationToken cancellationToken)
     {
+        // One run owns one scalar policy. Capture before lease/budget/reporting callbacks or awaits;
+        // subsequent runs may use updated configuration without changing an in-flight run's limits.
+        var policy = RunPolicy.Capture(options);
+        var maxParallelism = Math.Clamp(request.MaxParallelism ?? policy.MaxParallelism, 1, Math.Max(1, policy.MaxParallelism));
+        var developerCandidateCount = Math.Clamp(
+            request.DeveloperCandidateCount ?? policy.DeveloperCandidateCount,
+            1,
+            Math.Max(1, policy.MaxDeveloperCandidateCount));
+
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Task);
         if (request.ConversationId == Guid.Empty)
             throw new ArgumentException("ConversationId 不能是空 Guid。", nameof(request));
@@ -76,7 +124,7 @@ public sealed class AgentOrchestrator(
         var callerCancellationToken = cancellationToken;
         var executionLease = executionLeaseAccessor.Current;
         ValidateSourceIntegrationExecutionContext(executionContext, executionLease, sourceIntegrationCoordinator.IsDurable);
-        var configuredRunDuration = TimeSpan.FromSeconds(Math.Max(1, options.MaxRunDurationSeconds));
+        var configuredRunDuration = TimeSpan.FromSeconds(Math.Max(1, policy.MaxRunDurationSeconds));
         var effectiveRunDuration = executionContext?.RemainingRunDuration ?? configuredRunDuration;
         using var runTimeout = new CancellationTokenSource();
         if (effectiveRunDuration <= TimeSpan.Zero)
@@ -93,7 +141,7 @@ public sealed class AgentOrchestrator(
             ConversationId = request.ConversationId.Value,
             ResourceOwner = owner
         };
-        using var executionBudgetScope = executionBudget.BeginRun(result.RunId, Math.Max(1, options.MaxLlmCallsPerRun));
+        using var executionBudgetScope = executionBudget.BeginRun(result.RunId, Math.Max(1, policy.MaxLlmCallsPerRun));
         WorkspaceHandle? workspace = null;
         IProjectLockLease? projectLock = null;
         CancellationTokenSource? sourceLeaseCancellation = null;
@@ -135,7 +183,7 @@ public sealed class AgentOrchestrator(
 
             var plan = await planner.CreatePlanAsync(new PlannerContext(request.Task, index, history, result.ConversationId), cancellationToken);
             var removedValidationSteps = NormalizePlan(plan, index);
-            ValidatePlan(plan, allowEmptyPlan: removedValidationSteps.Count > 0);
+            ValidatePlan(plan, policy, allowEmptyPlan: removedValidationSteps.Count > 0);
             if (removedValidationSteps.Count > 0)
                 logger.LogInformation("已移除由确定性验证阶段覆盖的冗余计划步骤：{StepIds}", string.Join(", ", removedValidationSteps));
             result.Plan = plan;
@@ -145,11 +193,6 @@ public sealed class AgentOrchestrator(
 
             var completed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var remaining = plan.Steps.ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
-            var maxParallelism = Math.Clamp(request.MaxParallelism ?? options.MaxParallelism, 1, Math.Max(1, options.MaxParallelism));
-            var developerCandidateCount = Math.Clamp(
-                request.DeveloperCandidateCount ?? options.DeveloperCandidateCount,
-                1,
-                Math.Max(1, options.MaxDeveloperCandidateCount));
 
             while (remaining.Count > 0)
             {
@@ -168,7 +211,7 @@ public sealed class AgentOrchestrator(
                 var currentIndex = await indexer.BuildIndexAsync(workspace.RootPath, cancellationToken);
                 var executions = await Task.WhenAll(ready.Select(step => ExecuteWorkItemAsync(
                     request.Task, plan, step, currentIndex, workspace, result, progressReporter,
-                    developerCandidateCount, cancellationToken)));
+                    developerCandidateCount, policy, cancellationToken)));
 
                 // 同一批任务虽然并行生成补丁，但补丁应用严格串行并进行内容哈希检查。
                 foreach (var execution in executions)
@@ -209,10 +252,10 @@ public sealed class AgentOrchestrator(
                 cancellationToken);
 
             // 编译或测试失败时，自动创建“验证修复”工作项并进入 Developer -> Reviewer 循环。
-            while (!result.Validation.IsSuccessful && result.BuildFixIterations < options.MaxBuildFixIterations)
+            while (!result.Validation.IsSuccessful && result.BuildFixIterations < policy.MaxBuildFixIterations)
             {
                 result.BuildFixIterations++;
-                var feedback = BuildValidationFeedback(result.Validation);
+                var feedback = BuildValidationFeedback(result.Validation, policy.MaxValidationFeedbackCharacters);
                 var repairIndex = await indexer.BuildIndexAsync(workspace.RootPath, cancellationToken);
                 var repairAllowedPaths = BuildRepairAllowedPaths(plan, repairIndex, result, feedback);
                 var repairStep = new TaskStep
@@ -233,7 +276,7 @@ public sealed class AgentOrchestrator(
                 var previousTestCount = result.Validation.Test?.TotalTests;
                 var execution = await ExecuteWorkItemAsync(
                     request.Task, plan, repairStep, repairIndex, workspace, result, progressReporter,
-                    developerCandidateCount, cancellationToken, feedback);
+                    developerCandidateCount, policy, cancellationToken, feedback);
                 if (!execution.Review.Approved)
                     throw new MaxIterationsExceededException("自动编译修复补丁未通过审核。");
 
@@ -272,7 +315,7 @@ public sealed class AgentOrchestrator(
                 var patchDiff = string.Join("\n", result.Changes.SelectMany(x => x.Changes).Select(x => x.UnifiedDiff));
                 var reviewDiff = BoundedText.TruncateMiddle(
                     string.Join("\n", new[] { candidate.Diff, patchDiff }.Where(x => !string.IsNullOrWhiteSpace(x))),
-                    options.MaxPatchCharacters);
+                    policy.MaxPatchCharacters);
 
                 result.CommitSha = candidate.CommitSha;
                 result.Approval = new ApprovalCheckpoint
@@ -424,7 +467,7 @@ public sealed class AgentOrchestrator(
                 {
                     await RollbackAllAsync(sourceRollbacks, projectLock, cancellationToken);
                     result.Validation = sourceValidation;
-                    throw new InvalidOperationException("集成到目标项目后的最终验证失败，已自动回滚。\n" + BuildValidationFeedback(sourceValidation));
+                    throw new InvalidOperationException("集成到目标项目后的最终验证失败，已自动回滚。\n" + BuildValidationFeedback(sourceValidation, policy.MaxValidationFeedbackCharacters));
                 }
 
                 result.Validation = sourceValidation;
@@ -486,7 +529,7 @@ public sealed class AgentOrchestrator(
             result.Status = AgentRunStatus.TimedOut;
             result.FailureReason = executionContext?.DeadlineAtUtc is not null
                 ? $"运行已达到首次创建时冻结的 durable 截止时间（原始硬上限 {executionContext.MaxRunDurationSeconds} 秒），已安全终止。"
-                : $"运行超过 {Math.Max(1, options.MaxRunDurationSeconds)} 秒的硬时限，已安全终止。";
+                : $"运行超过 {Math.Max(1, policy.MaxRunDurationSeconds)} 秒的硬时限，已安全终止。";
             result.CompletedAt = DateTimeOffset.UtcNow;
             await RememberAsync(result.ResourceOwner, result.RunId, result.ConversationId, "run/timed-out", ConversationEntryType.Error, "Orchestrator", result.FailureReason, CancellationToken.None);
             await ReportAsync(progressReporter, result.RunId, AgentRunStatus.TimedOut, "run.timed-out",
@@ -672,6 +715,7 @@ public sealed class AgentOrchestrator(
         AgentRunResult run,
         IAgentRunProgressReporter progressReporter,
         int developerCandidateCount,
+        RunPolicy policy,
         CancellationToken cancellationToken,
         string? validationFeedback = null)
     {
@@ -683,7 +727,7 @@ public sealed class AgentOrchestrator(
         await ReportAsync(progressReporter, run.RunId, AgentRunStatus.Developing, "work-item.started",
             $"{step.RequiredRole} 开始执行：{step.Title}", cancellationToken, step.Id, step.RequiredRole);
 
-        for (var attempt = 1; attempt <= options.MaxReviewIterations; attempt++)
+        for (var attempt = 1; attempt <= policy.MaxReviewIterations; attempt++)
         {
             var selected = await CreateAndSelectPatchAsync(
                 requirement,
@@ -697,6 +741,7 @@ public sealed class AgentOrchestrator(
                 attempt,
                 run,
                 progressReporter,
+                policy,
                 cancellationToken);
             patch = selected.Patch;
             var patchFingerprint = ComputePatchFingerprint(patch);
@@ -704,7 +749,7 @@ public sealed class AgentOrchestrator(
                 ? repeatedPatchSelections + 1
                 : 1;
             previousPatchFingerprint = patchFingerprint;
-            if (repeatedPatchSelections >= Math.Max(2, options.MaxRepeatedPatchSelections))
+            if (repeatedPatchSelections >= Math.Max(2, policy.MaxRepeatedPatchSelections))
             {
                 var message = $"工作项 {step.Id} 连续 {repeatedPatchSelections} 次选择了内容完全相同的补丁，判定为无进展循环。";
                 await ReportAsync(progressReporter, run.RunId, AgentRunStatus.Developing, "work-item.stuck",
@@ -772,6 +817,7 @@ public sealed class AgentOrchestrator(
         int attempt,
         AgentRunResult run,
         IAgentRunProgressReporter progressReporter,
+        RunPolicy policy,
         CancellationToken cancellationToken)
     {
         await ReportAsync(progressReporter, run.RunId, AgentRunStatus.Developing, "patch.candidates.started",
@@ -781,7 +827,7 @@ public sealed class AgentOrchestrator(
         var candidateTasks = Enumerable.Range(0, candidateCount)
             .Select(indexOfCandidate => GenerateCandidateAsync(
                 plan, step, index, workspace, previousReview, validationFeedback, attempt, indexOfCandidate,
-                run.RunId, run.ConversationId, run.ResourceOwner, progressReporter, cancellationToken));
+                run.RunId, run.ConversationId, run.ResourceOwner, progressReporter, policy, cancellationToken));
         var candidates = await Task.WhenAll(candidateTasks);
         var validCandidates = candidates
             .Where(candidate => candidate.IsValid)
@@ -868,6 +914,7 @@ public sealed class AgentOrchestrator(
         Guid conversationId,
         AgentResourceOwner owner,
         IAgentRunProgressReporter progressReporter,
+        RunPolicy policy,
         CancellationToken cancellationToken)
     {
         var candidateId = $"{step.Id}-a{attempt}-c{candidateIndex + 1}";
@@ -898,7 +945,7 @@ public sealed class AgentOrchestrator(
             candidate.Patch = developer is IDeveloperSessionRunner sessionRunner
                 ? await sessionRunner.RunSessionAsync(developerContext, runId, progressReporter, cancellationToken)
                 : await developer.CreatePatchAsync(developerContext, cancellationToken);
-            ValidatePatch(step, candidate.Patch, index);
+            ValidatePatch(step, candidate.Patch, index, policy);
             candidate.IsValid = true;
             candidate.DeterministicScore = ScoreCandidate(step, candidate.Patch);
             await ReportAsync(progressReporter, runId, AgentRunStatus.Developing, "patch.candidate.created",
@@ -1262,12 +1309,12 @@ public sealed class AgentOrchestrator(
         return normalized;
     }
 
-    private void ValidatePlan(TaskPlan plan, bool allowEmptyPlan = false)
+    private static void ValidatePlan(TaskPlan plan, RunPolicy policy, bool allowEmptyPlan = false)
     {
         if (string.IsNullOrWhiteSpace(plan.Goal)) throw new InvalidOperationException("PlannerAgent 返回的 Goal 为空。");
         if (plan.Steps.Count == 0 && !allowEmptyPlan) throw new InvalidOperationException("PlannerAgent 没有生成可执行任务。");
-        if (plan.Steps.Count > Math.Max(1, options.MaxPlanSteps))
-            throw new InvalidOperationException($"TaskPlan 包含 {plan.Steps.Count} 个工作项，超过上限 {Math.Max(1, options.MaxPlanSteps)}。");
+        if (plan.Steps.Count > Math.Max(1, policy.MaxPlanSteps))
+            throw new InvalidOperationException($"TaskPlan 包含 {plan.Steps.Count} 个工作项，超过上限 {Math.Max(1, policy.MaxPlanSteps)}。");
 
         var ids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var targetOwners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
@@ -1277,12 +1324,12 @@ public sealed class AgentOrchestrator(
                 throw new InvalidOperationException("TaskPlan 包含空或重复的任务 Id。");
             if (step.AllowedPaths.Count == 0)
                 throw new InvalidOperationException($"任务 {step.Id} 未声明 AllowedPaths，拒绝无边界写入。");
-            if (step.AllowedPaths.Count > Math.Max(1, options.MaxAllowedPathsPerStep))
-                throw new InvalidOperationException($"任务 {step.Id} 的 AllowedPaths 数量超过上限 {Math.Max(1, options.MaxAllowedPathsPerStep)}。");
+            if (step.AllowedPaths.Count > Math.Max(1, policy.MaxAllowedPathsPerStep))
+                throw new InvalidOperationException($"任务 {step.Id} 的 AllowedPaths 数量超过上限 {Math.Max(1, policy.MaxAllowedPathsPerStep)}。");
             foreach (var allowedPath in step.AllowedPaths)
                 ValidatePlanPath(allowedPath, allowGlob: true, $"任务 {step.Id} 的 AllowedPaths");
-            if (step.TargetFiles.Count > Math.Max(1, options.MaxTargetFilesPerStep))
-                throw new InvalidOperationException($"任务 {step.Id} 的 TargetFiles 数量超过上限 {Math.Max(1, options.MaxTargetFilesPerStep)}。");
+            if (step.TargetFiles.Count > Math.Max(1, policy.MaxTargetFilesPerStep))
+                throw new InvalidOperationException($"任务 {step.Id} 的 TargetFiles 数量超过上限 {Math.Max(1, policy.MaxTargetFilesPerStep)}。");
             foreach (var targetFile in step.TargetFiles)
             {
                 var normalizedTarget = ValidatePlanPath(targetFile, allowGlob: false, $"任务 {step.Id} 的 TargetFiles");
@@ -1292,8 +1339,8 @@ public sealed class AgentOrchestrator(
                     throw new InvalidOperationException($"目标文件 {normalizedTarget} 同时分配给任务 {owner} 和 {step.Id}，拒绝冲突所有权。");
                 targetOwners[normalizedTarget] = step.Id;
             }
-            if (step.Dependencies.Count > Math.Max(1, options.MaxDependenciesPerStep))
-                throw new InvalidOperationException($"任务 {step.Id} 的依赖数量超过上限 {Math.Max(1, options.MaxDependenciesPerStep)}。");
+            if (step.Dependencies.Count > Math.Max(1, policy.MaxDependenciesPerStep))
+                throw new InvalidOperationException($"任务 {step.Id} 的依赖数量超过上限 {Math.Max(1, policy.MaxDependenciesPerStep)}。");
             if (step.Dependencies.Count != step.Dependencies.Distinct(StringComparer.OrdinalIgnoreCase).Count())
                 throw new InvalidOperationException($"任务 {step.Id} 包含重复依赖。");
         }
@@ -1315,20 +1362,20 @@ public sealed class AgentOrchestrator(
         if (visited != plan.Steps.Count) throw new InvalidOperationException("TaskPlan 包含循环依赖。");
     }
 
-    private void ValidatePatch(TaskStep step, CodePatch patch, ProjectIndex index)
+    private static void ValidatePatch(TaskStep step, CodePatch patch, ProjectIndex index, RunPolicy policy)
     {
         if (!string.Equals(step.Id, patch.WorkItemId, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException($"补丁 WorkItemId 与当前任务不匹配：{patch.WorkItemId}");
         if (patch.Changes.Count == 0)
             throw new InvalidOperationException($"任务 {step.Id} 没有生成任何文件修改。");
-        if (patch.Changes.Count > Math.Max(1, options.MaxPatchFiles))
-            throw new InvalidOperationException($"补丁修改 {patch.Changes.Count} 个文件，超过上限 {Math.Max(1, options.MaxPatchFiles)}。");
+        if (patch.Changes.Count > Math.Max(1, policy.MaxPatchFiles))
+            throw new InvalidOperationException($"补丁修改 {patch.Changes.Count} 个文件，超过上限 {Math.Max(1, policy.MaxPatchFiles)}。");
         var totalPatchCharacters = patch.Changes.Sum(change =>
             (long)(change.OriginalContent?.Length ?? 0) +
             (change.NewContent?.Length ?? 0) +
             (change.UnifiedDiff?.Length ?? 0));
-        if (totalPatchCharacters > Math.Max(1, options.MaxPatchCharacters))
-            throw new InvalidOperationException($"补丁载荷 {totalPatchCharacters} 字符，超过上限 {Math.Max(1, options.MaxPatchCharacters)}。");
+        if (totalPatchCharacters > Math.Max(1, policy.MaxPatchCharacters))
+            throw new InvalidOperationException($"补丁载荷 {totalPatchCharacters} 字符，超过上限 {Math.Max(1, policy.MaxPatchCharacters)}。");
         if (step.AllowedPaths.Count == 0)
             throw new UnauthorizedAccessException($"任务 {step.Id} 未声明允许写入路径。");
 
@@ -1339,8 +1386,8 @@ public sealed class AgentOrchestrator(
                 (long)(change.OriginalContent?.Length ?? 0) +
                 (change.NewContent?.Length ?? 0) +
                 (change.UnifiedDiff?.Length ?? 0);
-            if (filePatchCharacters > Math.Max(1, options.MaxFilePatchCharacters))
-                throw new InvalidOperationException($"文件补丁 {change.FilePath} 的载荷 {filePatchCharacters} 字符，超过上限 {Math.Max(1, options.MaxFilePatchCharacters)}。");
+            if (filePatchCharacters > Math.Max(1, policy.MaxFilePatchCharacters))
+                throw new InvalidOperationException($"文件补丁 {change.FilePath} 的载荷 {filePatchCharacters} 字符，超过上限 {Math.Max(1, policy.MaxFilePatchCharacters)}。");
             if (string.IsNullOrWhiteSpace(change.FilePath))
                 throw new InvalidOperationException("补丁包含空文件路径。");
             if (Path.IsPathRooted(change.FilePath))
@@ -1752,10 +1799,10 @@ public sealed class AgentOrchestrator(
         return $"变更 {changes.Length} 个文件；删除 {deletes} 个；项目/解决方案文件 {projectFiles} 个；疑似测试文件 {testFiles} 个。";
     }
 
-    private string BuildValidationFeedback(ValidationSummary summary)
+    private static string BuildValidationFeedback(ValidationSummary summary, int maximumCharacters)
     {
         // Retain the same head and final diagnostics without materializing all command outputs first.
-        var feedback = new BoundedTextBuffer(options.MaxValidationFeedbackCharacters);
+        var feedback = new BoundedTextBuffer(maximumCharacters);
         AppendCommand(feedback, "RESTORE", summary.Restore?.StandardOutput, summary.Restore?.StandardError);
         feedback.Append("\n");
         AppendCommand(feedback, "BUILD", summary.Build?.StandardOutput, summary.Build?.StandardError);
