@@ -10,6 +10,9 @@ public sealed class AgentOptions
     public const int MaximumPatchSetPreparationBytes = 64_000_000;
     public const int MaximumPatchSetChanges = 100_000;
     public const int MaximumValidationFeedbackCharacters = 10_000_000;
+    public const int MaximumRawPlanSteps = 65_536;
+    public const int MaximumRawPlanCollectionEntries = 1_000_000;
+    public const int MaximumRawPlanCharacters = 16_000_000;
     public const int MaximumSemanticSourceCharacters = 50_000_000;
     public const int MinimumCommandTimeoutSeconds = 1;
     public const int MaximumCommandTimeoutSeconds = 3_600;
@@ -39,6 +42,10 @@ public sealed class AgentOptions
     public long MaxOutputTokensPerRun { get; set; } = 1_048_576;
     public long MaxTotalTokensPerRun { get; set; } = 33_048_576;
     public int MaxPlanSteps { get; set; } = 48;
+    // Independent admission budgets over the complete raw DTO, before normalization.
+    public int MaxRawPlanSteps { get; set; } = 4_096;
+    public int MaxRawPlanCollectionEntries { get; set; } = 32_768;
+    public int MaxRawPlanCharacters { get; set; } = 1_048_576;
     public int MaxDependenciesPerStep { get; set; } = 24;
     public int MaxAllowedPathsPerStep { get; set; } = 64;
     public int MaxTargetFilesPerStep { get; set; } = 64;
@@ -131,6 +138,7 @@ public sealed class AgentOptions
                 $"the sum of Agent:{nameof(MaxInputTokensPerRun)} and Agent:{nameof(MaxOutputTokensPerRun)}");
         }
         ValidateIntegerRange(MaxPlanSteps, 1, 10_000, nameof(MaxPlanSteps));
+        ValidateRawPlanLimits(MaxRawPlanSteps, MaxRawPlanCollectionEntries, MaxRawPlanCharacters);
         ValidateIntegerRange(MaxDependenciesPerStep, 1, 10_000, nameof(MaxDependenciesPerStep));
         ValidateIntegerRange(MaxAllowedPathsPerStep, 1, 100_000, nameof(MaxAllowedPathsPerStep));
         ValidateIntegerRange(MaxTargetFilesPerStep, 1, 100_000, nameof(MaxTargetFilesPerStep));
@@ -281,6 +289,13 @@ public sealed class AgentOptions
             MinimumCommandOutputLength,
             MaximumCommandOutputLength,
             nameof(MaxCommandOutputLength));
+    }
+
+    internal static void ValidateRawPlanLimits(int steps, int entries, int characters)
+    {
+        ValidateIntegerRange(steps, 1, MaximumRawPlanSteps, nameof(MaxRawPlanSteps));
+        ValidateIntegerRange(entries, 1, MaximumRawPlanCollectionEntries, nameof(MaxRawPlanCollectionEntries));
+        ValidateIntegerRange(characters, 1, MaximumRawPlanCharacters, nameof(MaxRawPlanCharacters));
     }
 
     private static void ValidateIntegerRange(int value, int minimum, int maximum, string propertyName)

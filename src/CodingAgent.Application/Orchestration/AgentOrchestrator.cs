@@ -48,6 +48,9 @@ public sealed class AgentOrchestrator(
         int MaxReviewIterations,
         int MaxRepeatedPatchSelections,
         int MaxPlanSteps,
+        int MaxRawPlanSteps,
+        int MaxRawPlanCollectionEntries,
+        int MaxRawPlanCharacters,
         int MaxAllowedPathsPerStep,
         int MaxTargetFilesPerStep,
         int MaxDependenciesPerStep,
@@ -66,6 +69,9 @@ public sealed class AgentOrchestrator(
             options.MaxReviewIterations,
             options.MaxRepeatedPatchSelections,
             options.MaxPlanSteps,
+            options.MaxRawPlanSteps,
+            options.MaxRawPlanCollectionEntries,
+            options.MaxRawPlanCharacters,
             options.MaxAllowedPathsPerStep,
             options.MaxTargetFilesPerStep,
             options.MaxDependenciesPerStep,
@@ -213,6 +219,10 @@ public sealed class AgentOrchestrator(
                 .ToArray();
 
             var suppliedPlan = await planner.CreatePlanAsync(new PlannerContext(input.Task, OrchestrationProjectIndexSnapshot.Capture(index), history, result.ConversationId), cancellationToken);
+            // Bound the complete producer graph, including metadata and discarded nodes,
+            // before graph validation, rewiring, snapshot allocation or plan publication.
+            OrchestrationRawPlanAdmission.Validate(suppliedPlan, policy.MaxRawPlanSteps,
+                policy.MaxRawPlanCollectionEntries, policy.MaxRawPlanCharacters);
             var removedValidationSteps = NormalizePlan(suppliedPlan, index);
             // Preserve normalization-before-limits and reject oversized authority before copying.
             ValidatePlan(suppliedPlan, policy, allowEmptyPlan: removedValidationSteps.Count > 0);
