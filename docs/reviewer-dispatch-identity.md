@@ -213,3 +213,15 @@ is not attested satisfied and inherited size is stale. Existing checkout is reta
 GitHub-only retention remains incomplete. No new task, subagent, backup or scattered
 version copy is created. Only the repair, frozen test and related documentation are
 publication candidates. Full goal remains ACTIVE.
+
+## Successor: target path lookup memory and count admission
+
+Round 726 addresses a separate pre-dispatch resource boundary in
+[reviewer-target-path-memory.md](reviewer-target-path-memory.md): avoid whole-path
+normalization copies before optional prompt admission and enforce the existing
+MaxTargetFilesPerStep policy at direct ReviewAsync entry. Its frozen 98-case fixture
+retains 34 pristine failures and 64 controls; the repair passes all 98. The expanded
+selection passes 5421 units and 11 local integration tests, not the full suite. This
+round preserves the captured work-item identity, prevalidated panel, task settlement,
+result isolation and Replay tuple above. Full goal remains ACTIVE; no live production
+acceptance is inferred. See the successor for exact evidence and remaining limits.

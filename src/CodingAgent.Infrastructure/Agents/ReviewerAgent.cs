@@ -42,6 +42,7 @@ severity: Info/Low/Medium/High/Critical。category: Correctness/Security/Perform
     {
         var limits = OrdinaryAgentPromptLimits.Capture(options);
         var fanOut = Math.Clamp(options.ReviewerFanOut, 1, Specialists.Length);
+        var maximumTargetFiles = Math.Clamp(options.MaxTargetFilesPerStep, 1, 100_000);
         var reservationCharacters = checked(limits.MaxAgentPromptCharacters * fanOut);
         using var promptReservation = await (promptMemoryGate ?? NoopAgentPromptMemoryGate.Instance)
             .AcquireAsync(reservationCharacters, cancellationToken);
@@ -68,10 +69,8 @@ severity: Info/Low/Medium/High/Critical。category: Correctness/Security/Perform
             limits.MaxConversationPromptCharacters,
             limits.MaxAgentPromptCharacters);
         prompt.AppendLine("\n当前工作项目标文件的仓库现状（文件可能已满足验收而无需出现在补丁中）：");
-        var targetPaths = context.WorkItem.TargetFiles
-            .Select(path => path.Replace('\\', '/'))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var file in context.ProjectIndex.Files.Where(file => targetPaths.Contains(file.RelativePath.Replace('\\', '/'))))
+        var targetPaths = ReviewerTargetPathLookup.Create(context.WorkItem.TargetFiles, maximumTargetFiles);
+        foreach (var file in context.ProjectIndex.Files.Where(file => targetPaths.Contains(file.RelativePath)))
         {
             if (!AgentPromptBudget.TryAppendFragments(prompt, limits.MaxAgentPromptCharacters,
                     "\n--- CURRENT TARGET ", file.RelativePath, " SHA256=", file.ContentHash,
