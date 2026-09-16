@@ -211,8 +211,12 @@ public sealed class AgentOrchestrator(
                 .Where(entry => entry.RunId != result.RunId)
                 .ToArray();
 
-            var plan = await planner.CreatePlanAsync(new PlannerContext(input.Task, index, history, result.ConversationId), cancellationToken);
-            var removedValidationSteps = NormalizePlan(plan, index);
+            var suppliedPlan = await planner.CreatePlanAsync(new PlannerContext(input.Task, index, history, result.ConversationId), cancellationToken);
+            var removedValidationSteps = NormalizePlan(suppliedPlan, index);
+            // Preserve normalization-before-limits and reject oversized authority before copying.
+            ValidatePlan(suppliedPlan, policy, allowEmptyPlan: removedValidationSteps.Count > 0);
+            var plan = OrchestrationPlanSnapshot.Capture(suppliedPlan);
+            // Validate the owned graph too; the producer's object is never execution authority.
             ValidatePlan(plan, policy, allowEmptyPlan: removedValidationSteps.Count > 0);
             if (removedValidationSteps.Count > 0)
                 logger.LogInformation("已移除由确定性验证阶段覆盖的冗余计划步骤：{StepIds}", string.Join(", ", removedValidationSteps));
@@ -796,8 +800,9 @@ public sealed class AgentOrchestrator(
                 $"ReviewerAgent 开始第 {attempt} 轮审核：{step.Title}", cancellationToken,
                 step.Id, "ReviewerAgent", attempt);
             var reviewHistory = await conversationMemory.GetAsync(run.ResourceOwner, run.ConversationId, cancellationToken);
+            var reviewView = OrchestrationPlanSnapshot.CreateAgentView(plan, step);
             review = await reviewer.ReviewAsync(
-                new ReviewerContext(requirement, plan, step, patch, index, reviewHistory), cancellationToken);
+                new ReviewerContext(requirement, reviewView.Plan, reviewView.WorkItem, patch, index, reviewHistory), cancellationToken);
             run.ReviewIterations++;
             lock (run.Reviews)
                 run.Reviews.Add(review);
@@ -890,8 +895,9 @@ public sealed class AgentOrchestrator(
             try
             {
                 var judgeHistory = await conversationMemory.GetAsync(run.ResourceOwner, run.ConversationId, cancellationToken);
+                var judgeView = OrchestrationPlanSnapshot.CreateAgentView(plan, step);
                 decision = await patchJudge.SelectBestAsync(new PatchJudgeContext(
-                    requirement, plan, step, index, validCandidates, previousReview, validationFeedback, judgeHistory), cancellationToken);
+                    requirement, judgeView.Plan, judgeView.WorkItem, index, validCandidates, previousReview, validationFeedback, judgeHistory), cancellationToken);
                 selectedCandidate = validCandidates.FirstOrDefault(candidate =>
                     candidate.CandidateId.Equals(decision.SelectedCandidateId, StringComparison.Ordinal))
                     ?? throw new InvalidOperationException($"PatchJudge 返回了未知候选 ID：{decision.SelectedCandidateId}");
@@ -960,9 +966,10 @@ public sealed class AgentOrchestrator(
                 !string.IsNullOrWhiteSpace(validationFeedback),
                 sessionRound: 1).NodeKey;
             var commandWorkspace = CreateDeveloperCommandWorkspace(workspace, developerNodeKey);
+            var developerView = OrchestrationPlanSnapshot.CreateAgentView(plan, step);
             var developerContext = new DeveloperContext(
-                step,
-                plan,
+                developerView.WorkItem,
+                developerView.Plan,
                 index,
                 previousReview,
                 validationFeedback,

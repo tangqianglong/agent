@@ -185,9 +185,10 @@ The web-tool query returned no usable displayed content and is not cited as an
 inspected reference. Repository/tag/path: dotnet/runtime, v10.0.0,
 src/libraries/System.Net.Http/src/System/Net/Http/SocketsHttpHandler/HttpConnectionSettings.cs.
 
-The full goal remains ACTIVE. Next inspect returned mutable TaskPlan/CodePatch
-objects at validation-to-callback boundaries before choosing another repair; do not
-redo RunPolicy or RunInput capture. Existing full-suite TLS failures/skips, operator
+The full goal remains ACTIVE. Round 705 closes the agent-facing TaskPlan ownership
+gap; see [orchestrator-plan-ownership.md](orchestrator-plan-ownership.md). Returned
+CodePatch and review-decision ownership remain separate next work; do not redo
+RunPolicy or RunInput capture. Existing full-suite TLS failures/skips, operator
 and catalog failures, unadopted worker/lease changes, global mutable state, external
 material rotation and real GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR/KMS acceptance
 remain unresolved. New-SHA CI must be checked separately after publication.
