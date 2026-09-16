@@ -326,10 +326,12 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         DurableOperationContext? durableOperation,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         if (action is BuildAction or TestAction or ApplyTextEditsAction or GetDiffAction)
             ValidateDurableOperation(session, durableOperation, action);
+        if (action is not AbortAction) EnsureChangesAllowedForModel(session);
 
-        return action switch
+        var observation = action switch
         {
             SearchTextAction value => await SearchAsync(session, value, cancellationToken),
             ListFilesAction value => await ListFilesAsync(session, value, cancellationToken),
@@ -346,6 +348,10 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             AbortAction value => Observation(action, false, false, value.Message, string.Empty),
             _ => throw new InvalidOperationException($"不支持的 DeveloperAction：{action.GetType().Name}")
         };
+        // Check only successful returns, outside signing fallback and primary-error paths.
+        cancellationToken.ThrowIfCancellationRequested();
+        if (action is not AbortAction) EnsureChangesAllowedForModel(session);
+        return observation;
     }
 
     public async Task<CodePatch> CreatePatchAsync(
@@ -360,9 +366,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             WorkItemId = session.ExecutionAuthority.WorkItemId,
             AuthorRole = session.ExecutionAuthority.AuthorRole,
             Summary = summary,
-            Changes = session.Changes.Values.OrderBy(
-                change => change.FilePath,
-                StringComparer.OrdinalIgnoreCase).ToList()
+            Changes = session.ChangeState.CaptureChanges()
         };
         if (session.DurableCheckpointManaged)
         {
@@ -384,6 +388,8 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
                 throw new DeveloperSessionCompletionArtifactIntegrityException(
                     "Developer session completion did not commit its immutable patch artifact.");
         }
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureChangesAllowedForModel(session);
         return patch;
     }
 
@@ -534,6 +540,8 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         var prepared = new List<PreparedFileEdits>(grouped.Length);
         foreach (var group in grouped)
             prepared.Add(await PrepareFileEditsAsync(session, group.Key, group.ToList(), preparationBudget, cancellationToken));
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureChangesAllowedForModel(session);
         EnsureProjectedPatchWithinLimits(session, prepared);
 
         var results = new List<TextEditResult>();
@@ -549,9 +557,12 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
                 file,
                 fileOperation,
                 cancellationToken));
-            session.ExpectedWorkspaceSnapshotSha256 = await workspaceFingerprintProvider.ComputeAsync(
+            var updatedSnapshot = await workspaceFingerprintProvider.ComputeAsync(
                 session.WorkingPath,
                 cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            EnsureChangesAllowedForModel(session);
+            session.ExpectedWorkspaceSnapshotSha256 = updatedSnapshot;
         }
         session.LastDiff = BuildCombinedDiff(session);
         return new DeveloperObservation
@@ -666,7 +677,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             var proposedText = updatedBytes is null ? null : Decode(updatedBytes, out _);
             if (proposedText is not null)
                 SensitiveFilePolicy.EnsureContentAllowedForModelRead(proposedText);
-            var baselineContent = session.Changes.TryGetValue(relative, out var previousChange)
+            var baselineContent = session.ChangeState.Changes.TryGetValue(relative, out var previousChange)
                 ? previousChange.OriginalContent : exists ? originalText : null;
             _ = BoundedFileDiff(relative, baselineContent, proposedText);
             return new PreparedFileEdits(target, relative, edits, op, originalBytes, originalText,
@@ -692,6 +703,8 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         DurableOperationContext fileOperation,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureChangesAllowedForModel(session);
         prepared.ValidationFailure?.Throw();
         var (target, relative, edits, op, originalBytes, originalText, originalHash, updatedBytes, mutation) = prepared;
         var exists = originalBytes is not null;
@@ -706,27 +719,31 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
                 FileMutationHandlerVersion),
             cancellationToken);
 
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureChangesAllowedForModel(session);
         var newBytes = File.Exists(target) ? await ReadEditBytesAsync(session, target, cancellationToken) : null;
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureChangesAllowedForModel(session);
         var newText = newBytes is null ? null : Decode(newBytes, out _);
         if (newText is not null)
             SensitiveFilePolicy.EnsureContentAllowedForModelRead(newText);
-        session.Changes.TryGetValue(relative, out var previousChange);
+        session.ChangeState.Changes.TryGetValue(relative, out var previousChange);
         var baselineContent = previousChange is null ? (exists ? originalText : null) : previousChange.OriginalContent;
         var baselineHash = previousChange is null ? (exists ? originalHash : null) : previousChange.OriginalContentHash;
         var baselineExists = baselineContent is not null;
         var diff = BoundedFileDiff(relative, baselineContent, newText);
-        var projected = session.Changes.ToDictionary(x => x.Key, x => PatchCharacters(x.Value), StringComparer.OrdinalIgnoreCase);
+        var projected = session.ChangeState.Changes.ToDictionary(x => x.Key, x => PatchCharacters(x.Value), StringComparer.OrdinalIgnoreCase);
         UpdateProjectedPatch(projected, relative, baselineContent, newText, diff);
         var currentReason = string.Join("; ", edits.Select(x => x.Reason).Where(x => !string.IsNullOrWhiteSpace(x)));
         var reason = string.Join("; ", new[] { previousChange?.Reason, currentReason }.Where(x => !string.IsNullOrWhiteSpace(x)));
 
         if (string.Equals(baselineContent, newText, StringComparison.Ordinal))
         {
-            session.Changes.Remove(relative);
+            session.ChangeState.Record(relative, null, session.Changes);
         }
         else
         {
-            session.Changes[relative] = new FilePatch
+            session.ChangeState.Record(relative, new FilePatch
             {
                 FilePath = relative,
                 Operation = baselineExists
@@ -737,7 +754,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
                 NewContent = newText,
                 UnifiedDiff = diff,
                 Reason = reason
-            };
+            }, session.Changes);
         }
 
         return new TextEditResult
@@ -756,15 +773,17 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         CancellationToken cancellationToken)
     {
         var workspaceSnapshot = await EnsureExpectedWorkspaceSnapshotAsync(session, cancellationToken);
-        session.LastDiff = BuildCombinedDiff(session);
-        var hasChanges = session.Changes.Count > 0;
+        var diff = BuildCombinedDiff(session);
+        session.LastDiff = diff;
+        var changes = session.ChangeState.CaptureChanges();
+        var hasChanges = changes.Count > 0;
         var patchOperation = durableOperation?.ForAction("getdiff");
         var patchVerification = patchOperation is null || string.IsNullOrWhiteSpace(session.DurableIdentitySha256)
             ? null
             : await CreatePatchVerificationReceiptAsync(
                 session,
                 patchOperation,
-                session.Changes.Values.ToArray(),
+                changes,
                 workspaceSnapshot,
                 cancellationToken);
         return new DeveloperObservation
@@ -772,9 +791,9 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             ActionType = "getDiff",
             Success = hasChanges,
             ProducedNewInformation = hasChanges,
-            Summary = $"Diff 包含 {session.Changes.Count} 个文件。",
-            Content = BoundedText.TruncateMiddle(session.LastDiff, options.MaxDeveloperObservationCharacters),
-            Files = session.Changes.Keys.OrderBy(path => path, StringComparer.Ordinal).ToList(),
+            Summary = $"Diff 包含 {changes.Count} 个文件。",
+            Content = BoundedText.TruncateMiddle(diff, options.MaxDeveloperObservationCharacters),
+            Files = changes.Select(change => change.FilePath).OrderBy(path => path, StringComparer.Ordinal).ToList(),
             PatchVerification = patchVerification
         };
     }
@@ -977,6 +996,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
     }
 
     private static bool IsReceiptSigningRuntimeFailure(Exception exception) =>
+        exception is not DurableOperationException &&
         exception is InvalidOperationException or
             CryptographicException or
             DeveloperReceiptAuthenticationProviderUnavailableException;
@@ -991,6 +1011,8 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         var current = await workspaceFingerprintProvider.ComputeAsync(
             session.WorkingPath,
             cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureChangesAllowedForModel(session);
         if (!FixedTimeSha256Equals(session.ExpectedWorkspaceSnapshotSha256, current))
             throw new InvalidOperationException(
                 "Developer source workspace changed outside the controlled edit pipeline; verification is fail-closed.");
@@ -1339,13 +1361,13 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
 
     private void EnsureProjectedPatchWithinLimits(DeveloperToolSession session, List<PreparedFileEdits> prepared)
     {
-        var projected = session.Changes.ToDictionary(x => x.Key, x => PatchCharacters(x.Value), StringComparer.OrdinalIgnoreCase);
+        var projected = session.ChangeState.Changes.ToDictionary(x => x.Key, x => PatchCharacters(x.Value), StringComparer.OrdinalIgnoreCase);
         foreach (var file in prepared)
         {
             // A deferred ordinary error ends dispatch at this position. Later sources and
             // proposals have still been authorized and individually bounded during preparation.
             if (file.ValidationFailure is not null) break;
-            var baseline = session.Changes.TryGetValue(file.Relative, out var previous)
+            var baseline = session.ChangeState.Changes.TryGetValue(file.Relative, out var previous)
                 ? previous.OriginalContent : file.OriginalBytes is null ? null : file.OriginalText;
             var updated = file.UpdatedBytes is null ? null : Decode(file.UpdatedBytes, out _);
             var diff = BoundedFileDiff(file.Relative, baseline, updated);
@@ -1355,25 +1377,32 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
 
     private void EnsureChangesAllowedForModel(DeveloperToolSession session)
     {
-        EnsurePatchResourceLimits(session.Changes.Values.Select(PatchCharacters), session.Changes.Count);
+        session.ChangeState.ObserveView(session.Changes);
+        // Keep count admission ahead of traversing an injected, potentially oversized view.
+        EnsurePatchResourceLimits(session.Changes.Values.Select(change => change is null
+            ? throw new DeveloperToolChangeIntegrityException()
+            : PatchCharacters(change)), session.Changes.Count);
         foreach (var (key, change) in session.Changes)
         {
+            // Keep established sensitive/path denials; readable does not imply writable.
             _ = ValidateReadPath(session, key);
             _ = ValidateReadPath(session, change.FilePath);
-            if (!Normalize(key).Equals(Normalize(change.FilePath), StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Developer patch key does not match its file identity.");
+            _ = ValidateWritePath(session, key);
+            _ = ValidateWritePath(session, change.FilePath);
             if (change.OriginalContent is not null)
                 SensitiveFilePolicy.EnsureContentAllowedForModelRead(change.OriginalContent);
             if (change.NewContent is not null)
                 SensitiveFilePolicy.EnsureContentAllowedForModelRead(change.NewContent);
             SensitiveFilePolicy.EnsureContentAllowedForModelRead(change.UnifiedDiff);
         }
+        // Exact keys and all seven FilePatch fields must match the canonical graph.
+        session.ChangeState.EnsureIntact();
     }
 
     private string BuildCombinedDiff(DeveloperToolSession session)
     {
         EnsureChangesAllowedForModel(session);
-        return string.Join("\n", session.Changes.Values
+        return string.Join("\n", session.ChangeState.Changes.Values
             .OrderBy(x => x.FilePath, StringComparer.OrdinalIgnoreCase)
             .Select(x => x.UnifiedDiff));
     }

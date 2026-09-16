@@ -184,6 +184,9 @@ zero findings do not establish current online advisory completeness.
   general patch-buffer ownership, universal write-scope validation of externally
   injected changes, or a sandbox for arbitrary in-process collaborators. Inspect
   this separate patch-buffer/export boundary next rather than declaring it solved.
+  Successor round 709 (developer-tool-change-ownership.md) now owns canonical change
+  history, checks write scope/view integrity and detaches exported files. Expected
+  workspace snapshot custody and the other limits remain separate open work.
 - No new session registry, lifetime rejection, receipt format, command arguments,
   journal schema, lease rule or checkpoint state transition was introduced.
 - Replay remains openai-transport/v8 | semantic-kernel-json/v10 |

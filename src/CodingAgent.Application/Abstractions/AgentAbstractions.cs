@@ -260,6 +260,8 @@ public sealed class DeveloperToolSession
     public string? DurableIdentitySha256 { get; init; }
     public bool OwnsPhysicalWorkspace { get; init; } = true;
     public CodePatch? RecoveredPatch { get; init; }
+    internal DeveloperToolChangeState ChangeState { get; } = new();
+    // A stable, detached view; only the real executor may author accepted change history.
     public Dictionary<string, FilePatch> Changes { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> ReadFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
     public string LastDiff { get; set; } = string.Empty;

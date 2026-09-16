@@ -18,7 +18,7 @@ internal static class OrchestrationArtifactSnapshot
         SuggestedCommands = patch.SuggestedCommands?.ToList()!
     };
 
-    private static FilePatch CaptureFile(FilePatch? file) => file is null ? null! : new()
+    internal static FilePatch CaptureFile(FilePatch? file) => file is null ? null! : new()
     {
         FilePath = file.FilePath,
         Operation = file.Operation,
@@ -104,7 +104,7 @@ internal static class OrchestrationArtifactSnapshot
         SameSequence(expected.SuggestedCommands, actual.SuggestedCommands, SameString) &&
         SameSequence(expected.Changes, actual.Changes, SameFile);
 
-    private static bool SameFile(FilePatch? expected, FilePatch? actual) =>
+    internal static bool SameFile(FilePatch? expected, FilePatch? actual) =>
         expected is null ? actual is null : actual is not null &&
         expected.FilePath == actual.FilePath &&
         expected.Operation == actual.Operation &&
