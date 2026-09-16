@@ -225,3 +225,12 @@ No archive scan/cleanup or Gitmetadata deletion was attempted. The cleanup trigg
 denials. Publishing does not authorize removing the checkout, Gitmetadata or protected files.
 The working checkout remains; GitHub-only retention is not claimed complete. No new source
 backup, extra worktree, subagent, tool root or scheduled task was created.
+
+## Successor boundary (715)
+
+Round 715, developer-runner-fresh-patch-ownership.md, now captures tool-produced CodePatch
+returns before physical cleanup and rejects observed provider-graph drift afterwards. This
+includes fresh Finish and an accepted-Finish journal replay that still produces a patch.
+The 714 action-admission implementation and its frozen 149-case fixture are unchanged.
+Non-null fresh patch semantic validation remains at its existing boundaries; result custody
+is not complete observation ownership, global immutability or live production acceptance.

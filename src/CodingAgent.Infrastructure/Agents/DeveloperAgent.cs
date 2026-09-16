@@ -5,6 +5,7 @@ using System.Text.Json;
 using CodingAgent.Application.Abstractions;
 using CodingAgent.Application.ActionJournal;
 using CodingAgent.Application.Configuration;
+using CodingAgent.Application.Orchestration;
 using CodingAgent.Application.Utilities;
 using CodingAgent.Domain.Models;
 using CodingAgent.Infrastructure.Projects;
@@ -294,6 +295,21 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
         Exception? primaryFailure = null;
         Exception? abortCheckpointFailure = null;
         CodePatch? recoveredReturn = null;
+        CodePatch? producedPatch = null;
+        CodePatch? ownedPatchReturn = null;
+
+        CodePatch CaptureProducedPatchForReturn(CodePatch patch)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            producedPatch = patch ?? throw new DeveloperSessionCompletionArtifactIntegrityException(
+                "Developer tool executor returned a null completion patch.");
+            // Keep the return graph private until finally has finished awaiting physical cleanup.
+            // Preserve exact field values and existing validation boundaries; no JSON roundtrip,
+            // normalization, new identity authority, or semantic repair occurs during capture.
+            ownedPatchReturn = OrchestrationArtifactSnapshot.CapturePatch(producedPatch);
+            return ownedPatchReturn;
+        }
+
         try
         {
             if (toolSession.HasRecoveredPatch)
@@ -484,10 +500,11 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                         "developer.finish.resume",
                         resumedFinish.Summary,
                         cancellationToken);
-                    return await _tools.CreatePatchAsync(
+                    var resumedPatch = await _tools.CreatePatchAsync(
                         toolSession,
                         resumedFinish.Summary,
                         cancellationToken);
+                    return CaptureProducedPatchForReturn(resumedPatch);
                 }
             }
 
@@ -641,7 +658,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                     EnsureAdmittedActionUnchanged();
                     var patch = await _tools.CreatePatchAsync(toolSession, finish.Summary, cancellationToken);
                     EnsureAdmittedActionUnchanged();
-                    return patch;
+                    return CaptureProducedPatchForReturn(patch);
                 }
                 if (action is AbortAction abort)
                 {
@@ -720,12 +737,16 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                     "Developer session execution failed and physical session cleanup also failed.",
                     failures);
             }
-            // A return is evaluated before finally awaits cleanup. Recheck successful fresh
-            // action custody and recovered returns, never an existing primary/cleanup failure.
+            // A return is evaluated before finally awaits cleanup. Recheck action custody and
+            // both fresh/recovered result views, never an existing primary/cleanup failure.
             if (primaryFailure is null)
             {
                 EnsureAdmittedActionUnchanged();
                 if (recoveredReturn is not null) toolSession.EnsureRecoveredPatchUnchanged();
+                if (producedPatch is not null &&
+                    !OrchestrationArtifactSnapshot.SamePatch(ownedPatchReturn, producedPatch))
+                    throw new DeveloperSessionCompletionArtifactIntegrityException(
+                        "Developer runner completion patch changed during physical cleanup.");
             }
         }
     }
