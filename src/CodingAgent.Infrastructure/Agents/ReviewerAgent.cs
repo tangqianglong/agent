@@ -45,14 +45,15 @@ severity: Info/Low/Medium/High/Critical。category: Correctness/Security/Perform
         var reservationCharacters = checked(limits.MaxAgentPromptCharacters * fanOut);
         using var promptReservation = await (promptMemoryGate ?? NoopAgentPromptMemoryGate.Instance)
             .AcquireAsync(reservationCharacters, cancellationToken);
+        var workItemId = context.WorkItem.Id;
         var otherWorkItems = context.Plan.Steps
-            .Where(item => !item.Id.Equals(context.WorkItem.Id, StringComparison.OrdinalIgnoreCase))
+            .Where(item => !item.Id.Equals(workItemId, StringComparison.OrdinalIgnoreCase))
             .Select(item => new { item.Id, item.Title, item.RequiredRole, item.AllowedPaths });
 
         var prompt = new StringBuilder()
             .AppendRequiredLine("Reviewer", limits.MaxAgentPromptCharacters, "用户需求：", context.Requirement)
             .AppendRequiredLine("Reviewer", limits.MaxAgentPromptCharacters, "计划目标：", context.Plan.Goal)
-            .AppendRequiredLine("Reviewer", limits.MaxAgentPromptCharacters, "当前工作项：", context.WorkItem.Id, " - ", context.WorkItem.Title)
+            .AppendRequiredLine("Reviewer", limits.MaxAgentPromptCharacters, "当前工作项：", workItemId, " - ", context.WorkItem.Title)
             .AppendRequiredLine("Reviewer", limits.MaxAgentPromptCharacters, "当前工作项描述：", context.WorkItem.Description)
             .AppendRequiredJoinedLine("Reviewer", limits.MaxAgentPromptCharacters, "当前工作项验收标准：", "；", context.WorkItem.AcceptanceCriteria)
             .AppendRequiredJoinedLine("Reviewer", limits.MaxAgentPromptCharacters, "当前工作项允许路径：", ", ", context.WorkItem.AllowedPaths)
@@ -87,13 +88,19 @@ severity: Info/Low/Medium/High/Critical。category: Correctness/Security/Perform
         // Rejected prompts must not first materialize the patch for canonical hashing.
         // Accepted calls retain the exact same identity algorithm and pre-dispatch check.
         var patchIdentity = LlmOperationContextFactory.ReviewerPatchIdentity(
-            context.WorkItem.Id,
+            workItemId,
             context.Patch);
 
-        var reviews = await Task.WhenAll(Specialists.Take(fanOut).Select(specialist =>
+        // Finish all input-dependent identity validation before any client callback can run.
+        // Deferred dispatch must not re-read mutable input or abandon already-started experts.
+        var panel = Specialists.Take(fanOut).Select(specialist => (
+            Specialist: specialist,
+            Operation: LlmOperationContextFactory.Reviewer(workItemId, patchIdentity, specialist.Role)))
+            .ToArray();
+        var reviews = await Task.WhenAll(panel.Select(entry =>
             ReviewWithSpecialistAsync(
-                LlmOperationContextFactory.Reviewer(context.WorkItem.Id, patchIdentity, specialist.Role),
-                specialist,
+                entry.Operation,
+                entry.Specialist,
                 userPrompt,
                 cancellationToken)));
         return MergeReviews(reviews);

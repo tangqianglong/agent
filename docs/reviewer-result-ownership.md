@@ -209,3 +209,12 @@ are not retried. The 10,000,000,000-byte cleanup threshold is not attested satis
 inherited archive size is stale. Existing checkout remains, so GitHub-only retention is
 still incomplete. Only this repair, frozen fixture and its documentation are publication
 candidates; protected untracked work is excluded.
+
+## Successor: panel dispatch identity (round 725)
+
+The result-ownership repair above remains in place and its fixture is unchanged. A
+separate real-entry reproduction found that reading mutable WorkItem.Id during lazy
+specialist dispatch could change later durable identities or fail enumeration before
+already-started experts settled. See reviewer-dispatch-identity.md for the frozen
+94-case fixture, pre-dispatch descriptor repair, and scope/acceptance limits. This
+successor does not change the canonical identity factory or Replay tuple.
