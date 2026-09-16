@@ -84,6 +84,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
     public async Task<CodePatch> CreatePatchAsync(DeveloperContext context, CancellationToken cancellationToken)
     {
         var limits = OrdinaryAgentPromptLimits.Capture(_options);
+        context = CaptureInvocationContext(context, includeProjectIndex: true);
         using var promptReservation = await _promptMemoryGate
             .AcquireAsync(limits.MaxAgentPromptCharacters, cancellationToken);
         var step = context.WorkItem;
@@ -140,6 +141,10 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
     public async Task<CodePatch> RunSessionAsync(DeveloperContext context, Guid runId, IAgentRunProgressReporter progressReporter, CancellationToken cancellationToken)
     {
         if (_tools is null) return await CreatePatchAsync(context, cancellationToken);
+        // The tool keeps its compatible supplied view and independently owns execution authority.
+        // Never pass the runner's private prompt/admission graph to an awaited collaborator.
+        var toolContext = context;
+        context = CaptureInvocationContext(context, includeProjectIndex: false);
         // Hold these caps for this invocation, including awaits and newly prepared rounds.
         // This is not an atomic snapshot of concurrent configuration writes.
         var conversationLimits = new ConversationPromptLimits(
@@ -173,7 +178,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             MaxTotalPromptCharacters = Math.Max(4000, _options.MaxDeveloperTotalPromptCharacters)
         };
         var state = new DeveloperSession { WorkItemId = context.WorkItem.Id };
-        var toolSession = await _tools.OpenAsync(context, cancellationToken);
+        var toolSession = await _tools.OpenAsync(toolContext, cancellationToken);
         var history = new StringBuilder();
         string? previousDurableActionPayload = null;
         var durableRepeated = 0;
@@ -780,6 +785,34 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                 completionVerificationView?.EnsureUnchanged();
             }
         }
+    }
+
+    private static DeveloperContext CaptureInvocationContext(DeveloperContext context, bool includeProjectIndex)
+    {
+        // Own mutable caller graphs before the first callback, not just the outer record.
+        // This is invocation-local isolation, not an atomic snapshot of concurrent writes.
+        var (plan, workItem) = OrchestrationPlanSnapshot.CreateAgentView(context.Plan, context.WorkItem);
+        return context with
+        {
+            Plan = plan,
+            WorkItem = workItem,
+            // Tool-loop code does not consume the index; its executor owns a separate snapshot.
+            // Legacy prompt construction does consume it after the prompt reservation await.
+            ProjectIndex = includeProjectIndex ? OrchestrationProjectIndexSnapshot.Capture(context.ProjectIndex) : context.ProjectIndex,
+            PreviousReview = OrchestrationArtifactSnapshot.CaptureReview(context.PreviousReview),
+            SharedHistory = context.SharedHistory?.Select(entry => entry is null ? null! : new ConversationEntry
+            {
+                Id = entry.Id,
+                ConversationId = entry.ConversationId,
+                RunId = entry.RunId,
+                Sequence = entry.Sequence,
+                Type = entry.Type,
+                Role = entry.Role,
+                RecipientRole = entry.RecipientRole,
+                Content = entry.Content,
+                Timestamp = entry.Timestamp
+            }).ToArray()
+        };
     }
 
     private static LlmOperationContext CreateRoundOperation(DeveloperContext context, int roundNo) =>

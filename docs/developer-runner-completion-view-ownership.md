@@ -205,3 +205,12 @@ User/CRM files are untouched. No deletion, archive scan or cleanup was attempted
 size is stale and prior scan/cleanup denial is not retried. The working checkout remains,
 so GitHub-only retention is incomplete. Full goal stays ACTIVE with meaningful local
 progress; no overall blocked/completed or production accepted claim is made.
+
+## Successor: invocation-context ownership (720)
+
+Round 720 is documented in developer-runner-context-ownership.md. It isolates each
+runner invocation's mutable task/plan, supplied history and legacy prompt inputs before
+callbacks, while preserving the supplied public tool Context and independent execution
+authority. It does not replace or weaken this accepted-Finish view guard. Its 437 frozen
+new cases passed; the expanded selection passed 4557 units plus 11 local integration
+cases. Those scoped results are not a full-suite or live production acceptance claim.
