@@ -402,10 +402,16 @@ public sealed partial class DeveloperSessionRunnerTests
         Assert.Equal("corrected", patch.Summary);
         Assert.Equal(kind == 4 ? 4 : 5, client.Calls);
         Assert.Equal(kind == 4 ? 2 : 3, tools.Actions.Count);
-        Assert.Same(corrected, tools.Actions[0]);
+        Assert.NotSame(corrected, tools.Actions[0]);
+        Assert.Equal(
+            DeveloperActionPayloadSerializer.Serialize(corrected),
+            DeveloperActionPayloadSerializer.Serialize(tools.Actions[0]));
         if (kind != 4) Assert.Equal("src/Finish476.cs", Assert.IsType<ApplyTextEditsAction>(tools.Actions[1]).Edits.Single().FilePath);
         Assert.IsType<GetDiffAction>(tools.Actions[^1]);
         Assert.DoesNotContain(rejected, tools.Actions);
+        var rejectedPayload = DeveloperActionPayloadSerializer.Serialize(rejected);
+        Assert.DoesNotContain(tools.Actions, dispatched =>
+            DeveloperActionPayloadSerializer.Serialize(dispatched) == rejectedPayload);
         Assert.Contains("RELATIVE_PATH_REQUIRED", client.Prompts[1], StringComparison.Ordinal);
         Assert.DoesNotContain("PATH_OUTSIDE_ALLOWED_PATHS", client.Prompts[1], StringComparison.Ordinal);
         Assert.True(tools.Closed);

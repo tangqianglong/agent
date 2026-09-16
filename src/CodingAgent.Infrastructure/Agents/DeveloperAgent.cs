@@ -7,6 +7,7 @@ using CodingAgent.Application.Configuration;
 using CodingAgent.Application.Utilities;
 using CodingAgent.Domain.Models;
 using CodingAgent.Infrastructure.Projects;
+using CodingAgent.Infrastructure.Tools;
 
 namespace CodingAgent.Infrastructure.Agents;
 
@@ -416,7 +417,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                         DeveloperObservation replayed;
                         try
                         {
-                            replayed = await _tools.ExecuteAsync(
+                            replayed = await ExecuteOwnedToolActionAsync(
                                 toolSession,
                                 recovered.Action,
                                 durableOperation,
@@ -620,7 +621,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                 {
                     observation = action is ReadTeamMessagesAction or SendTeamMessageAction
                         ? await ExecuteConversationActionAsync(action, context, runId, roundNo, cancellationToken)
-                        : await _tools.ExecuteAsync(toolSession, action, durableOperation, cancellationToken);
+                        : await ExecuteOwnedToolActionAsync(toolSession, action, durableOperation, cancellationToken);
                 }
                 catch (Exception ex) when (IsRecoverableToolError(ex))
                 {
@@ -1152,6 +1153,44 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
 
     private static bool IsSemanticWorkspaceMutation(DeveloperAction action, DeveloperObservation observation) =>
         action is ApplyTextEditsAction && observation.Success && observation.Edits.Count > 0;
+
+    private async Task<DeveloperObservation> ExecuteOwnedToolActionAsync(
+        DeveloperToolSession session,
+        DeveloperAction action,
+        DurableOperationContext? operation,
+        CancellationToken cancellationToken)
+    {
+        // Both fresh and replayed actions have passed validator/count admission here.
+        // Keep one private reference copy: comparing only caller and dispatch graphs would
+        // miss a callback that changes both aliases to the same new values.
+        cancellationToken.ThrowIfCancellationRequested();
+        var admitted = DeveloperToolActionSnapshot.Capture(action);
+        var dispatch = DeveloperToolActionSnapshot.Capture(admitted.Value);
+        void EnsureUnchanged()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            const string message = "Developer runner action changed during tool dispatch.";
+            admitted.EnsureUnchanged(message);
+            dispatch.EnsureUnchanged(message);
+        }
+
+        EnsureUnchanged();
+        DeveloperObservation observation;
+        try
+        {
+            observation = await _tools!.ExecuteAsync(session, dispatch.Value, operation, cancellationToken);
+        }
+        catch (Exception exception) when (IsRecoverableToolError(exception))
+        {
+            // A correction is safe only while it describes the admitted action. Keep the
+            // existing recoverable exception unchanged when integrity is intact; durable,
+            // cancellation and other nonrecoverable primary failures never enter this catch.
+            EnsureUnchanged();
+            throw;
+        }
+        EnsureUnchanged();
+        return observation;
+    }
 
     private static bool IsRecoverableToolError(Exception exception) =>
         exception is not DurableOperationException &&

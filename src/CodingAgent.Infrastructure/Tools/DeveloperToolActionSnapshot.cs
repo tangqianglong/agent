@@ -16,7 +16,8 @@ internal sealed class DeveloperToolActionSnapshot
         Value = value;
     }
 
-    // This copy is never passed to an injected provider. Strings are immutable; edits are deep-copied.
+    // Keep this value private when it is an integrity reference. Provider dispatch needs a
+    // second guarded copy. Strings are immutable; edit lists and objects are deep-copied.
     internal DeveloperAction Value { get; }
 
     internal static DeveloperToolActionSnapshot Capture(DeveloperAction source)
@@ -44,13 +45,13 @@ internal sealed class DeveloperToolActionSnapshot
         return new DeveloperToolActionSnapshot(source, value);
     }
 
-    internal void EnsureUnchanged()
+    internal void EnsureUnchanged(string message = "Developer tool action changed after admission.")
     {
         if (!integrityLost && SameAction(source, Value)) return;
         integrityLost = true;
         // Outside model-correctable exceptions and optional receipt-signing fallback.
         // Never include action payloads, paths or secret-bearing callback data in this error.
-        throw new DeveloperSessionStepIntegrityException("Developer tool action changed after admission.");
+        throw new DeveloperSessionStepIntegrityException(message);
     }
 
     private static TextEdit CopyEdit(TextEdit x) => new()
@@ -82,14 +83,14 @@ internal sealed class DeveloperToolActionSnapshot
             _ => false
         });
 
-    private static bool SameEdits(List<TextEdit>? source, List<TextEdit> value)
+    private static bool SameEdits(List<TextEdit>? source, List<TextEdit>? value)
     {
         // Check shape before traversal: replacement with an oversized/null list cannot add work.
-        if (source is null || source.Count != value.Count) return false;
+        if (source is null || value is null || source.Count != value.Count) return false;
         for (var i = 0; i < value.Count; i++)
         {
             var x = source[i]; var y = value[i];
-            if (x is null || x.FilePath != y.FilePath || x.Operation != y.Operation ||
+            if (x is null || y is null || x.FilePath != y.FilePath || x.Operation != y.Operation ||
                 x.ExpectedFileHash != y.ExpectedFileHash || x.OldText != y.OldText ||
                 x.StartLine != y.StartLine || x.StartColumn != y.StartColumn ||
                 x.EndLine != y.EndLine || x.EndColumn != y.EndColumn ||

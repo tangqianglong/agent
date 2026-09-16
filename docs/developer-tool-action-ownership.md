@@ -212,3 +212,13 @@ AgentJobManager and frozen 705-711 fixtures remain unchanged. Round-700 seal/poi
 and is not current HEAD. No archive scan/cleanup, backup tree, extra checkout or Git metadata
 deletion is attempted. The cleanup trigger is still 10,000,000,000 decimal bytes; archive
 compliance and GitHub-only retention are unestablished. Inherited denials are not retried.
+
+## Successor boundary: runner tool dispatch
+
+The next round, documented in developer-runner-tool-dispatch-ownership.md, adds a private
+reference plus a separate provider dispatch copy for validated fresh tools and accepted edit
+replay in DeveloperAgent. It checks model and provider aliases before journal continuation,
+preserves cancellation/nonrecoverable exception priority, and denies changed-input replay even
+when observation bytes match. This does not close prompt-memory disposal, validation/rejection,
+finish/abort, conversation, later verification/journal/progress callbacks or observation custody.
+The round-712 frozen 93-case oracle and real-executor default integrity message remain unchanged.
