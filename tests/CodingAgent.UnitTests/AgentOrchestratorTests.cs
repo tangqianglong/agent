@@ -1443,7 +1443,9 @@ public sealed partial class AgentOrchestratorTests : IDisposable
         ISourceIntegrationJournal? sourceIntegrationJournal = null,
         IAgentExecutionLeaseAccessor? executionLeaseAccessor = null,
         IProjectLockProvider? projectLockProvider = null,
-        IAgentExecutionBudget? executionBudget = null)
+        IAgentExecutionBudget? executionBudget = null,
+        IProjectIndexer? projectIndexer = null,
+        IProjectMemory? projectMemory = null)
     {
         var options = new AgentOptions
         {
@@ -1457,7 +1459,7 @@ public sealed partial class AgentOrchestratorTests : IDisposable
         configureOptions?.Invoke(options);
         var security = new AgentSecurityOptions { AllowedWorkspaceRoots = [_root], AllowedExecutables = ["dotnet", "git"] };
         var validator = new ProjectPathValidator(security);
-        var indexer = new ProjectIndexer(options);
+        var indexer = projectIndexer ?? new ProjectIndexer(options);
         var patchApplier = new PatchApplier(validator);
         gitTool ??= new FakeGitTool();
         sourceIntegrationJournal ??= new LocalSourceIntegrationJournal();
@@ -1475,7 +1477,7 @@ public sealed partial class AgentOrchestratorTests : IDisposable
             patchJudge ?? new FakePatchJudge(),
             reviewer,
             indexer,
-            new InMemoryProjectMemory(),
+            projectMemory ?? new InMemoryProjectMemory(),
             conversationMemory ?? new InMemoryConversationMemory(),
             validator,
             workspaceManager ?? new TestWorkspaceManager(new WorkspaceManager(options)),

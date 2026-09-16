@@ -199,8 +199,9 @@ public sealed class AgentOrchestrator(
                 ? await workspaceManager.CreateIsolatedWorkspaceAsync(result.RunId, projectPath, cancellationToken)
                 : await workspaceManager.AcquireIsolatedWorkspaceAsync(executionContext, projectPath, cancellationToken);
 
-            var index = await indexer.BuildIndexAsync(workspace.RootPath, cancellationToken);
-            await projectMemory.SetAsync(projectPath, index, cancellationToken);
+            var index = OrchestrationProjectIndexSnapshot.Capture(
+                await indexer.BuildIndexAsync(workspace.RootPath, cancellationToken));
+            await projectMemory.SetAsync(projectPath, OrchestrationProjectIndexSnapshot.Capture(index), cancellationToken);
             await ReportAsync(progressReporter, result.RunId, AgentRunStatus.Planning, "project.indexed",
                 $"项目索引完成：{index.Files.Count} 文件、{index.Symbols.Count} 符号、{index.SymbolReferences.Count} 引用、{index.CallGraph.Count} 调用边、{index.Projects.Count} 项目。", cancellationToken);
             // Durable planner replay must see the same pre-run conversation snapshot. Entries written by
@@ -211,7 +212,7 @@ public sealed class AgentOrchestrator(
                 .Where(entry => entry.RunId != result.RunId)
                 .ToArray();
 
-            var suppliedPlan = await planner.CreatePlanAsync(new PlannerContext(input.Task, index, history, result.ConversationId), cancellationToken);
+            var suppliedPlan = await planner.CreatePlanAsync(new PlannerContext(input.Task, OrchestrationProjectIndexSnapshot.Capture(index), history, result.ConversationId), cancellationToken);
             var removedValidationSteps = NormalizePlan(suppliedPlan, index);
             // Preserve normalization-before-limits and reject oversized authority before copying.
             ValidatePlan(suppliedPlan, policy, allowEmptyPlan: removedValidationSteps.Count > 0);
@@ -242,7 +243,8 @@ public sealed class AgentOrchestrator(
                 result.Status = AgentRunStatus.Developing;
                 await ReportAsync(progressReporter, result.RunId, AgentRunStatus.Developing, "development.batch.started",
                     $"开始并行执行 {ready.Length} 个工作项：{string.Join(", ", ready.Select(x => x.Title))}", cancellationToken);
-                var currentIndex = await indexer.BuildIndexAsync(workspace.RootPath, cancellationToken);
+                var currentIndex = OrchestrationProjectIndexSnapshot.Capture(
+                    await indexer.BuildIndexAsync(workspace.RootPath, cancellationToken));
                 var executions = await Task.WhenAll(ready.Select(step => ExecuteWorkItemAsync(
                     input.Task, plan, step, currentIndex, workspace, result, progressReporter,
                     developerCandidateCount, policy, cancellationToken)));
@@ -290,7 +292,8 @@ public sealed class AgentOrchestrator(
             {
                 result.BuildFixIterations++;
                 var feedback = BuildValidationFeedback(result.Validation, policy.MaxValidationFeedbackCharacters);
-                var repairIndex = await indexer.BuildIndexAsync(workspace.RootPath, cancellationToken);
+                var repairIndex = OrchestrationProjectIndexSnapshot.Capture(
+                    await indexer.BuildIndexAsync(workspace.RootPath, cancellationToken));
                 var repairAllowedPaths = BuildRepairAllowedPaths(plan, repairIndex, result, feedback);
                 var repairStep = new TaskStep
                 {
@@ -803,7 +806,8 @@ public sealed class AgentOrchestrator(
             var reviewView = OrchestrationPlanSnapshot.CreateAgentView(plan, step);
             var reviewPatchView = OrchestrationArtifactSnapshot.CapturePatch(patch);
             var suppliedReview = await reviewer.ReviewAsync(
-                new ReviewerContext(requirement, reviewView.Plan, reviewView.WorkItem, reviewPatchView, index, reviewHistory), cancellationToken);
+                new ReviewerContext(requirement, reviewView.Plan, reviewView.WorkItem, reviewPatchView,
+                    OrchestrationProjectIndexSnapshot.Capture(index), reviewHistory), cancellationToken);
             OrchestrationArtifactSnapshot.EnsurePatchUnchanged(patch, reviewPatchView);
             review = OrchestrationArtifactSnapshot.CaptureReview(suppliedReview)!;
             run.ReviewIterations++;
@@ -902,7 +906,7 @@ public sealed class AgentOrchestrator(
                 var judgeView = OrchestrationPlanSnapshot.CreateAgentView(plan, step);
                 judgeCandidates = OrchestrationArtifactSnapshot.CreateCandidateViews(validCandidates);
                 decision = await patchJudge.SelectBestAsync(new PatchJudgeContext(
-                    requirement, judgeView.Plan, judgeView.WorkItem, index, judgeCandidates,
+                    requirement, judgeView.Plan, judgeView.WorkItem, OrchestrationProjectIndexSnapshot.Capture(index), judgeCandidates,
                     OrchestrationArtifactSnapshot.CaptureReview(previousReview), validationFeedback, judgeHistory), cancellationToken);
                 OrchestrationArtifactSnapshot.EnsureCandidatesUnchanged(validCandidates, judgeCandidates);
                 var selectedCandidateId = decision.SelectedCandidateId;
@@ -983,7 +987,7 @@ public sealed class AgentOrchestrator(
             var developerContext = new DeveloperContext(
                 developerView.WorkItem,
                 developerView.Plan,
-                index,
+                OrchestrationProjectIndexSnapshot.Capture(index),
                 OrchestrationArtifactSnapshot.CaptureReview(previousReview),
                 validationFeedback,
                 candidateId,

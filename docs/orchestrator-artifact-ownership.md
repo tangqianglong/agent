@@ -184,8 +184,9 @@ No archive scan/cleanup or checkout/Git-metadata deletion was attempted. The
 10,000,000,000-byte cleanup trigger remains, but archive compliance and GitHub-only
 retention are NOT proved. Prior cleanup denials do not authorize alternate retries.
 
-Next inspect ProjectIndex ownership/admission across collaborators, or another
-bounded uncompleted gap; freeze one coherent repair rather than replay these tests.
+Round 707 now owns ProjectIndex across the three indexer returns and gives separate
+views to memory and agents; see orchestrator-project-index-ownership.md. Session-internal
+tool/index authority remains a separate gap; do not relabel this as full tool isolation.
 Historical full-suite TLS failures/skips, operator/catalog failures, unadopted worker/
 lease changes, external material rotation and real GitHub/Azure/Kubernetes/SQL/OIDC/
 Sigstore/GHCR/KMS acceptance remain unresolved. Do not relabel older terminal failed
