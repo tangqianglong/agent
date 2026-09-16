@@ -111,7 +111,12 @@ public sealed class ProjectIndexer : IProjectIndexer
             }, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
 
-        var results = index.Files.Select(file =>
+        // Retain only final-result candidates; discarded files need no snippet or display strings.
+        // The reversed priority makes the worst retained candidate the heap root.
+        var candidates = new PriorityQueue<(ProjectFileEntry File, ProjectSymbolEntry[] Symbols), SearchPriority>(
+            limit, SearchWorstFirstComparer);
+        var ordinal = 0;
+        foreach (var file in index.Files)
         {
             cancellationToken.ThrowIfCancellationRequested();
             symbolsByFile.TryGetValue(file.RelativePath, out var symbols);
@@ -126,37 +131,64 @@ public sealed class ProjectIndexer : IProjectIndexer
                 symbols.Sum(symbol => ScoreSymbol(symbol, term)) +
                 references.Count(reference => reference.TargetQualifiedName.Contains(term, StringComparison.OrdinalIgnoreCase)) * 2);
 
-            var firstTextMatch = terms.Select(term => file.Content.IndexOf(term, StringComparison.OrdinalIgnoreCase))
-                .Where(position => position >= 0)
-                .DefaultIfEmpty(0)
-                .Min();
-            var start = Math.Max(0, firstTextMatch - 200);
-            var length = Math.Min(800, file.Content.Length - start);
-            var matchedSymbols = symbols
-                .Where(symbol => terms.Any(term => SymbolContains(symbol, term)))
-                .OrderByDescending(symbol => terms.Sum(term => ScoreSymbol(symbol, term)))
-                .Select(symbol => $"{symbol.Kind} {symbol.QualifiedName} (line {symbol.Line})")
-                .Distinct(StringComparer.Ordinal)
-                .Take(12)
-                .ToList();
-
-            return new ProjectSearchResult
+            var score = textScore + semanticScore;
+            if (score > 0)
             {
-                RelativePath = file.RelativePath,
-                Score = textScore + semanticScore,
-                Snippet = length > 0 ? file.Content.Substring(start, length) : string.Empty,
-                MatchedSymbols = matchedSymbols
-            };
-        })
-            .Where(result => result.Score > 0)
-            .OrderByDescending(result => result.Score)
-            .ThenBy(result => result.RelativePath, StringComparer.OrdinalIgnoreCase)
-            .Take(limit)
+                var priority = new SearchPriority(score, file.RelativePath, ordinal);
+                if (candidates.Count < limit) candidates.Enqueue((file, symbols), priority);
+                else candidates.EnqueueDequeue((file, symbols), priority);
+            }
+            ordinal++;
+        }
+
+        var results = candidates.UnorderedItems
+            .OrderByDescending(item => item.Priority.Score)
+            .ThenBy(item => item.Priority.RelativePath, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(item => item.Priority.Ordinal)
+            .Select(item =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var file = item.Element.File;
+                var symbols = item.Element.Symbols;
+                var firstTextMatch = terms.Select(term => file.Content.IndexOf(term, StringComparison.OrdinalIgnoreCase))
+                    .Where(position => position >= 0)
+                    .DefaultIfEmpty(0)
+                    .Min();
+                var start = Math.Max(0, firstTextMatch - 200);
+                var length = Math.Min(800, file.Content.Length - start);
+                var matchedSymbols = symbols
+                    .Where(symbol => terms.Any(term => SymbolContains(symbol, term)))
+                    .OrderByDescending(symbol => terms.Sum(term => ScoreSymbol(symbol, term)))
+                    .Select(symbol => $"{symbol.Kind} {symbol.QualifiedName} (line {symbol.Line})")
+                    .Distinct(StringComparer.Ordinal)
+                    .Take(12)
+                    .ToList();
+
+                return new ProjectSearchResult
+                {
+                    RelativePath = file.RelativePath,
+                    Score = item.Priority.Score,
+                    Snippet = length > 0 ? file.Content.Substring(start, length) : string.Empty,
+                    MatchedSymbols = matchedSymbols
+                };
+            })
             .ToArray();
 
         cancellationToken.ThrowIfCancellationRequested();
         return Task.FromResult<IReadOnlyList<ProjectSearchResult>>(results);
     }
+
+    private readonly record struct SearchPriority(int Score, string RelativePath, int Ordinal);
+
+    private static readonly IComparer<SearchPriority> SearchWorstFirstComparer =
+        Comparer<SearchPriority>.Create(static (left, right) =>
+        {
+            var score = left.Score.CompareTo(right.Score);
+            if (score != 0) return score;
+            var path = StringComparer.OrdinalIgnoreCase.Compare(right.RelativePath, left.RelativePath);
+            // LINQ ranking was stable even when paths differ only by case; the heap is not.
+            return path != 0 ? path : right.Ordinal.CompareTo(left.Ordinal);
+        });
 
     private static int ScoreSymbol(ProjectSymbolEntry symbol, string term)
     {
