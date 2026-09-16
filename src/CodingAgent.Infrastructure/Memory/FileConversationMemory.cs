@@ -42,7 +42,7 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
     {
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentNullException.ThrowIfNull(entry);
-        ValidateEntry(entry);
+        entry = SnapshotAndValidateEntry(entry);
         if (idempotency is null)
             return new ConversationWriteResult(
                 await AddAsync(owner, entry, cancellationToken),
@@ -92,7 +92,7 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
     {
         ArgumentNullException.ThrowIfNull(owner);
         ArgumentNullException.ThrowIfNull(entry);
-        ValidateEntry(entry);
+        entry = SnapshotAndValidateEntry(entry);
 
         var key = new ConversationKey(owner, entry.ConversationId);
         var gate = await AcquireLockAsync(_locks, key, cancellationToken);
@@ -264,14 +264,29 @@ public sealed class FileConversationMemory(string storagePath, ILogger<FileConve
         }
     }
 
-    private static void ValidateEntry(ConversationEntry entry)
+    private static ConversationEntry SnapshotAndValidateEntry(ConversationEntry entry)
     {
+        // Capture caller-owned values before validation, lock waits or asynchronous file I/O.
+        // Normalization, assigned metadata and replay identity belong only to this owned copy.
+        entry = new ConversationEntry
+        {
+            Id = entry.Id,
+            ConversationId = entry.ConversationId,
+            RunId = entry.RunId,
+            Sequence = entry.Sequence,
+            Type = entry.Type,
+            Role = entry.Role,
+            RecipientRole = entry.RecipientRole,
+            Content = entry.Content,
+            Timestamp = entry.Timestamp
+        };
         if (entry.ConversationId == Guid.Empty) entry.ConversationId = entry.RunId;
         if (entry.ConversationId == Guid.Empty) throw new ArgumentException("ConversationId 不能为空。", nameof(entry));
         if (entry.Id == Guid.Empty) throw new ArgumentException("Id 不能为空。", nameof(entry));
         if (string.IsNullOrWhiteSpace(entry.Role)) throw new ArgumentException("Role 不能为空。", nameof(entry));
         if (string.IsNullOrWhiteSpace(entry.Content)) throw new ArgumentException("Content 不能为空。", nameof(entry));
         if (!Enum.IsDefined(entry.Type)) throw new ArgumentException("Type 不受支持。", nameof(entry));
+        return entry;
     }
     private static void EnsureSameLogicalEntry(ConversationEntry existing, ConversationEntry requested)
     {
