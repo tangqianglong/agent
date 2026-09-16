@@ -1248,25 +1248,61 @@ public sealed class AgentOrchestrator(
             return [];
         }
 
-        IReadOnlyList<string> Resolve(string dependencyId, HashSet<string> visiting)
+        // Cache only for this normalization. Shared removed DAGs must not be expanded once
+        // per path; terminal strings/order are properties of the removed node's own edges.
+        var resolvedRemoved = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
+        IReadOnlyList<string> Resolve(string dependencyId)
         {
             if (!removed.TryGetValue(dependencyId, out var removedStep))
                 return [dependencyId];
-            if (!visiting.Add(dependencyId))
-                throw new InvalidOperationException("TaskPlan 被移除的冗余步骤包含循环依赖。");
+            if (resolvedRemoved.TryGetValue(dependencyId, out var cached))
+                return cached;
 
-            var resolved = removedStep.Dependencies
-                .SelectMany(x => Resolve(x, visiting))
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-            visiting.Remove(dependencyId);
-            return resolved;
+            // Explicit postorder traversal avoids consuming one call frame per removed node.
+            var visiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { removedStep.Id };
+            var pending = new Stack<(TaskStep Step, int NextDependency)>();
+            pending.Push((removedStep, 0));
+            while (pending.TryPop(out var frame))
+            {
+                var (current, nextDependency) = frame;
+                if (nextDependency < current.Dependencies.Count)
+                {
+                    pending.Push((current, nextDependency + 1));
+                    var childId = current.Dependencies[nextDependency];
+                    if (removed.TryGetValue(childId, out var child) && !resolvedRemoved.ContainsKey(childId))
+                    {
+                        if (!visiting.Add(child.Id))
+                            throw new InvalidOperationException("TaskPlan 被移除的冗余步骤包含循环依赖。");
+                        pending.Push((child, 0));
+                    }
+                    continue;
+                }
+
+                var terminals = new List<string>();
+                var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var childId in current.Dependencies)
+                {
+                    if (removed.ContainsKey(childId))
+                    {
+                        foreach (var terminal in resolvedRemoved[childId])
+                            if (seen.Add(terminal)) terminals.Add(terminal);
+                    }
+                    else if (seen.Add(childId))
+                    {
+                        // Preserve the original edge spelling, not the retained node's ID.
+                        terminals.Add(childId);
+                    }
+                }
+                resolvedRemoved.Add(current.Id, terminals.ToArray());
+                visiting.Remove(current.Id);
+            }
+            return resolvedRemoved[dependencyId];
         }
 
         foreach (var step in plan.Steps.Where(x => !removed.ContainsKey(x.Id)))
         {
             step.Dependencies = step.Dependencies
-                .SelectMany(x => Resolve(x, new HashSet<string>(StringComparer.OrdinalIgnoreCase)))
+                .SelectMany(Resolve)
                 .Where(x => !x.Equals(step.Id, StringComparison.OrdinalIgnoreCase))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToList();
