@@ -164,9 +164,9 @@ created. Existing build/cache/scratch locations were reused and can change durin
 validation. The round-700 seal is not current HEAD and was not refreshed/relabelled.
 This source document is a summary, not a sealed raw-evidence bundle.
 
-Next inspect selected patch ownership across candidate validation, Judge/Reviewer
-callbacks and application, and returned review-decision ownership; choose and freeze
-one coherent successor repair. Do not redo plan/request/run-policy capture. Existing
+Successor: round 706 adopts patch/candidate/review/score ownership at the agent
+boundaries; see docs/orchestrator-artifact-ownership.md for the separate frozen
+regressions, changed rejected-payload diagnostics and limitations. Do not redo plan/request/run-policy capture. Existing
 full-suite TLS failures/skips, operator/catalog failures, unadopted worker/lease
 changes, external material rotation and real GitHub/Azure/Kubernetes/SQL/OIDC/
 Sigstore/GHCR/KMS acceptance remain unresolved. Previous terminal CI runs were not

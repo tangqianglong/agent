@@ -801,8 +801,11 @@ public sealed class AgentOrchestrator(
                 step.Id, "ReviewerAgent", attempt);
             var reviewHistory = await conversationMemory.GetAsync(run.ResourceOwner, run.ConversationId, cancellationToken);
             var reviewView = OrchestrationPlanSnapshot.CreateAgentView(plan, step);
-            review = await reviewer.ReviewAsync(
-                new ReviewerContext(requirement, reviewView.Plan, reviewView.WorkItem, patch, index, reviewHistory), cancellationToken);
+            var reviewPatchView = OrchestrationArtifactSnapshot.CapturePatch(patch);
+            var suppliedReview = await reviewer.ReviewAsync(
+                new ReviewerContext(requirement, reviewView.Plan, reviewView.WorkItem, reviewPatchView, index, reviewHistory), cancellationToken);
+            OrchestrationArtifactSnapshot.EnsurePatchUnchanged(patch, reviewPatchView);
+            review = OrchestrationArtifactSnapshot.CaptureReview(suppliedReview)!;
             run.ReviewIterations++;
             lock (run.Reviews)
                 run.Reviews.Add(review);
@@ -892,19 +895,29 @@ public sealed class AgentOrchestrator(
             await ReportAsync(progressReporter, run.RunId, AgentRunStatus.Developing, "patch.judge.started",
                 $"PatchJudgeAgent 正在评估 {validCandidates.Length} 个有效候选。", cancellationToken,
                 step.Id, "PatchJudgeAgent", attempt);
+            PatchCandidate[]? judgeCandidates = null;
             try
             {
                 var judgeHistory = await conversationMemory.GetAsync(run.ResourceOwner, run.ConversationId, cancellationToken);
                 var judgeView = OrchestrationPlanSnapshot.CreateAgentView(plan, step);
+                judgeCandidates = OrchestrationArtifactSnapshot.CreateCandidateViews(validCandidates);
                 decision = await patchJudge.SelectBestAsync(new PatchJudgeContext(
-                    requirement, judgeView.Plan, judgeView.WorkItem, index, validCandidates, previousReview, validationFeedback, judgeHistory), cancellationToken);
+                    requirement, judgeView.Plan, judgeView.WorkItem, index, judgeCandidates,
+                    OrchestrationArtifactSnapshot.CaptureReview(previousReview), validationFeedback, judgeHistory), cancellationToken);
+                OrchestrationArtifactSnapshot.EnsureCandidatesUnchanged(validCandidates, judgeCandidates);
+                var selectedCandidateId = decision.SelectedCandidateId;
                 selectedCandidate = validCandidates.FirstOrDefault(candidate =>
-                    candidate.CandidateId.Equals(decision.SelectedCandidateId, StringComparison.Ordinal))
-                    ?? throw new InvalidOperationException($"PatchJudge 返回了未知候选 ID：{decision.SelectedCandidateId}");
+                    candidate.CandidateId.Equals(selectedCandidateId, StringComparison.Ordinal))
+                    ?? throw new InvalidOperationException($"PatchJudge 返回了未知候选 ID：{selectedCandidateId}");
                 summary = decision.Summary;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException and not DurableOperationException)
+            catch (Exception ex) when (ex is not OperationCanceledException and not DurableOperationException
+                and not OrchestrationArtifactIntegrityException)
             {
+                // Also reject edits made before an ordinary Judge failure. Never mask cancellation
+                // or durable integrity/deadline exceptions with a check in finally.
+                if (judgeCandidates is not null)
+                    OrchestrationArtifactSnapshot.EnsureCandidatesUnchanged(validCandidates, judgeCandidates);
                 usedFallback = true;
                 selectedCandidate = validCandidates[0];
                 summary = $"PatchJudge 不可用，已使用确定性评分回退：{ex.Message}";
@@ -925,7 +938,7 @@ public sealed class AgentOrchestrator(
             Scores = decision?.Scores
                 .Where(score => knownIds.Contains(score.CandidateId))
                 .GroupBy(score => score.CandidateId, StringComparer.Ordinal)
-                .Select(group => group.First())
+                .Select(group => OrchestrationArtifactSnapshot.CaptureScore(group.First()))
                 .ToList() ?? []
         };
         lock (run.PatchSelections)
@@ -971,7 +984,7 @@ public sealed class AgentOrchestrator(
                 developerView.WorkItem,
                 developerView.Plan,
                 index,
-                previousReview,
+                OrchestrationArtifactSnapshot.CaptureReview(previousReview),
                 validationFeedback,
                 candidateId,
                 strategy,
@@ -979,10 +992,15 @@ public sealed class AgentOrchestrator(
                 sharedHistory,
                 commandWorkspace,
                 owner);
-            candidate.Patch = developer is IDeveloperSessionRunner sessionRunner
+            var suppliedPatch = developer is IDeveloperSessionRunner sessionRunner
                 ? await sessionRunner.RunSessionAsync(developerContext, runId, progressReporter, cancellationToken)
                 : await developer.CreatePatchAsync(developerContext, cancellationToken);
-            ValidatePatch(step, candidate.Patch, index, policy);
+            // Apply existing admission limits before allocating a copy. Rejected candidates keep
+            // their diagnostics and default empty patch, never an unvalidated producer-owned graph.
+            ValidatePatch(step, suppliedPatch, index, policy);
+            var ownedPatch = OrchestrationArtifactSnapshot.CapturePatch(suppliedPatch);
+            ValidatePatch(step, ownedPatch, index, policy);
+            candidate.Patch = ownedPatch;
             candidate.IsValid = true;
             candidate.DeterministicScore = ScoreCandidate(step, candidate.Patch);
             await ReportAsync(progressReporter, runId, AgentRunStatus.Developing, "patch.candidate.created",
