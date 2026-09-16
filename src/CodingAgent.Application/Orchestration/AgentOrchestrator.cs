@@ -1235,6 +1235,10 @@ public sealed class AgentOrchestrator(
                 throw new InvalidOperationException("TaskPlan 包含空或重复的任务 Id。");
         }
 
+        // Validate the complete supplied graph before erasing or rewiring any node. Otherwise
+        // disconnected invalid validation steps, or cycles through removed steps, can disappear.
+        ValidateDependencyGraph(byId);
+
         var removed = plan.Steps
             .Where(step => IsDeterministicValidationStep(step) || IsRedundantArchitectStep(step, plan.Steps))
             .ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
@@ -1404,21 +1408,33 @@ public sealed class AgentOrchestrator(
                 throw new InvalidOperationException($"任务 {step.Id} 包含重复依赖。");
         }
 
-        var allIds = plan.Steps.Select(x => x.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var missing = plan.Steps.SelectMany(x => x.Dependencies).FirstOrDefault(x => !allIds.Contains(x));
-        if (missing is not null) throw new InvalidOperationException($"TaskPlan 引用了不存在的依赖：{missing}");
+        ValidateDependencyGraph(plan.Steps.ToDictionary(step => step.Id, StringComparer.OrdinalIgnoreCase));
+    }
 
-        // Kahn 算法检测 DAG 环。
-        var indegree = plan.Steps.ToDictionary(x => x.Id, x => x.Dependencies.Count, StringComparer.OrdinalIgnoreCase);
-        var queue = new Queue<string>(indegree.Where(x => x.Value == 0).Select(x => x.Key));
+    private static void ValidateDependencyGraph(IReadOnlyDictionary<string, TaskStep> byId)
+    {
+        var indegree = byId.ToDictionary(pair => pair.Key, pair => pair.Value.Dependencies.Count, StringComparer.OrdinalIgnoreCase);
+        var dependents = byId.ToDictionary(pair => pair.Key, _ => new List<string>(), StringComparer.OrdinalIgnoreCase);
+        foreach (var step in byId.Values)
+        foreach (var dependency in step.Dependencies)
+        {
+            if (dependency is null || !dependents.TryGetValue(dependency, out var successors))
+                throw new InvalidOperationException($"TaskPlan 引用了不存在的依赖：{dependency}");
+            // Raw removable paths may contain repeated edges. Keep their multiplicity aligned
+            // with indegree; normalization still deduplicates them under the existing policy.
+            successors.Add(step.Id);
+        }
+
+        // Visit each node and edge once instead of rescanning every dependency for each node.
+        var queue = new Queue<string>(indegree.Where(pair => pair.Value == 0).Select(pair => pair.Key));
         var visited = 0;
         while (queue.TryDequeue(out var id))
         {
             visited++;
-            foreach (var dependent in plan.Steps.Where(x => x.Dependencies.Contains(id, StringComparer.OrdinalIgnoreCase)))
-                if (--indegree[dependent.Id] == 0) queue.Enqueue(dependent.Id);
+            foreach (var dependent in dependents[id])
+                if (--indegree[dependent] == 0) queue.Enqueue(dependent);
         }
-        if (visited != plan.Steps.Count) throw new InvalidOperationException("TaskPlan 包含循环依赖。");
+        if (visited != byId.Count) throw new InvalidOperationException("TaskPlan 包含循环依赖。");
     }
 
     private static void ValidatePatch(TaskStep step, CodePatch patch, ProjectIndex index, RunPolicy policy)
