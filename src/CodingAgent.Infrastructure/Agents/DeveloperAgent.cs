@@ -121,13 +121,14 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
         var chars = 0; var included = new List<ProjectFileEntry>();
         foreach (var file in relevantFiles)
         {
-            var block = $"\n--- FILE {file.RelativePath} SHA256={file.ContentHash} ---\n{file.Content}\n--- END FILE ---\n";
-            if ((long)chars + block.Length > Math.Max(1, limits.MaxDeveloperContextCharacters))
+            if (!AgentPromptBudget.TryAppendSectionFragments(prompt, ref chars, limits.MaxDeveloperContextCharacters,
+                    "\n--- FILE ", file.RelativePath, " SHA256=", file.ContentHash,
+                    " ---\n", file.Content, "\n--- END FILE ---\n"))
             {
                 if (targets.Contains(NormalizePath(file.RelativePath))) throw new InvalidOperationException($"Developer 目标文件 {file.RelativePath} 无法纳入 {Math.Max(1, limits.MaxDeveloperContextCharacters)} 字符的上下文硬上限。");
                 continue;
             }
-            prompt.Append(block); chars += block.Length; included.Add(file);
+            included.Add(file);
         }
         prompt.AppendLine("语义依赖上下文：").AppendLine(ProjectSemanticContextFormatter.FormatForFiles(context.ProjectIndex, included.Select(x => x.RelativePath), maxCharacters: Math.Max(1, limits.MaxAgentPromptCharacters)));
         return await _client.CompleteAsync<CodePatch>(

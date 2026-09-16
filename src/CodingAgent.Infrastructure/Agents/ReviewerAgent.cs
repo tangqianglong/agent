@@ -76,8 +76,9 @@ severity: Info/Low/Medium/High/Critical。category: Correctness/Security/Perform
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var file in context.ProjectIndex.Files.Where(file => targetPaths.Contains(file.RelativePath.Replace('\\', '/'))))
         {
-            var block = $"\n--- CURRENT TARGET {file.RelativePath} SHA256={file.ContentHash} ---\n{file.Content}\n--- END CURRENT TARGET ---\n";
-            if (!AgentPromptBudget.TryAppend(prompt, block, limits.MaxAgentPromptCharacters)) break;
+            if (!AgentPromptBudget.TryAppendFragments(prompt, limits.MaxAgentPromptCharacters,
+                    "\n--- CURRENT TARGET ", file.RelativePath, " SHA256=", file.ContentHash,
+                    " ---\n", file.Content, "\n--- END CURRENT TARGET ---\n")) break;
         }
         prompt.AppendLine("\n补丁涉及文件的既有语义关系：")
             .AppendLine(ProjectSemanticContextFormatter.FormatForFiles(

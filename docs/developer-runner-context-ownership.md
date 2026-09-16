@@ -198,3 +198,11 @@ cleanup was attempted. The 10,000,000,000-byte cleanup threshold is not attested
 satisfied: inherited archive size is stale and prior scan/cleanup denial is not retried.
 The working checkout remains, so GitHub-only retention is incomplete. Full goal remains
 ACTIVE with meaningful local progress, not overall blocked/completed or production accepted.
+
+## Successor: file-block materialization (721)
+
+Round 721 is documented in agent-prompt-file-materialization.md. It preflights indexed
+file fragments before copying in Planner, Reviewer and legacy Developer, without changing
+this invocation-context snapshot or Replay identity. Its 50 frozen cases and expanded
+4766-unit plus 11-local-integration selection passed. These resource-boundary results do
+not attest whole-process memory, the full test suite or live production acceptance.

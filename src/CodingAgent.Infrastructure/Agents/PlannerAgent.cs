@@ -51,16 +51,16 @@ status 使用 Pending。
             .AppendLine("\n项目文件：");
         foreach (var file in context.ProjectIndex.Files.Take(Math.Max(0, limits.MaxPlannerFileEntries)))
         {
-            var entry = $"- {file.RelativePath} | sha256={file.ContentHash} | size={file.Size}{Environment.NewLine}";
-            if (!AgentPromptBudget.TryAppend(prompt, entry, limits.MaxAgentPromptCharacters)) break;
+            if (!AgentPromptBudget.TryAppendFragments(prompt, limits.MaxAgentPromptCharacters,
+                    "- ", file.RelativePath, " | sha256=", file.ContentHash, " | size=", file.Size.ToString(), Environment.NewLine)) break;
         }
 
         foreach (var file in context.ProjectIndex.Files.Where(item =>
                      item.RelativePath.Contains("README", StringComparison.OrdinalIgnoreCase) ||
                      item.Extension is ".csproj" or ".sln" or ".slnx" or ".props").Take(40))
         {
-            var block = $"\n--- {file.RelativePath} ---\n{file.Content}{Environment.NewLine}";
-            AgentPromptBudget.TryAppend(prompt, block, limits.MaxAgentPromptCharacters);
+            AgentPromptBudget.TryAppendFragments(prompt, limits.MaxAgentPromptCharacters,
+                "\n--- ", file.RelativePath, " ---\n", file.Content, Environment.NewLine);
         }
 
         var userPrompt = AgentPromptBudget.Build(prompt, "Planner", limits.MaxAgentPromptCharacters);
