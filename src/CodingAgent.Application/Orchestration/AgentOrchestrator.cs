@@ -888,15 +888,19 @@ public sealed class AgentOrchestrator(
         RunPolicy policy,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         await ReportAsync(progressReporter, run.RunId, AgentRunStatus.Developing, "patch.candidates.started",
             $"并行生成 {candidateCount} 个 Developer 候选方案：{step.Title}", cancellationToken,
             step.Id, step.RequiredRole, attempt);
+        cancellationToken.ThrowIfCancellationRequested();
 
         var candidateTasks = Enumerable.Range(0, candidateCount)
             .Select(indexOfCandidate => GenerateCandidateAsync(
                 plan, step, index, workspace, previousReview, validationFeedback, attempt, indexOfCandidate,
                 run.RunId, run.ConversationId, run.ResourceOwner, progressReporter, policy, cancellationToken));
+        // Drain every started candidate; cancellation must not abandon in-flight collaborators.
         var candidates = await Task.WhenAll(candidateTasks);
+        cancellationToken.ThrowIfCancellationRequested();
         var validCandidates = candidates
             .Where(candidate => candidate.IsValid)
             .OrderByDescending(candidate => candidate.DeterministicScore)
@@ -925,15 +929,18 @@ public sealed class AgentOrchestrator(
             await ReportAsync(progressReporter, run.RunId, AgentRunStatus.Developing, "patch.judge.started",
                 $"PatchJudgeAgent 正在评估 {validCandidates.Length} 个有效候选。", cancellationToken,
                 step.Id, "PatchJudgeAgent", attempt);
+            cancellationToken.ThrowIfCancellationRequested();
             PatchCandidate[]? judgeCandidates = null;
             try
             {
                 var judgeHistory = await conversationMemory.GetAsync(run.ResourceOwner, run.ConversationId, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 var judgeView = OrchestrationPlanSnapshot.CreateAgentView(plan, step);
                 judgeCandidates = OrchestrationArtifactSnapshot.CreateCandidateViews(validCandidates);
                 decision = await patchJudge.SelectBestAsync(new PatchJudgeContext(
                     requirement, judgeView.Plan, judgeView.WorkItem, OrchestrationProjectIndexSnapshot.Capture(index), judgeCandidates,
                     OrchestrationArtifactSnapshot.CaptureReview(previousReview), validationFeedback, judgeHistory), cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 OrchestrationArtifactSnapshot.EnsureCandidatesUnchanged(validCandidates, judgeCandidates);
                 var selectedCandidateId = decision.SelectedCandidateId;
                 selectedCandidate = validCandidates.FirstOrDefault(candidate =>
@@ -944,6 +951,8 @@ public sealed class AgentOrchestrator(
             catch (Exception ex) when (ex is not OperationCanceledException and not DurableOperationException
                 and not OrchestrationArtifactIntegrityException)
             {
+                // Do not turn cancelled late returns/failures into integrity checks or fallback.
+                cancellationToken.ThrowIfCancellationRequested();
                 // Also reject edits made before an ordinary Judge failure. Never mask cancellation
                 // or durable integrity/deadline exceptions with a check in finally.
                 if (judgeCandidates is not null)
@@ -956,6 +965,7 @@ public sealed class AgentOrchestrator(
             }
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         var knownIds = validCandidates.Select(candidate => candidate.CandidateId).ToHashSet(StringComparer.Ordinal);
         var selection = new PatchSelectionResult
         {
@@ -971,12 +981,14 @@ public sealed class AgentOrchestrator(
                 .Select(group => OrchestrationArtifactSnapshot.CaptureScore(group.First()))
                 .ToList() ?? []
         };
+        cancellationToken.ThrowIfCancellationRequested();
         lock (run.PatchSelections)
             run.PatchSelections.Add(selection);
 
         await ReportAsync(progressReporter, run.RunId, AgentRunStatus.Developing, "patch.selected",
             $"已选择候选 {selectedCandidate.CandidateId}（确定性评分 {selectedCandidate.DeterministicScore:F1}）{(usedFallback ? "，使用回退策略" : string.Empty)}。",
             cancellationToken, step.Id, "PatchJudgeAgent", attempt);
+        cancellationToken.ThrowIfCancellationRequested();
         return (selectedCandidate.Patch, selection);
     }
 
@@ -1001,7 +1013,9 @@ public sealed class AgentOrchestrator(
         var candidate = new PatchCandidate { CandidateId = candidateId, Strategy = strategy };
         try
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var sharedHistory = await conversationMemory.GetAsync(owner, conversationId, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             var developerNodeKey = LlmOperationContextFactory.DeveloperSessionAction(
                 step.Id,
                 candidateId,
@@ -1025,6 +1039,7 @@ public sealed class AgentOrchestrator(
             var suppliedPatch = developer is IDeveloperSessionRunner sessionRunner
                 ? await sessionRunner.RunSessionAsync(developerContext, runId, progressReporter, cancellationToken)
                 : await developer.CreatePatchAsync(developerContext, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             // Apply existing admission limits before allocating a copy. Rejected candidates keep
             // their diagnostics and default empty patch, never an unvalidated producer-owned graph.
             ValidatePatch(step, suppliedPatch, index, policy);
@@ -1039,12 +1054,14 @@ public sealed class AgentOrchestrator(
         }
         catch (Exception ex) when (ex is not OperationCanceledException and not DurableOperationException and not DurableOperationException)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             candidate.ValidationErrors.Add(ex.Message);
             await ReportAsync(progressReporter, runId, AgentRunStatus.Developing, "patch.candidate.rejected",
                 $"候选 {candidateId} 被安全验证拒绝：{ex.Message}", cancellationToken,
                 step.Id, step.RequiredRole, attempt, false);
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return candidate;
     }
 
