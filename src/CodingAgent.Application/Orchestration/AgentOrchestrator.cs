@@ -1249,8 +1249,11 @@ public sealed class AgentOrchestrator(
         // disconnected invalid validation steps, or cycles through removed steps, can disappear.
         ValidateDependencyGraph(byId);
 
+        // Share only already-visited candidate target prefixes for this call. Keep the
+        // original candidate ordering and early-match behavior, including malformed tails.
+        var candidateTargets = new OrchestrationPlanTargetLookup(NormalizePlanPath);
         var removed = plan.Steps
-            .Where(step => IsDeterministicValidationStep(step) || IsRedundantArchitectStep(step, plan.Steps))
+            .Where(step => IsDeterministicValidationStep(step) || IsRedundantArchitectStep(step, plan.Steps, candidateTargets))
             .ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
         if (removed.Count == 0)
         {
@@ -1384,7 +1387,8 @@ public sealed class AgentOrchestrator(
     /// Architect 可以独立修改 ADR、接口或项目结构，但不能先修改一个文件，再让开发角色重复负责同一文件。
     /// 后一种计划会导致后续角色没有可生成的差异，因此在执行前移除并重连依赖。
     /// </summary>
-    private static bool IsRedundantArchitectStep(TaskStep step, IReadOnlyCollection<TaskStep> allSteps)
+    private static bool IsRedundantArchitectStep(TaskStep step, IReadOnlyCollection<TaskStep> allSteps,
+        OrchestrationPlanTargetLookup candidateTargets)
     {
         if (!step.RequiredRole.Equals("Architect", StringComparison.OrdinalIgnoreCase) || step.TargetFiles.Count == 0)
             return false;
@@ -1397,7 +1401,7 @@ public sealed class AgentOrchestrator(
             !ReferenceEquals(candidate, step) &&
             !candidate.RequiredRole.Equals("Architect", StringComparison.OrdinalIgnoreCase) &&
             candidate.Dependencies.Contains(step.Id, StringComparer.OrdinalIgnoreCase) &&
-            candidate.TargetFiles.Select(NormalizePlanPath).Any(architectTargets.Contains));
+            candidateTargets.Overlaps(candidate, architectTargets));
     }
 
     private static string NormalizePlanPath(string path) => path.Replace('\\', '/').Trim();
