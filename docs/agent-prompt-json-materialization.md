@@ -197,3 +197,11 @@ checkout, backup, new archive/tool root, new task or subagent is introduced. Pri
 are not retried. The 10,000,000,000-byte cleanup threshold is not attested satisfied; the
 inherited archive size is stale. The working checkout remains, so GitHub-only retention
 is incomplete. The full goal remains ACTIVE, not complete or blocked.
+
+## Successor: specialist review-result ownership
+
+Round 724 closes a separate panel approval/diagnostic custody gap: later client callbacks
+and returned DTO aliases must not rewrite a completed specialist result. See
+reviewer-result-ownership.md for the frozen real-entry-point RED/GREEN evidence.
+The JSON/text/file budgets, Replay tuple and admission contracts above remain unchanged.
+This successor is not full-suite or live production acceptance.

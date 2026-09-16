@@ -111,11 +111,26 @@ severity: Info/Low/Medium/High/Critical。category: Correctness/Security/Perform
             BaseSystemPrompt + $"\n你的专家角色是 {specialist.Role}。{specialist.Focus}",
             prompt,
             cancellationToken);
-        // 角色名由系统而不是模型决定，确保审计记录稳定且不可被补丁内容伪造。
-        review.ReviewerRole = specialist.Role;
-        review.Issues ??= [];
-        return review;
+        // Own the completed result before later specialists or retained producer references
+        // can rewrite it. Role attribution belongs to the panel, not the client-owned DTO.
+        return CaptureSpecialistReview(review, specialist.Role);
     }
+
+    private static ReviewResult CaptureSpecialistReview(ReviewResult review, string role) => new()
+    {
+        Approved = review.Approved,
+        ReviewerRole = role,
+        Summary = review.Summary,
+        Issues = review.Issues?.Select(issue => issue is null ? null! : new ReviewIssue
+        {
+            FilePath = issue.FilePath,
+            Line = issue.Line,
+            Severity = issue.Severity,
+            Category = issue.Category,
+            Problem = issue.Problem,
+            Suggestion = issue.Suggestion
+        }).ToList() ?? []
+    };
 
     private static ReviewResult MergeReviews(IReadOnlyList<ReviewResult> reviews)
     {
