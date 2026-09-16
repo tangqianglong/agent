@@ -12,6 +12,42 @@ internal static class AgentPromptBudget
         return builder.ToString();
     }
 
+    // Mandatory lines fail before copying any oversized fragment. Unlike optional file
+    // blocks, required text must never be silently dropped or truncated to fit a prompt.
+    public static StringBuilder AppendRequiredLine(
+        this StringBuilder builder, string role, int maxCharacters, params ReadOnlySpan<string?> fragments)
+    {
+        if (!TryMeasureFragments(fragments, builder.Length, maxCharacters, out var added) ||
+            (long)builder.Length + added + Environment.NewLine.Length > Math.Max(1, maxCharacters))
+            throw RequiredTextOverflow(role, maxCharacters);
+        AppendFragments(builder, fragments);
+        builder.AppendLine();
+        return builder;
+    }
+
+    public static StringBuilder AppendRequiredJoinedLine(
+        this StringBuilder builder, string role, int maxCharacters,
+        string prefix, string separator, IEnumerable<string?> values)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        // A join is consumed once, without a joined temporary or a second enumeration.
+        // Each append is bounded; a late failure may leave a partial line within the cap.
+        // The exception aborts this invocation, so that partial prompt is never dispatched.
+        if (!TryAppendFragments(builder, maxCharacters, prefix))
+            throw RequiredTextOverflow(role, maxCharacters);
+        var first = true;
+        foreach (var value in values)
+        {
+            if (!TryAppendFragments(builder, maxCharacters, first ? null : separator, value))
+                throw RequiredTextOverflow(role, maxCharacters);
+            first = false;
+        }
+        return builder.AppendRequiredLine(role, maxCharacters);
+    }
+
+    private static InvalidOperationException RequiredTextOverflow(string role, int maxCharacters) =>
+        new($"{role} Prompt 必需文本无法纳入 {Math.Max(1, maxCharacters)} 字符的硬上限。");
+
     // Preflight immutable fragments before copying. In particular, do not concatenate an
     // entire indexed file merely to discover that its optional block will be rejected.
     public static bool TryAppendFragments(StringBuilder builder, int maxCharacters, params ReadOnlySpan<string?> fragments)

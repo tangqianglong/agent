@@ -54,13 +54,13 @@ severity: Info/Low/Medium/High/Critical。category: Correctness/Security/Perform
             .Select(item => new { item.Id, item.Title, item.RequiredRole, item.AllowedPaths });
 
         var prompt = new StringBuilder()
-            .AppendLine($"用户需求：{context.Requirement}")
-            .AppendLine($"计划目标：{context.Plan.Goal}")
-            .AppendLine($"当前工作项：{context.WorkItem.Id} - {context.WorkItem.Title}")
-            .AppendLine($"当前工作项描述：{context.WorkItem.Description}")
-            .AppendLine($"当前工作项验收标准：{string.Join("；", context.WorkItem.AcceptanceCriteria)}")
-            .AppendLine($"当前工作项允许路径：{string.Join(", ", context.WorkItem.AllowedPaths)}")
-            .AppendLine("其他工作项（仅用于识别职责边界，不得要求当前补丁实现）：")
+            .AppendRequiredLine("Reviewer", limits.MaxAgentPromptCharacters, "用户需求：", context.Requirement)
+            .AppendRequiredLine("Reviewer", limits.MaxAgentPromptCharacters, "计划目标：", context.Plan.Goal)
+            .AppendRequiredLine("Reviewer", limits.MaxAgentPromptCharacters, "当前工作项：", context.WorkItem.Id, " - ", context.WorkItem.Title)
+            .AppendRequiredLine("Reviewer", limits.MaxAgentPromptCharacters, "当前工作项描述：", context.WorkItem.Description)
+            .AppendRequiredJoinedLine("Reviewer", limits.MaxAgentPromptCharacters, "当前工作项验收标准：", "；", context.WorkItem.AcceptanceCriteria)
+            .AppendRequiredJoinedLine("Reviewer", limits.MaxAgentPromptCharacters, "当前工作项允许路径：", ", ", context.WorkItem.AllowedPaths)
+            .AppendRequiredLine("Reviewer", limits.MaxAgentPromptCharacters, "其他工作项（仅用于识别职责边界，不得要求当前补丁实现）：")
             .AppendLine(JsonSerializer.Serialize(otherWorkItems));
         ConversationContextFormatter.TryAppend(
             prompt,

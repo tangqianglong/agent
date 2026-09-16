@@ -184,3 +184,11 @@ User/CRM files remain untouched. No archive scan, cleanup or deletion was attemp
 denials are not retried. The 10,000,000,000-byte cleanup threshold is not attested satisfied,
 and inherited archive size is stale. The working checkout remains, so GitHub-only retention
 is incomplete. Full goal stays ACTIVE with meaningful progress, not overall complete/blocked.
+
+## Successor: mandatory plain-text materialization (722)
+
+Round 722 is documented in agent-prompt-mandatory-text.md. It bounds mandatory metadata
+and feedback copies plus incremental list joins across all four ordinary roles. The file
+fragment behavior here and Replay tuple are unchanged. Its 143 frozen cases and expanded
+4909-unit plus 11-local-integration selection passed; whole-process resource bounds, JSON
+materialization, the full suite and live production acceptance remain separate work.

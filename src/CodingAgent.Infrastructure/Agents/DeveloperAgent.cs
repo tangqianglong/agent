@@ -94,13 +94,21 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             context.PreviousReview is not null,
             !string.IsNullOrWhiteSpace(context.ValidationFeedback));
         var prompt = new StringBuilder()
-            .AppendLine($"总体目标：{context.Plan.Goal}").AppendLine($"工作项 ID：{step.Id}")
-            .AppendLine($"候选 ID：{context.CandidateId ?? "single"}").AppendLine($"候选策略：{context.CandidateStrategy ?? "遵循最小安全变更"}")
-            .AppendLine($"角色：{step.RequiredRole}").AppendLine($"标题：{step.Title}").AppendLine($"描述：{step.Description}")
-            .AppendLine($"模块：{step.Module}").AppendLine($"允许路径：{string.Join(", ", step.AllowedPaths)}")
-            .AppendLine($"目标文件：{string.Join(", ", step.TargetFiles)}").AppendLine($"验收标准：{string.Join("；", step.AcceptanceCriteria)}");
+            .AppendRequiredLine("Developer", limits.MaxAgentPromptCharacters, "总体目标：", context.Plan.Goal)
+            .AppendRequiredLine("Developer", limits.MaxAgentPromptCharacters, "工作项 ID：", step.Id)
+            .AppendRequiredLine("Developer", limits.MaxAgentPromptCharacters, "候选 ID：", context.CandidateId ?? "single")
+            .AppendRequiredLine("Developer", limits.MaxAgentPromptCharacters, "候选策略：", context.CandidateStrategy ?? "遵循最小安全变更")
+            .AppendRequiredLine("Developer", limits.MaxAgentPromptCharacters, "角色：", step.RequiredRole)
+            .AppendRequiredLine("Developer", limits.MaxAgentPromptCharacters, "标题：", step.Title)
+            .AppendRequiredLine("Developer", limits.MaxAgentPromptCharacters, "描述：", step.Description)
+            .AppendRequiredLine("Developer", limits.MaxAgentPromptCharacters, "模块：", step.Module)
+            .AppendRequiredJoinedLine("Developer", limits.MaxAgentPromptCharacters, "允许路径：", ", ", step.AllowedPaths)
+            .AppendRequiredJoinedLine("Developer", limits.MaxAgentPromptCharacters, "目标文件：", ", ", step.TargetFiles)
+            .AppendRequiredJoinedLine("Developer", limits.MaxAgentPromptCharacters, "验收标准：", "；", step.AcceptanceCriteria);
         if (context.PreviousReview is not null) prompt.AppendLine("上一轮审查：").AppendLine(JsonSerializer.Serialize(context.PreviousReview));
-        if (!string.IsNullOrWhiteSpace(context.ValidationFeedback)) prompt.AppendLine("验证失败输出：").AppendLine(context.ValidationFeedback);
+        if (!string.IsNullOrWhiteSpace(context.ValidationFeedback))
+            prompt.AppendRequiredLine("Developer", limits.MaxAgentPromptCharacters, "验证失败输出：")
+                .AppendRequiredLine("Developer", limits.MaxAgentPromptCharacters, context.ValidationFeedback);
         if (context.SharedHistory is { Count: > 0 })
             ConversationContextFormatter.TryAppend(
                 prompt,

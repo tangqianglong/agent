@@ -56,13 +56,13 @@ public sealed class PatchJudgeAgent(
         }).ToArray();
 
         var prompt = new StringBuilder()
-            .AppendLine($"总体目标：{context.Requirement}")
-            .AppendLine($"计划目标：{context.Plan.Goal}")
-            .AppendLine($"工作项：{context.WorkItem.Id} / {context.WorkItem.Title}")
-            .AppendLine($"工作项描述：{context.WorkItem.Description}")
-            .AppendLine($"允许路径：{string.Join(", ", context.WorkItem.AllowedPaths)}")
-            .AppendLine($"目标文件：{string.Join(", ", context.WorkItem.TargetFiles)}")
-            .AppendLine($"验收标准：{string.Join("；", context.WorkItem.AcceptanceCriteria)}");
+            .AppendRequiredLine("PatchJudge", limits.MaxAgentPromptCharacters, "总体目标：", context.Requirement)
+            .AppendRequiredLine("PatchJudge", limits.MaxAgentPromptCharacters, "计划目标：", context.Plan.Goal)
+            .AppendRequiredLine("PatchJudge", limits.MaxAgentPromptCharacters, "工作项：", context.WorkItem.Id, " / ", context.WorkItem.Title)
+            .AppendRequiredLine("PatchJudge", limits.MaxAgentPromptCharacters, "工作项描述：", context.WorkItem.Description)
+            .AppendRequiredJoinedLine("PatchJudge", limits.MaxAgentPromptCharacters, "允许路径：", ", ", context.WorkItem.AllowedPaths)
+            .AppendRequiredJoinedLine("PatchJudge", limits.MaxAgentPromptCharacters, "目标文件：", ", ", context.WorkItem.TargetFiles)
+            .AppendRequiredJoinedLine("PatchJudge", limits.MaxAgentPromptCharacters, "验收标准：", "；", context.WorkItem.AcceptanceCriteria);
 
         ConversationContextFormatter.TryAppend(
             prompt,
@@ -77,7 +77,8 @@ public sealed class PatchJudgeAgent(
             prompt.AppendLine("上一轮审核结果（数据）：")
                 .AppendLine(JsonSerializer.Serialize(context.PreviousReview));
         if (!string.IsNullOrWhiteSpace(context.ValidationFeedback))
-            prompt.AppendLine("自动验证反馈（数据）：").AppendLine(context.ValidationFeedback);
+            prompt.AppendRequiredLine("PatchJudge", limits.MaxAgentPromptCharacters, "自动验证反馈（数据）：")
+                .AppendRequiredLine("PatchJudge", limits.MaxAgentPromptCharacters, context.ValidationFeedback);
 
         var relevantPaths = context.WorkItem.TargetFiles
             .Concat(context.Candidates.SelectMany(x => x.Patch.Changes.Select(change => change.FilePath)))
