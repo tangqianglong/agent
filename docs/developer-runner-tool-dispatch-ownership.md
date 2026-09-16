@@ -9,6 +9,8 @@ Overall goal: **repository/local contract NOT passed; live production acceptance
 This closes a specific successor gap to developer-tool-action-ownership.md: the runner's
 outbound IDeveloperToolExecutor invocation, both a newly validated tool action and an accepted
 edit replay. It is not ownership of the entire model-action lifecycle.
+Round 714 adds fresh model-action admission and callback custody; see
+developer-runner-action-admission-ownership.md. The historical 713 results below are unchanged.
 
 ## Defect and adopted boundary
 

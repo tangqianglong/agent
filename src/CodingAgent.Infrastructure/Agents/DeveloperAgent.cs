@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -182,6 +183,13 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             budget.MaxActionCyclePeriod,
             budget.ActionCycleRequiredRepeats);
         DeveloperSessionStepSnapshot? preparedStep = null;
+        DeveloperToolActionSnapshot? admittedAction = null;
+
+        void EnsureAdmittedActionUnchanged()
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            admittedAction?.EnsureUnchanged("Developer runner action changed after model admission.");
+        }
 
         async Task RecordObservationAsync(
             int roundNo,
@@ -190,6 +198,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             DeveloperObservation observation,
             bool actionCounted)
         {
+            EnsureAdmittedActionUnchanged();
             state.Observations.Add(observation);
             UpdateSessionVerificationState(
                 action,
@@ -198,6 +207,8 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                 CreateCommandVerificationExpectation(context, toolSession, action, roundNo),
                 CreatePatchVerificationExpectation(context, toolSession, action, roundNo),
                 _receiptAuthenticator);
+            // Receipt authentication may call injected code retaining the model action.
+            EnsureAdmittedActionUnchanged();
             noProgress = observation.ProducedNewInformation ? 0 : noProgress + 1;
             state.Round = roundNo;
             AppendHistory(history, roundNo, actionPayload, observation, budget.MaxTotalPromptCharacters);
@@ -237,6 +248,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                     HasChanges = state.HasChanges
                 };
                 await _tools.CompleteStepAsync(toolSession, completion, cancellationToken);
+                EnsureAdmittedActionUnchanged();
                 preparedStep = null;
             }
 
@@ -260,6 +272,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                     "developer.action-cycle-detected",
                     $"Detected an exact action-observation cycle with period {cycle.CyclePeriod} repeated {cycle.RepeatCount} times.",
                     cancellationToken);
+                EnsureAdmittedActionUnchanged();
                 throw TerminalFailure(
                     "repeated-action-observation-cycle",
                     "Developer 进入重复的 action-observation 周期，已确定性终止。");
@@ -273,6 +286,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                 $"developer.tool.{observation.ActionType.ToLowerInvariant()}",
                 observation.Summary,
                 cancellationToken);
+            EnsureAdmittedActionUnchanged();
             if (noProgress >= budget.MaxConsecutiveNoProgressActions)
                 throw TerminalFailure("no-progress-limit", "Developer 连续操作没有产生新信息，已确定性终止。");
         }
@@ -481,6 +495,10 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             {
                 var roundNo = state.Round + 1;
                 DeveloperAction action;
+                string actionPayload = null!;
+                DeveloperObservation? admissionRejection = null;
+                ExceptionDispatchInfo? admissionFailure = null;
+                admittedAction = null;
                 var finishVerificationPolicy = FinishVerificationPolicy.Legacy;
                 var operation = CreateRoundOperation(context, roundNo);
                 using (await _promptMemoryGate.AcquireAsync(budget.MaxTotalPromptCharacters, cancellationToken))
@@ -535,41 +553,60 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                         ToolSystemPrompt,
                         prompt,
                         cancellationToken);
-                }
-                state.LlmCalls++;
-                var actionPayload = DeveloperActionPayloadSerializer.Serialize(action);
-                durableRepeated = string.Equals(
-                    actionPayload,
-                    previousDurableActionPayload,
-                    StringComparison.Ordinal)
-                        ? durableRepeated + 1
-                        : 0;
-                previousDurableActionPayload = actionPayload;
+                    // Freeze admission while the model result is still inside the prompt lease.
+                    // Keep the existing serializer -> repetition -> validator order. Invalid
+                    // edit counts must be rejected before any action graph is copied.
+                    try
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        state.LlmCalls++;
+                        actionPayload = DeveloperActionPayloadSerializer.Serialize(action);
+                        durableRepeated = string.Equals(
+                            actionPayload,
+                            previousDurableActionPayload,
+                            StringComparison.Ordinal)
+                                ? durableRepeated + 1
+                                : 0;
+                        previousDurableActionPayload = actionPayload;
 
-                var executionFingerprint =
-                    DeveloperActionExecutionFingerprint.ComputeFromCanonicalPayload(actionPayload);
-                executionRepeated = string.Equals(
-                    executionFingerprint,
-                    previousExecutionFingerprint,
-                    StringComparison.Ordinal)
-                        ? executionRepeated + 1
-                        : 0;
-                previousExecutionFingerprint = executionFingerprint;
-                if (executionRepeated >= budget.MaxRepeatedActions)
-                    throw TerminalFailure("repeated-action-limit", "Developer 连续重复相同行为，已确定性终止。");
+                        var executionFingerprint =
+                            DeveloperActionExecutionFingerprint.ComputeFromCanonicalPayload(actionPayload);
+                        executionRepeated = string.Equals(
+                            executionFingerprint,
+                            previousExecutionFingerprint,
+                            StringComparison.Ordinal)
+                                ? executionRepeated + 1
+                                : 0;
+                        previousExecutionFingerprint = executionFingerprint;
+                        if (executionRepeated >= budget.MaxRepeatedActions)
+                            throw TerminalFailure("repeated-action-limit", "Developer 连续重复相同行为，已确定性终止。");
 
-                try
-                {
-                    _validator.Validate(action, state, budget, context.WorkItem.AllowedPaths);
+                        try
+                        {
+                            _validator.Validate(action, state, budget, context.WorkItem.AllowedPaths);
+                        }
+                        catch (DeveloperActionRejectedException exception)
+                        {
+                            // Freeze the rejection and its wire payload; a release callback
+                            // cannot repair it into an executable action. Recording this failed
+                            // observation uses only the sealed action type, never rejected fields.
+                            admissionRejection = RejectedObservation(action, exception.Message, budget);
+                        }
+                        if (admissionRejection is null)
+                            admittedAction = DeveloperToolActionSnapshot.Capture(action);
+                    }
+                    catch (Exception exception)
+                    {
+                        // Admission previously ran after Dispose. Defer its failure so a lease
+                        // release failure retains its existing priority and the original stack.
+                        admissionFailure = ExceptionDispatchInfo.Capture(exception);
+                    }
                 }
-                catch (DeveloperActionRejectedException ex)
+                admissionFailure?.Throw();
+                EnsureAdmittedActionUnchanged();
+                if (admissionRejection is not null)
                 {
-                    await RecordObservationAsync(
-                        roundNo,
-                        action,
-                        actionPayload,
-                        RejectedObservation(action, ex.Message, budget),
-                        actionCounted: false);
+                    await RecordObservationAsync(roundNo, action, actionPayload, admissionRejection, actionCounted: false);
                     continue;
                 }
 
@@ -601,7 +638,10 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                         "developer.finish",
                         finish.Summary,
                         cancellationToken);
-                    return await _tools.CreatePatchAsync(toolSession, finish.Summary, cancellationToken);
+                    EnsureAdmittedActionUnchanged();
+                    var patch = await _tools.CreatePatchAsync(toolSession, finish.Summary, cancellationToken);
+                    EnsureAdmittedActionUnchanged();
+                    return patch;
                 }
                 if (action is AbortAction abort)
                 {
@@ -625,8 +665,10 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                 }
                 catch (Exception ex) when (IsRecoverableToolError(ex))
                 {
+                    EnsureAdmittedActionUnchanged();
                     observation = RejectedObservation(action, BuildToolCorrection(action, ex), budget);
                 }
+                EnsureAdmittedActionUnchanged();
                 await RecordObservationAsync(
                     roundNo,
                     action,
@@ -678,12 +720,12 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                     "Developer session execution failed and physical session cleanup also failed.",
                     failures);
             }
-            // A return is evaluated before finally awaits cleanup. Recheck only a successful
-            // recovered return; never replace an existing primary or cleanup exception.
-            if (primaryFailure is null && recoveredReturn is not null)
+            // A return is evaluated before finally awaits cleanup. Recheck successful fresh
+            // action custody and recovered returns, never an existing primary/cleanup failure.
+            if (primaryFailure is null)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-                toolSession.EnsureRecoveredPatchUnchanged();
+                EnsureAdmittedActionUnchanged();
+                if (recoveredReturn is not null) toolSession.EnsureRecoveredPatchUnchanged();
             }
         }
     }
