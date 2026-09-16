@@ -186,9 +186,12 @@ public sealed class AgentOrchestrator(
 
         try
         {
-            runTimeout.Token.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
             await ReportAsync(progressReporter, result.RunId, AgentRunStatus.Planning, "planning.started",
                 "PlannerAgent 正在验证项目路径并建立隔离工作区。", cancellationToken);
+            // Collaborators may return successfully after cancellation. Own each next dispatch
+            // and payload-consumption boundary; passing a token alone is not acknowledgement.
+            cancellationToken.ThrowIfCancellationRequested();
             var projectPath = pathValidator.ValidateAndNormalize(input.ProjectPath);
             var sourceIdentity = SourceMutationIdentity.NormalizeOptional(input.SourceIdentity);
             request.SourceIdentity = sourceIdentity;
@@ -199,26 +202,35 @@ public sealed class AgentOrchestrator(
                 cancellationToken,
                 projectLock.LeaseLostToken);
             cancellationToken = sourceLeaseCancellation.Token;
+            cancellationToken.ThrowIfCancellationRequested();
             await projectLock.EnsureActiveAsync(cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             await RememberAsync(result.ResourceOwner, result.RunId, result.ConversationId, "requirement", ConversationEntryType.UserRequirement, "User", input.Task, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             workspace = executionContext is null
                 ? await workspaceManager.CreateIsolatedWorkspaceAsync(result.RunId, projectPath, cancellationToken)
                 : await workspaceManager.AcquireIsolatedWorkspaceAsync(executionContext, projectPath, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
 
-            var index = OrchestrationProjectIndexSnapshot.Capture(
-                await indexer.BuildIndexAsync(workspace.RootPath, cancellationToken));
+            var suppliedIndex = await indexer.BuildIndexAsync(workspace.RootPath, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var index = OrchestrationProjectIndexSnapshot.Capture(suppliedIndex);
             await projectMemory.SetAsync(projectPath, OrchestrationProjectIndexSnapshot.Capture(index), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             await ReportAsync(progressReporter, result.RunId, AgentRunStatus.Planning, "project.indexed",
                 $"项目索引完成：{index.Files.Count} 文件、{index.Symbols.Count} 符号、{index.SymbolReferences.Count} 引用、{index.CallGraph.Count} 调用边、{index.Projects.Count} 项目。", cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             // Durable planner replay must see the same pre-run conversation snapshot. Entries written by
             // this RunId (including a plan from a crashed execution) are outputs of the current run and
             // would otherwise change the prompt during takeover. The requirement is already supplied
             // explicitly, so filtering current-run entries does not remove user intent.
-            var history = (await conversationMemory.GetAsync(result.ResourceOwner, result.ConversationId, cancellationToken))
-                .Where(entry => entry.RunId != result.RunId)
+            var suppliedHistory = await conversationMemory.GetAsync(result.ResourceOwner, result.ConversationId, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            var history = suppliedHistory.Where(entry => entry.RunId != result.RunId)
                 .ToArray();
 
             var suppliedPlan = await planner.CreatePlanAsync(new PlannerContext(input.Task, OrchestrationProjectIndexSnapshot.Capture(index), history, result.ConversationId), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             // Bound the complete producer graph, including metadata and discarded nodes,
             // before graph validation, rewiring, snapshot allocation or plan publication.
             OrchestrationRawPlanAdmission.Validate(suppliedPlan, policy.MaxRawPlanSteps,
@@ -231,10 +243,14 @@ public sealed class AgentOrchestrator(
             ValidatePlan(plan, policy, allowEmptyPlan: removedValidationSteps.Count > 0);
             if (removedValidationSteps.Count > 0)
                 logger.LogInformation("已移除由确定性验证阶段覆盖的冗余计划步骤：{StepIds}", string.Join(", ", removedValidationSteps));
+            cancellationToken.ThrowIfCancellationRequested();
             result.Plan = plan;
             await RememberAsync(result.ResourceOwner, result.RunId, result.ConversationId, "plan", ConversationEntryType.Plan, "PlannerAgent", JsonSerializer.Serialize(plan), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             await ReportAsync(progressReporter, result.RunId, AgentRunStatus.Planning, "plan.created",
                 $"执行计划已生成：{plan.Steps.Count} 个工作项。", cancellationToken, role: "PlannerAgent");
+            // Empty normalized plans bypass the work loop and must not enter validation either.
+            cancellationToken.ThrowIfCancellationRequested();
 
             var completed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var remaining = plan.Steps.ToDictionary(x => x.Id, StringComparer.OrdinalIgnoreCase);
