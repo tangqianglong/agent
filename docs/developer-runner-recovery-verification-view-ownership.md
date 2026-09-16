@@ -206,3 +206,11 @@ User/CRM files are untouched. No deletion, archive scan or cleanup was attempted
 size is stale and prior scan/cleanup denial is not retried. The working checkout remains,
 so GitHub-only retention is incomplete. Full goal stays ACTIVE, with meaningful local
 progress; no overall blocked/completed or production accepted claim is made.
+
+## Successor 719
+
+See developer-runner-completion-view-ownership.md for accepted Finish view custody
+through fresh/recovered completion recording, reporting, patch production and cleanup,
+including unbound local sessions. The existing helper and this round's recovery fixture
+remain frozen. The successor does not turn this scoped evidence into full-suite or live
+production acceptance.

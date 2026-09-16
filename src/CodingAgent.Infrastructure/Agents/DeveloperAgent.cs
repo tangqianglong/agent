@@ -185,11 +185,18 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             budget.ActionCycleRequiredRepeats);
         DeveloperSessionStepSnapshot? preparedStep = null;
         DeveloperToolActionSnapshot? admittedAction = null;
+        DeveloperVerificationViewSnapshot? completionVerificationView = null;
 
         void EnsureAdmittedActionUnchanged()
         {
             cancellationToken.ThrowIfCancellationRequested();
             admittedAction?.EnsureUnchanged("Developer runner action changed after model admission.");
+        }
+
+        void EnsureCompletionInputsUnchanged()
+        {
+            EnsureAdmittedActionUnchanged();
+            completionVerificationView?.EnsureUnchanged();
         }
 
         async Task RecordObservationAsync(
@@ -210,6 +217,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                 EnsureAdmittedActionUnchanged();
                 observationSnapshot.EnsureUnchanged();
                 verificationView?.EnsureUnchanged();
+                completionVerificationView?.EnsureUnchanged();
             }
 
             state.Observations.Add(observation);
@@ -506,6 +514,8 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                 if (recoveredControl == RecoveredControlAction.Finish)
                 {
                     var resumedFinish = (FinishAction)recoveredSteps[^1].Action;
+                    EnsureAdmittedActionUnchanged();
+                    completionVerificationView = DeveloperVerificationViewSnapshot.Capture(toolSession, includeChanges: true);
                     await Report(
                         progressReporter,
                         runId,
@@ -514,10 +524,12 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                         "developer.finish.resume",
                         resumedFinish.Summary,
                         cancellationToken);
+                    EnsureCompletionInputsUnchanged();
                     var resumedPatch = await _tools.CreatePatchAsync(
                         toolSession,
                         resumedFinish.Summary,
                         cancellationToken);
+                    EnsureCompletionInputsUnchanged();
                     return CaptureProducedPatchForReturn(resumedPatch);
                 }
             }
@@ -655,6 +667,9 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                         continue;
                     }
 
+                    // Accepted Finish ends legitimate tool mutations, even for unbound local
+                    // sessions. Hold this view through recording, production and cleanup.
+                    completionVerificationView = DeveloperVerificationViewSnapshot.Capture(toolSession, includeChanges: true);
                     await RecordObservationAsync(
                         roundNo,
                         action,
@@ -669,9 +684,9 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                         "developer.finish",
                         finish.Summary,
                         cancellationToken);
-                    EnsureAdmittedActionUnchanged();
+                    EnsureCompletionInputsUnchanged();
                     var patch = await _tools.CreatePatchAsync(toolSession, finish.Summary, cancellationToken);
-                    EnsureAdmittedActionUnchanged();
+                    EnsureCompletionInputsUnchanged();
                     return CaptureProducedPatchForReturn(patch);
                 }
                 if (action is AbortAction abort)
@@ -761,6 +776,8 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                     !OrchestrationArtifactSnapshot.SamePatch(ownedPatchReturn, producedPatch))
                     throw new DeveloperSessionCompletionArtifactIntegrityException(
                         "Developer runner completion patch changed during physical cleanup.");
+                // Preserve existing return-graph integrity priority over the terminal view.
+                completionVerificationView?.EnsureUnchanged();
             }
         }
     }
