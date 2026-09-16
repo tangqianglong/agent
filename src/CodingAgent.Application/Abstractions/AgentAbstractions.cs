@@ -265,7 +265,25 @@ public sealed class DeveloperToolSession
     public Dictionary<string, FilePatch> Changes { get; } = new(StringComparer.OrdinalIgnoreCase);
     public HashSet<string> ReadFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
     public string LastDiff { get; set; } = string.Empty;
-    public string? ExpectedWorkspaceSnapshotSha256 { get; set; }
+    private string? expectedWorkspaceSnapshotSha256;
+    internal DeveloperToolWorkspaceSnapshotState WorkspaceSnapshotState { get; } = new();
+    public string? ExpectedWorkspaceSnapshotSha256
+    {
+        get => expectedWorkspaceSnapshotSha256;
+        set
+        {
+            WorkspaceSnapshotState.SeedInitial(value);
+            expectedWorkspaceSnapshotSha256 = value;
+        }
+    }
+    internal string? VerificationWorkspaceSnapshotSha256 =>
+        WorkspaceSnapshotState.CaptureForVerification(expectedWorkspaceSnapshotSha256);
+
+    internal void AdvanceWorkspaceSnapshot(string snapshot)
+    {
+        WorkspaceSnapshotState.Advance(expectedWorkspaceSnapshotSha256, snapshot);
+        expectedWorkspaceSnapshotSha256 = snapshot;
+    }
 }
 
 public interface IPatchJudgeAgent { Task<PatchJudgeDecision> SelectBestAsync(PatchJudgeContext context, CancellationToken cancellationToken); }

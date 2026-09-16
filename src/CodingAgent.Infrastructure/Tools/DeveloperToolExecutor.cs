@@ -188,7 +188,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             var expectedWorkspaceSnapshot = await workspaceFingerprintProvider.ComputeAsync(
                 root,
                 cancellationToken);
-            return new DeveloperToolSession(context, authority)
+            var session = new DeveloperToolSession(context, authority)
             {
                 SourcePath = source,
                 WorkingPath = root,
@@ -208,6 +208,9 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
                 OwnsPhysicalWorkspace = true,
                 ExpectedWorkspaceSnapshotSha256 = expectedWorkspaceSnapshot
             };
+            session.WorkspaceSnapshotState.ObserveView(session.ExpectedWorkspaceSnapshotSha256);
+            session.WorkspaceSnapshotState.EnsureIntact();
+            return session;
         }
         catch (Exception openFailure)
         {
@@ -329,7 +332,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         cancellationToken.ThrowIfCancellationRequested();
         if (action is BuildAction or TestAction or ApplyTextEditsAction or GetDiffAction)
             ValidateDurableOperation(session, durableOperation, action);
-        if (action is not AbortAction) EnsureChangesAllowedForModel(session);
+        if (action is not AbortAction) EnsureSessionStateAllowedForModel(session);
 
         var observation = action switch
         {
@@ -350,7 +353,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         };
         // Check only successful returns, outside signing fallback and primary-error paths.
         cancellationToken.ThrowIfCancellationRequested();
-        if (action is not AbortAction) EnsureChangesAllowedForModel(session);
+        if (action is not AbortAction) EnsureSessionStateAllowedForModel(session);
         return observation;
     }
 
@@ -360,7 +363,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        EnsureChangesAllowedForModel(session);
+        EnsureSessionStateAllowedForModel(session);
         var patch = new CodePatch
         {
             WorkItemId = session.ExecutionAuthority.WorkItemId,
@@ -389,7 +392,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
                     "Developer session completion did not commit its immutable patch artifact.");
         }
         cancellationToken.ThrowIfCancellationRequested();
-        EnsureChangesAllowedForModel(session);
+        EnsureSessionStateAllowedForModel(session);
         return patch;
     }
 
@@ -534,14 +537,14 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         var preparationBudget = CreatePreparationBudget(action);
         _ = await EnsureExpectedWorkspaceSnapshotAsync(session, cancellationToken);
         var grouped = action.Edits.GroupBy(x => ValidateWritePath(session, x.FilePath), StringComparer.OrdinalIgnoreCase).ToArray();
-        EnsureChangesAllowedForModel(session);
+        EnsureSessionStateAllowedForModel(session);
         // Authorize the whole batch before dispatch. Ordinary edit conflicts are deferred
         // to their execution position so partial edits still refresh the workspace snapshot.
         var prepared = new List<PreparedFileEdits>(grouped.Length);
         foreach (var group in grouped)
             prepared.Add(await PrepareFileEditsAsync(session, group.Key, group.ToList(), preparationBudget, cancellationToken));
         cancellationToken.ThrowIfCancellationRequested();
-        EnsureChangesAllowedForModel(session);
+        EnsureSessionStateAllowedForModel(session);
         EnsureProjectedPatchWithinLimits(session, prepared);
 
         var results = new List<TextEditResult>();
@@ -561,8 +564,8 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
                 session.WorkingPath,
                 cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
-            EnsureChangesAllowedForModel(session);
-            session.ExpectedWorkspaceSnapshotSha256 = updatedSnapshot;
+            EnsureSessionStateAllowedForModel(session);
+            session.AdvanceWorkspaceSnapshot(updatedSnapshot);
         }
         session.LastDiff = BuildCombinedDiff(session);
         return new DeveloperObservation
@@ -704,7 +707,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        EnsureChangesAllowedForModel(session);
+        EnsureSessionStateAllowedForModel(session);
         prepared.ValidationFailure?.Throw();
         var (target, relative, edits, op, originalBytes, originalText, originalHash, updatedBytes, mutation) = prepared;
         var exists = originalBytes is not null;
@@ -720,10 +723,10 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             cancellationToken);
 
         cancellationToken.ThrowIfCancellationRequested();
-        EnsureChangesAllowedForModel(session);
+        EnsureSessionStateAllowedForModel(session);
         var newBytes = File.Exists(target) ? await ReadEditBytesAsync(session, target, cancellationToken) : null;
         cancellationToken.ThrowIfCancellationRequested();
-        EnsureChangesAllowedForModel(session);
+        EnsureSessionStateAllowedForModel(session);
         var newText = newBytes is null ? null : Decode(newBytes, out _);
         if (newText is not null)
             SensitiveFilePolicy.EnsureContentAllowedForModelRead(newText);
@@ -808,14 +811,19 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         var restore = restoreOperation is null
             ? await dotnetTool.RestoreAsync(session.WorkingPath, cancellationToken)
             : await dotnetTool.RestoreAsync(session.WorkingPath, restoreOperation, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureSessionStateAllowedForModel(session);
         restore.StandardOutput = BoundedText.TruncateMiddle(restore.StandardOutput, maxCommandOutputLength);
         restore.StandardError = BoundedText.TruncateMiddle(restore.StandardError, maxCommandOutputLength);
-        if (!restore.IsSuccess)
+        // Restore can execute project logic too. Do not dispatch Build on a drifted source tree.
+        var postRestoreSnapshot = await workspaceFingerprintProvider.ComputeAsync(
+            session.WorkingPath,
+            cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureSessionStateAllowedForModel(session);
+        var restoreSnapshotCoherent = FixedTimeSha256Equals(workspaceSnapshot, postRestoreSnapshot);
+        if (!restore.IsSuccess || !restoreSnapshotCoherent)
         {
-            var postRestoreSnapshot = await workspaceFingerprintProvider.ComputeAsync(
-                session.WorkingPath,
-                cancellationToken);
-            var restoreSnapshotCoherent = FixedTimeSha256Equals(workspaceSnapshot, postRestoreSnapshot);
             return new DeveloperObservation
             {
                 ActionType = "build",
@@ -823,7 +831,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
                 ProducedNewInformation = true,
                 Summary = restoreSnapshotCoherent
                     ? "Restore 失败，未执行 Build。"
-                    : "Restore 失败且源码工作区发生了未受控漂移；当前会话已拒绝继续验证。",
+                    : "Restore 结束，但源码工作区发生了未受控漂移；未执行 Build。",
                 Command = restore,
                 Content = restore.StandardOutput + "\n" + restore.StandardError
             };
@@ -833,11 +841,15 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         var command = buildOperation is null
             ? await dotnetTool.BuildAsync(session.WorkingPath, cancellationToken)
             : await dotnetTool.BuildAsync(session.WorkingPath, buildOperation, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureSessionStateAllowedForModel(session);
         command.StandardOutput = BoundedText.TruncateMiddle(command.StandardOutput, maxCommandOutputLength);
         command.StandardError = BoundedText.TruncateMiddle(command.StandardError, maxCommandOutputLength);
         var postBuildSnapshot = await workspaceFingerprintProvider.ComputeAsync(
             session.WorkingPath,
             cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureSessionStateAllowedForModel(session);
         var snapshotCoherent = FixedTimeSha256Equals(workspaceSnapshot, postBuildSnapshot);
         var succeeded = command.IsSuccess && snapshotCoherent;
         return new DeveloperObservation
@@ -874,11 +886,15 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         var command = testOperation is null
             ? await dotnetTool.TestAsync(session.WorkingPath, cancellationToken)
             : await dotnetTool.TestAsync(session.WorkingPath, testOperation, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureSessionStateAllowedForModel(session);
         command.StandardOutput = BoundedText.TruncateMiddle(command.StandardOutput, maxCommandOutputLength);
         command.StandardError = BoundedText.TruncateMiddle(command.StandardError, maxCommandOutputLength);
         var postTestSnapshot = await workspaceFingerprintProvider.ComputeAsync(
             session.WorkingPath,
             cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureSessionStateAllowedForModel(session);
         var snapshotCoherent = FixedTimeSha256Equals(workspaceSnapshot, postTestSnapshot);
         var succeeded = command.IsSuccess && snapshotCoherent;
         return new DeveloperObservation
@@ -1005,15 +1021,16 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         DeveloperToolSession session,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(session.ExpectedWorkspaceSnapshotSha256))
+        var expectedSnapshot = session.VerificationWorkspaceSnapshotSha256;
+        if (string.IsNullOrWhiteSpace(expectedSnapshot))
             throw new InvalidOperationException(
                 "Developer tool session does not have an established source-workspace snapshot.");
         var current = await workspaceFingerprintProvider.ComputeAsync(
             session.WorkingPath,
             cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
-        EnsureChangesAllowedForModel(session);
-        if (!FixedTimeSha256Equals(session.ExpectedWorkspaceSnapshotSha256, current))
+        EnsureSessionStateAllowedForModel(session);
+        if (!FixedTimeSha256Equals(expectedSnapshot, current))
             throw new InvalidOperationException(
                 "Developer source workspace changed outside the controlled edit pipeline; verification is fail-closed.");
         return current;
@@ -1375,9 +1392,10 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         }
     }
 
-    private void EnsureChangesAllowedForModel(DeveloperToolSession session)
+    private void EnsureSessionStateAllowedForModel(DeveloperToolSession session)
     {
         session.ChangeState.ObserveView(session.Changes);
+        session.WorkspaceSnapshotState.ObserveView(session.ExpectedWorkspaceSnapshotSha256);
         // Keep count admission ahead of traversing an injected, potentially oversized view.
         EnsurePatchResourceLimits(session.Changes.Values.Select(change => change is null
             ? throw new DeveloperToolChangeIntegrityException()
@@ -1397,11 +1415,12 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         }
         // Exact keys and all seven FilePatch fields must match the canonical graph.
         session.ChangeState.EnsureIntact();
+        session.WorkspaceSnapshotState.EnsureIntact();
     }
 
     private string BuildCombinedDiff(DeveloperToolSession session)
     {
-        EnsureChangesAllowedForModel(session);
+        EnsureSessionStateAllowedForModel(session);
         return string.Join("\n", session.ChangeState.Changes.Values
             .OrderBy(x => x.FilePath, StringComparer.OrdinalIgnoreCase)
             .Select(x => x.UnifiedDiff));

@@ -1033,7 +1033,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
         DeveloperSession state,
         DeveloperToolSession toolSession)
     {
-        var expected = toolSession.ExpectedWorkspaceSnapshotSha256;
+        var expected = toolSession.VerificationWorkspaceSnapshotSha256;
         if (!IsLowercaseSha256(expected))
             throw new DeveloperSessionStepIntegrityException(
                 "Recovered Developer tool session has no valid source-workspace snapshot.");
@@ -1656,7 +1656,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             actionType,
             toolSession.DurableIdentitySha256,
             commandOperation.ForAction(actionType),
-            toolSession.ExpectedWorkspaceSnapshotSha256);
+            toolSession.VerificationWorkspaceSnapshotSha256);
     }
 
     private static DeveloperPatchVerificationExpectation? CreatePatchVerificationExpectation(
@@ -1679,7 +1679,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             toolSession.DurableIdentitySha256,
             inspectionOperation.ForAction("getdiff"),
             toolSession.Changes.Values.ToArray(),
-            toolSession.ExpectedWorkspaceSnapshotSha256);
+            toolSession.VerificationWorkspaceSnapshotSha256);
     }
     private static FinishVerificationPolicy GetFinishVerificationPolicy(DeveloperSessionStepDefinition definition) =>
         GetFinishVerificationPolicy(definition.PromptPayload);

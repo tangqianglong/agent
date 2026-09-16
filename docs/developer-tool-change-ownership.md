@@ -205,9 +205,10 @@ TRX, archive/report directories, toolroots or extra tasks were created.
 - A physical edit or checkpoint completion may already have happened when callback
   tampering is detected. Failure does not promise rollback. The executor prevents
   successful publication/further dispatch; durable reconciliation remains necessary.
-- Public ExpectedWorkspaceSnapshotSha256 is still independently mutable. ReadFiles,
-  recovered-patch ownership, action graphs and whole-agent context are not covered
-  by this narrower change-history repair. Inspect expected-snapshot custody next.
+- Successor round 710 adds executor-owned workspace-snapshot custody and Restore
+  drift checks; see developer-tool-workspace-snapshot-ownership.md for its distinct
+  frozen tests and limits. ReadFiles, recovered-patch ownership, action graphs and
+  whole-agent context remain separate. This document describes the 709 boundary.
 - No tool schema, receipt format, checkpoint transition, lease rule, command
   arguments or journal schema was changed. Replay tuple remains:
   openai-transport/v8 | semantic-kernel-json/v10 |
