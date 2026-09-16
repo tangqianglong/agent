@@ -225,10 +225,32 @@ public interface IDeveloperToolExecutor
 
 public sealed class DeveloperToolSession
 {
+    private DeveloperContext context = null!;
+    private DeveloperToolExecutionAuthority executionAuthority = null!;
+
+    public DeveloperToolSession() { }
+
+    internal DeveloperToolSession(DeveloperContext context, DeveloperToolExecutionAuthority executionAuthority)
+    {
+        this.context = context;
+        this.executionAuthority = executionAuthority;
+    }
+
+    internal DeveloperToolExecutionAuthority ExecutionAuthority => executionAuthority;
+
     public Guid Id { get; init; } = Guid.NewGuid();
     public string SourcePath { get; init; } = string.Empty;
     public string WorkingPath { get; init; } = string.Empty;
-    public DeveloperContext Context { get; init; } = null!;
+    // Retain the compatible public view, but never use its mutable graph as tool authority.
+    public DeveloperContext Context
+    {
+        get => context;
+        init
+        {
+            executionAuthority = DeveloperToolExecutionAuthority.Capture(value);
+            context = value;
+        }
+    }
     public bool DurableCheckpointManaged { get; init; }
     public bool DurableStepJournalManaged { get; init; }
     public DurableToolSessionContract? ToolSessionContract { get; init; } =

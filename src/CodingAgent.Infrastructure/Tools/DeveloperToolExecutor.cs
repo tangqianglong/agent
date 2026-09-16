@@ -79,17 +79,19 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         DeveloperContext context,
         CancellationToken cancellationToken)
     {
-        var source = Path.GetFullPath(context.ProjectIndex.ProjectPath);
+        // Capture before the first callback/await, including completed-checkpoint recovery.
+        var authority = DeveloperToolExecutionAuthority.Capture(context);
+        var source = Path.GetFullPath(authority.ProjectIndex.ProjectPath);
         var toolSessionContract = DeveloperToolSessionContractProtocol.Current;
         var checkpointManaged = sessionCheckpointStore.IsDurabilityEnabled &&
-            context.CommandWorkspace is not null;
+            authority.CommandWorkspace is not null;
         DeveloperSessionCheckpointSnapshot? checkpoint = null;
         AgentJournalExecutionLease? lease = null;
         string? parentBaseline = null;
 
         if (checkpointManaged)
         {
-            var workspace = context.CommandWorkspace!;
+            var workspace = authority.CommandWorkspace!;
             if (!workspace.HasParentWorkspaceIncarnation || workspace.NodeKeyHash is null)
                 throw new DeveloperSessionCheckpointException(
                     "Durable Developer session checkpointing requires the frozen parent workspace identity and node-key hash.");
@@ -103,7 +105,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
                 workspace.WorkspaceGeneration,
                 cancellationToken);
             if (checkpoint?.State == DeveloperSessionCheckpointState.Completed)
-                return CreateRecoveredSession(context, checkpoint);
+                return CreateRecoveredSession(context, authority, checkpoint);
             ThrowIfTerminalCheckpoint(checkpoint, workspace.WorkspaceId);
             if (checkpoint is not null)
                 DeveloperToolSessionContractProtocol.EnsureExactMatch(
@@ -137,7 +139,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             }
 
             if (checkpoint.State == DeveloperSessionCheckpointState.Completed)
-                return CreateRecoveredSession(context, checkpoint);
+                return CreateRecoveredSession(context, authority, checkpoint);
             ThrowIfTerminalCheckpoint(checkpoint, workspace.WorkspaceId);
         }
 
@@ -162,8 +164,8 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
                 {
                     await sessionCheckpointStore.MarkManualRecoveryAsync(
                         lease!,
-                        context.CommandWorkspace!.WorkspaceId,
-                        context.CommandWorkspace.WorkspaceGeneration,
+                        authority.CommandWorkspace!.WorkspaceId,
+                        authority.CommandWorkspace.WorkspaceGeneration,
                         MaterializedBaselineMismatchReason,
                         cancellationToken);
                     throw new DeveloperSessionCheckpointException(
@@ -172,8 +174,8 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
 
                 checkpoint = await sessionCheckpointStore.MarkMaterializedAsync(
                     lease!,
-                    context.CommandWorkspace!.WorkspaceId,
-                    context.CommandWorkspace.WorkspaceGeneration,
+                    authority.CommandWorkspace!.WorkspaceId,
+                    authority.CommandWorkspace.WorkspaceGeneration,
                     cancellationToken);
                 DeveloperToolSessionContractProtocol.EnsureExactMatch(
                     checkpoint.Definition.ToolSessionContract,
@@ -186,22 +188,21 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             var expectedWorkspaceSnapshot = await workspaceFingerprintProvider.ComputeAsync(
                 root,
                 cancellationToken);
-            return new DeveloperToolSession
+            return new DeveloperToolSession(context, authority)
             {
                 SourcePath = source,
                 WorkingPath = root,
-                Context = context,
                 DurableCheckpointManaged = checkpointManaged,
                 DurableStepJournalManaged = checkpointManaged,
                 ToolSessionContract = toolSessionContract,
-                DurableSessionId = checkpointManaged ? context.CommandWorkspace!.WorkspaceId : null,
+                DurableSessionId = checkpointManaged ? authority.CommandWorkspace!.WorkspaceId : null,
                 DurableSessionGeneration = checkpointManaged
-                    ? context.CommandWorkspace!.WorkspaceGeneration
+                    ? authority.CommandWorkspace!.WorkspaceGeneration
                     : null,
                 DurableIdentitySha256 = checkpointManaged
                     ? DeveloperToolSessionContractProtocol.CreateIdentitySha256(
-                        context.CommandWorkspace!.WorkspaceId,
-                        context.CommandWorkspace.WorkspaceGeneration,
+                        authority.CommandWorkspace!.WorkspaceId,
+                        authority.CommandWorkspace.WorkspaceGeneration,
                         toolSessionContract)
                     : null,
                 OwnsPhysicalWorkspace = true,
@@ -227,22 +228,22 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
 
     private static DeveloperToolSession CreateRecoveredSession(
         DeveloperContext context,
+        DeveloperToolExecutionAuthority authority,
         DeveloperSessionCheckpointSnapshot checkpoint)
     {
         var artifact = checkpoint.CompletionArtifact ??
             throw new DeveloperSessionCompletionArtifactIntegrityException(
                 "Completed Developer session is missing its immutable patch artifact.");
         var patch = DeveloperSessionCompletionArtifactProtocol.Deserialize(artifact);
-        if (!string.Equals(patch.WorkItemId, context.WorkItem.Id, StringComparison.Ordinal) ||
-            !string.Equals(patch.AuthorRole, context.WorkItem.RequiredRole, StringComparison.Ordinal))
+        if (!string.Equals(patch.WorkItemId, authority.WorkItemId, StringComparison.Ordinal) ||
+            !string.Equals(patch.AuthorRole, authority.AuthorRole, StringComparison.Ordinal))
             throw new DeveloperSessionCompletionArtifactIntegrityException(
                 "Recovered Developer patch identity does not match the current work item.");
         var contract = checkpoint.Definition.ToolSessionContract;
         if (contract is not null)
             DeveloperToolSessionContractProtocol.Validate(contract);
-        return new DeveloperToolSession
+        return new DeveloperToolSession(context, authority)
         {
-            Context = context,
             DurableCheckpointManaged = true,
             DurableStepJournalManaged = false,
             ToolSessionContract = contract,
@@ -356,8 +357,8 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         EnsureChangesAllowedForModel(session);
         var patch = new CodePatch
         {
-            WorkItemId = session.Context.WorkItem.Id,
-            AuthorRole = session.Context.WorkItem.RequiredRole,
+            WorkItemId = session.ExecutionAuthority.WorkItemId,
+            AuthorRole = session.ExecutionAuthority.AuthorRole,
             Summary = summary,
             Changes = session.Changes.Values.OrderBy(
                 change => change.FilePath,
@@ -365,7 +366,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         };
         if (session.DurableCheckpointManaged)
         {
-            var workspace = session.Context.CommandWorkspace ??
+            var workspace = session.ExecutionAuthority.CommandWorkspace ??
                 throw new DeveloperSessionCheckpointException(
                     "Checkpoint-managed Developer session lost its logical workspace identity.");
             var lease = executionLeaseAccessor.Current ??
@@ -392,7 +393,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         CancellationToken cancellationToken)
     {
         if (!session.DurableCheckpointManaged) return;
-        var workspace = session.Context.CommandWorkspace ??
+        var workspace = session.ExecutionAuthority.CommandWorkspace ??
             throw new DeveloperSessionCheckpointException(
                 "Checkpoint-managed Developer session lost its logical workspace identity.");
         var lease = executionLeaseAccessor.Current ??
@@ -489,7 +490,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
 
     private static DeveloperObservation FindSymbol(DeveloperToolSession session, FindSymbolAction action)
     {
-        var symbols = session.Context.ProjectIndex.Symbols
+        var symbols = session.ExecutionAuthority.ProjectIndex.Symbols
             .Where(x => CanRead(session, x.RelativePath) && (x.Name.Contains(action.Query, StringComparison.OrdinalIgnoreCase) || x.QualifiedName.Contains(action.Query, StringComparison.OrdinalIgnoreCase)))
             .Take(Math.Clamp(action.Limit, 1, 100))
             .Select(x => $"{x.Id} | {x.Kind} {x.QualifiedName} | {x.RelativePath}:{x.Line}")
@@ -499,7 +500,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
 
     private static DeveloperObservation FindReferences(DeveloperToolSession session, FindReferencesAction action)
     {
-        var refs = session.Context.ProjectIndex.SymbolReferences
+        var refs = session.ExecutionAuthority.ProjectIndex.SymbolReferences
             .Where(x => CanRead(session, x.RelativePath) && (x.TargetSymbolId.Equals(action.SymbolId, StringComparison.OrdinalIgnoreCase) || x.TargetQualifiedName.Contains(action.SymbolId, StringComparison.OrdinalIgnoreCase)))
             .Take(Math.Clamp(action.Limit, 1, 200))
             .Select(x => $"{x.ReferenceKind} | {x.RelativePath}:{x.Line} | {x.SourceSymbolId} -> {x.TargetQualifiedName}")
@@ -509,7 +510,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
 
     private DeveloperObservation InspectProject(DeveloperToolSession session, InspectProjectAction action)
     {
-        var projects = session.Context.ProjectIndex.Projects
+        var projects = session.ExecutionAuthority.ProjectIndex.Projects
             .Where(x => string.IsNullOrWhiteSpace(action.ProjectPath) || x.RelativePath.Equals(Normalize(action.ProjectPath), StringComparison.OrdinalIgnoreCase))
             .Select(x => $"{x.RelativePath}\n  TFM: {string.Join(", ", x.TargetFrameworks)}\n  Project refs: {string.Join(", ", x.ProjectReferences)}\n  Packages: {string.Join(", ", x.PackageReferences.Select(p => p.Name + "@" + p.Version))}")
             .ToList();
@@ -1012,7 +1013,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
     private (AgentJournalExecutionLease Lease, DeveloperCommandWorkspaceContext Workspace)
         GetStepJournalContext(DeveloperToolSession session)
     {
-        var workspace = session.Context.CommandWorkspace ??
+        var workspace = session.ExecutionAuthority.CommandWorkspace ??
             throw new DeveloperSessionStepException(
                 "Checkpoint-managed Developer session lost its logical workspace identity.");
         var lease = executionLeaseAccessor.Current ??
@@ -1043,7 +1044,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
                 "Durable Developer side effects require the current fenced job lease.");
         }
 
-        var expectedWorkspace = session.Context.CommandWorkspace ??
+        var expectedWorkspace = session.ExecutionAuthority.CommandWorkspace ??
             throw new DurableOperationIntegrityException(
                 "Durable Developer side effects require a stable candidate workspace incarnation.");
         if (durableOperation is null)
@@ -1082,11 +1083,11 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         string? extraGlob,
         CancellationToken cancellationToken)
     {
-        var indexedSensitivePaths = session.Context.ProjectIndex.Files
+        var indexedSensitivePaths = session.ExecutionAuthority.ProjectIndex.Files
             .Where(file => file.IsSensitive)
             .Select(file => Normalize(file.RelativePath))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var indexedReadablePaths = session.Context.ProjectIndex.Files
+        var indexedReadablePaths = session.ExecutionAuthority.ProjectIndex.Files
             .Where(file => !file.IsSensitive)
             .Select(file => Normalize(file.RelativePath))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -1137,7 +1138,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         relative = Normalize(relative);
         if (relative.Split('/').Any(DeveloperSessionFilePolicy.IsIgnoredDirectory) ||
             SensitiveFilePolicy.IsSensitiveRelativePath(relative)) return false;
-        var indexed = session.Context.ProjectIndex.Files.FirstOrDefault(file =>
+        var indexed = session.ExecutionAuthority.ProjectIndex.Files.FirstOrDefault(file =>
             Normalize(file.RelativePath).Equals(relative, StringComparison.OrdinalIgnoreCase));
         return indexed is not null ? !indexed.IsSensitive : IsWriteAllowed(session, relative);
     }
@@ -1155,7 +1156,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
     }
 
     private static bool IsWriteAllowed(DeveloperToolSession session, string relative) =>
-        GlobMatcher.IsMatch(Normalize(relative), session.Context.WorkItem.AllowedPaths);
+        GlobMatcher.IsMatch(Normalize(relative), session.ExecutionAuthority.AllowedPaths);
     private static string Normalize(string path) => path.Replace('\\', '/').TrimStart('/');
     private static string[] SplitLines(string text) => text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
     private static string Hash(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));

@@ -156,11 +156,11 @@ TreatWarningsAsErrors=true remain unchanged. This is not a fresh-feed attestatio
 - This adds index-object/list allocations proportional to the indexed graph for each
   invocation. Strings are shared. It does not establish a global memory bound,
   concurrent-run bound or benchmarked latency/allocation acceptance.
-- A DeveloperContext index copy is still mutable inside that invocation.
-  DeveloperToolSession.Context and tool collaborators can still share that view;
-  the tool executor consults it for readable/sensitive path decisions. This repair
-  protects orchestrator admission, NOT complete session-internal model/tool access
-  isolation. Inspect that separate boundary next, with its own frozen oracle.
+- The round-707 repair protects orchestrator admission, not session-internal
+  access authority. The successor in developer-tool-context-ownership.md captures
+  a separate tool authority before callbacks and session publication. The public
+  DeveloperContext view and model/prompt/history state remain mutable; neither
+  repair is a complete in-process plugin sandbox.
 - Project-memory store-wide caller ownership, conversation-history/shared service
   state, trusted applier/integration collaborators and final mutable results remain
   separate scopes. The existing memory identity/lifetime tests deliberately remain.

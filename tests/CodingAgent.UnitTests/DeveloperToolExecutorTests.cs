@@ -10,7 +10,7 @@ using CodingAgent.Infrastructure.Tools;
 
 namespace CodingAgent.UnitTests;
 
-public sealed class DeveloperToolExecutorTests : IDisposable
+public sealed partial class DeveloperToolExecutorTests : IDisposable
 {
     private readonly string _root = Path.Combine(Path.GetTempPath(), "coding-agent-developer-tool-tests", Guid.NewGuid().ToString("N"));
     private readonly string _source;
@@ -1913,7 +1913,8 @@ public sealed class DeveloperToolExecutorTests : IDisposable
         IDeveloperSessionCheckpointStore? sessionCheckpointStore = null,
         IDeveloperSessionBaselineFingerprintProvider? baselineFingerprintProvider = null,
         IDeveloperSessionWorkspaceCleanup? sessionWorkspaceCleanup = null,
-        IDeveloperReceiptAuthenticator? receiptAuthenticator = null)
+        IDeveloperReceiptAuthenticator? receiptAuthenticator = null,
+        IWorkspaceFingerprintProvider? workspaceFingerprintProvider = null)
     {
         dotnet ??= new RecordingDotnetTool();
         options ??= new AgentOptions { WorkspaceRoot = Path.Combine(_root, "managed-workspaces") };
@@ -1928,6 +1929,7 @@ public sealed class DeveloperToolExecutorTests : IDisposable
                 sessionCheckpointStore: sessionCheckpointStore,
                 baselineFingerprintProvider: baselineFingerprintProvider,
                 sessionWorkspaceCleanup: sessionWorkspaceCleanup,
+                workspaceFingerprintProvider: workspaceFingerprintProvider,
                 receiptAuthenticator: receiptAuthenticator),
             dotnet);
     }
