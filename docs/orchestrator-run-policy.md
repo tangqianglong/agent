@@ -47,12 +47,11 @@ updates if they require an atomic version. It is not a lock around arbitrary
 collaborator code and does not make the complete options/request/result graph
 immutable. Other services have their own configuration lifetimes.
 
-Other request fields (including task/path/source identity and approval/commit
-choices), returned mutable plans/patches and options in other services are not
-fixed by this change. Do not claim that whole-system mutable-option or request
-aliasing risks are closed. A future round should investigate request authority
-capture before callbacks without changing owner, approval, source-journal or
-Replay semantics.
+Round 703 did not cover other request fields (including task/path/source identity
+and approval/commit choices). The subsequent round-704 contract is documented in
+[Per-run request authority](orchestrator-run-input.md). Returned mutable plans/patches,
+options in other services and atomic publication of caller input remain separate
+boundaries; neither change closes whole-system mutable-state risks.
 
 ## Verification: September 16, 2026, round 703
 

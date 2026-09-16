@@ -74,6 +74,33 @@ public sealed class AgentOrchestrator(
             options.MaxValidationFeedbackCharacters);
     }
 
+    // Request setters remain available to API/job callers. Detach every consumed value before
+    // collaborators can run, rather than treating their mutable object as execution authority.
+    private sealed record RunInput(
+        Guid? ConversationId,
+        AgentResourceOwner ResourceOwner,
+        string Task,
+        string ProjectPath,
+        string? SourceIdentity,
+        bool CommitChanges,
+        int? MaxParallelism,
+        int? DeveloperCandidateCount,
+        bool RequireHumanApproval,
+        ApprovalIntegrationMode ApprovalMode)
+    {
+        public static RunInput Capture(AgentRunRequest request, AgentResourceOwner? authoritativeOwner) => new(
+            request.ConversationId,
+            authoritativeOwner ?? request.ResourceOwner,
+            request.Task,
+            request.ProjectPath,
+            request.SourceIdentity,
+            request.CommitChanges,
+            request.MaxParallelism,
+            request.DeveloperCandidateCount,
+            request.RequireHumanApproval,
+            request.ApprovalMode);
+    }
+
     private const string RepairDiagnosticBudgetMessage = "Repair diagnostic parsing exceeded its safety budget.";
     // Build output is untrusted. Preserve diagnostic captures without quadratic near-miss scans.
     private static readonly Regex RepairDiagnosticPattern = new(
@@ -108,18 +135,21 @@ public sealed class AgentOrchestrator(
     {
         // One run owns one scalar policy. Capture before lease/budget/reporting callbacks or awaits;
         // subsequent runs may use updated configuration without changing an in-flight run's limits.
+        var input = RunInput.Capture(request, executionContext?.Owner);
         var policy = RunPolicy.Capture(options);
-        var maxParallelism = Math.Clamp(request.MaxParallelism ?? policy.MaxParallelism, 1, Math.Max(1, policy.MaxParallelism));
+        var maxParallelism = Math.Clamp(input.MaxParallelism ?? policy.MaxParallelism, 1, Math.Max(1, policy.MaxParallelism));
         var developerCandidateCount = Math.Clamp(
-            request.DeveloperCandidateCount ?? policy.DeveloperCandidateCount,
+            input.DeveloperCandidateCount ?? policy.DeveloperCandidateCount,
             1,
             Math.Max(1, policy.MaxDeveloperCandidateCount));
 
-        ArgumentException.ThrowIfNullOrWhiteSpace(request.Task);
-        if (request.ConversationId == Guid.Empty)
+        ArgumentException.ThrowIfNullOrWhiteSpace(input.Task, "request.Task");
+        if (input.ConversationId == Guid.Empty)
             throw new ArgumentException("ConversationId 不能是空 Guid。", nameof(request));
-        request.ConversationId ??= Guid.NewGuid();
-        var owner = executionContext?.Owner ?? request.ResourceOwner;
+        var conversationId = input.ConversationId ?? Guid.NewGuid();
+        var owner = input.ResourceOwner;
+        // Preserve existing caller-visible defaults, but never read these write-backs for this run.
+        request.ConversationId = conversationId;
         request.ResourceOwner = owner;
         var callerCancellationToken = cancellationToken;
         var executionLease = executionLeaseAccessor.Current;
@@ -138,7 +168,7 @@ public sealed class AgentOrchestrator(
         {
             RunId = executionContext?.RunId ?? Guid.NewGuid(),
             Status = AgentRunStatus.Planning,
-            ConversationId = request.ConversationId.Value,
+            ConversationId = conversationId,
             ResourceOwner = owner
         };
         using var executionBudgetScope = executionBudget.BeginRun(result.RunId, Math.Max(1, policy.MaxLlmCallsPerRun));
@@ -153,8 +183,8 @@ public sealed class AgentOrchestrator(
             runTimeout.Token.ThrowIfCancellationRequested();
             await ReportAsync(progressReporter, result.RunId, AgentRunStatus.Planning, "planning.started",
                 "PlannerAgent 正在验证项目路径并建立隔离工作区。", cancellationToken);
-            var projectPath = pathValidator.ValidateAndNormalize(request.ProjectPath);
-            var sourceIdentity = SourceMutationIdentity.NormalizeOptional(request.SourceIdentity);
+            var projectPath = pathValidator.ValidateAndNormalize(input.ProjectPath);
+            var sourceIdentity = SourceMutationIdentity.NormalizeOptional(input.SourceIdentity);
             request.SourceIdentity = sourceIdentity;
             projectLock = await projectLockProvider.AcquireAsync(
                 new ProjectLockRequest(projectPath, sourceIdentity),
@@ -164,7 +194,7 @@ public sealed class AgentOrchestrator(
                 projectLock.LeaseLostToken);
             cancellationToken = sourceLeaseCancellation.Token;
             await projectLock.EnsureActiveAsync(cancellationToken);
-            await RememberAsync(result.ResourceOwner, result.RunId, result.ConversationId, "requirement", ConversationEntryType.UserRequirement, "User", request.Task, cancellationToken);
+            await RememberAsync(result.ResourceOwner, result.RunId, result.ConversationId, "requirement", ConversationEntryType.UserRequirement, "User", input.Task, cancellationToken);
             workspace = executionContext is null
                 ? await workspaceManager.CreateIsolatedWorkspaceAsync(result.RunId, projectPath, cancellationToken)
                 : await workspaceManager.AcquireIsolatedWorkspaceAsync(executionContext, projectPath, cancellationToken);
@@ -181,7 +211,7 @@ public sealed class AgentOrchestrator(
                 .Where(entry => entry.RunId != result.RunId)
                 .ToArray();
 
-            var plan = await planner.CreatePlanAsync(new PlannerContext(request.Task, index, history, result.ConversationId), cancellationToken);
+            var plan = await planner.CreatePlanAsync(new PlannerContext(input.Task, index, history, result.ConversationId), cancellationToken);
             var removedValidationSteps = NormalizePlan(plan, index);
             ValidatePlan(plan, policy, allowEmptyPlan: removedValidationSteps.Count > 0);
             if (removedValidationSteps.Count > 0)
@@ -210,7 +240,7 @@ public sealed class AgentOrchestrator(
                     $"开始并行执行 {ready.Length} 个工作项：{string.Join(", ", ready.Select(x => x.Title))}", cancellationToken);
                 var currentIndex = await indexer.BuildIndexAsync(workspace.RootPath, cancellationToken);
                 var executions = await Task.WhenAll(ready.Select(step => ExecuteWorkItemAsync(
-                    request.Task, plan, step, currentIndex, workspace, result, progressReporter,
+                    input.Task, plan, step, currentIndex, workspace, result, progressReporter,
                     developerCandidateCount, policy, cancellationToken)));
 
                 // 同一批任务虽然并行生成补丁，但补丁应用严格串行并进行内容哈希检查。
@@ -275,7 +305,7 @@ public sealed class AgentOrchestrator(
                     repairStep.Id, repairStep.RequiredRole, result.BuildFixIterations);
                 var previousTestCount = result.Validation.Test?.TotalTests;
                 var execution = await ExecuteWorkItemAsync(
-                    request.Task, plan, repairStep, repairIndex, workspace, result, progressReporter,
+                    input.Task, plan, repairStep, repairIndex, workspace, result, progressReporter,
                     developerCandidateCount, policy, cancellationToken, feedback);
                 if (!execution.Review.Approved)
                     throw new MaxIterationsExceededException("自动编译修复补丁未通过审核。");
@@ -299,7 +329,7 @@ public sealed class AgentOrchestrator(
             if (!result.Validation.IsSuccessful)
                 throw new MaxIterationsExceededException("达到最大自动编译修复次数，项目仍未通过验证。");
 
-            if (request.RequireHumanApproval)
+            if (input.RequireHumanApproval)
             {
                 if (workspace.Kind != WorkspaceIsolationKind.GitWorktree || workspace.RepositoryRoot is null || workspace.WorktreeRoot is null ||
                     workspace.TemporaryBranch is null || workspace.BaseHeadSha is null)
@@ -349,7 +379,7 @@ public sealed class AgentOrchestrator(
                     WorkspaceSourceIdentity = workspace.SourceIdentity,
                     WorkspaceRepositoryIdentity = workspace.RepositoryIdentity,
                     WorkspaceProjectRelativePath = workspace.ProjectRelativePath,
-                    IntegrationMode = request.ApprovalMode,
+                    IntegrationMode = input.ApprovalMode,
                     RiskSummary = BuildRiskSummary(result.Changes)
                 };
                 result.Status = AgentRunStatus.AwaitingApproval;
@@ -369,7 +399,7 @@ public sealed class AgentOrchestrator(
             if (executionLease is not null)
             {
                 var sourceWorkspaceIncarnation = CreateSourceWorkspaceIncarnation(executionContext);
-                var sourceIsRepository = request.CommitChanges &&
+                var sourceIsRepository = input.CommitChanges &&
                     await gitTool.IsRepositoryAsync(projectPath, cancellationToken);
                 if (sourceIsRepository && string.IsNullOrWhiteSpace(workspace.BaseHeadSha))
                 {
@@ -471,7 +501,7 @@ public sealed class AgentOrchestrator(
                 }
 
                 result.Validation = sourceValidation;
-                if (request.CommitChanges && await gitTool.IsRepositoryAsync(projectPath, cancellationToken))
+                if (input.CommitChanges && await gitTool.IsRepositoryAsync(projectPath, cancellationToken))
                 {
                     var commitPaths = result.Changes
                         .SelectMany(patch => patch.Changes)
