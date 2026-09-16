@@ -161,3 +161,10 @@ User/CRM files are untouched. No deletion, archive scan or cleanup is attempted.
 10,000,000,000-byte archive cleanup threshold is not attested as satisfied; inherited
 archive size is stale and prior cleanup/scan denial is not retried. The working checkout
 remains, so GitHub-only retention is not complete. No production accepted claim is made.
+
+## Successor: verification-view custody (717)
+
+See developer-runner-verification-view-ownership.md for fresh bound Build/Test/GetDiff
+workspace-view custody and detached GetDiff expectations across recording callbacks.
+It preserves the 716 observation guard and real-executor sticky snapshot guard; it does
+not seal broader recovery or claim live production acceptance.

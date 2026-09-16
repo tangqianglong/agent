@@ -202,12 +202,20 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             EnsureAdmittedActionUnchanged();
             var observationSnapshot = DeveloperObservationSnapshot.Capture(observation);
             observation = observationSnapshot.Value;
+            // Match fresh durable receipt expectation eligibility. Recovery retains its own
+            // validation lifecycle; read/team/control actions do not copy the change graph.
+            var verificationView = context.CommandWorkspace is not null &&
+                action is BuildAction or TestAction or GetDiffAction &&
+                !string.IsNullOrWhiteSpace(toolSession.DurableIdentitySha256)
+                ? DeveloperVerificationViewSnapshot.Capture(toolSession, action is GetDiffAction)
+                : null;
 
             void EnsureRecordingInputsUnchanged()
             {
-                // Preserve cancellation and accepted-action priority over observation drift.
+                // Preserve cancellation, accepted-action and observation priority.
                 EnsureAdmittedActionUnchanged();
                 observationSnapshot.EnsureUnchanged();
+                verificationView?.EnsureUnchanged();
             }
 
             state.Observations.Add(observation);
@@ -215,8 +223,8 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                 action,
                 observation,
                 state,
-                CreateCommandVerificationExpectation(context, toolSession, action, roundNo),
-                CreatePatchVerificationExpectation(context, toolSession, action, roundNo),
+                CreateCommandVerificationExpectation(context, toolSession, action, roundNo, verificationView),
+                CreatePatchVerificationExpectation(context, toolSession, action, roundNo, verificationView),
                 _receiptAuthenticator);
             // Authenticate the owned graph, then reject callback drift before recording it.
             EnsureRecordingInputsUnchanged();
@@ -1758,7 +1766,8 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
         DeveloperContext context,
         DeveloperToolSession toolSession,
         DeveloperAction action,
-        int roundNo)
+        int roundNo,
+        DeveloperVerificationViewSnapshot? verificationView = null)
     {
         var actionType = action switch
         {
@@ -1780,14 +1789,15 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             actionType,
             toolSession.DurableIdentitySha256,
             commandOperation.ForAction(actionType),
-            toolSession.VerificationWorkspaceSnapshotSha256);
+            verificationView is null ? toolSession.VerificationWorkspaceSnapshotSha256 : verificationView.WorkspaceSnapshotSha256);
     }
 
     private static DeveloperPatchVerificationExpectation? CreatePatchVerificationExpectation(
         DeveloperContext context,
         DeveloperToolSession toolSession,
         DeveloperAction action,
-        int roundNo)
+        int roundNo,
+        DeveloperVerificationViewSnapshot? verificationView = null)
     {
         if (action is not GetDiffAction || string.IsNullOrWhiteSpace(toolSession.DurableIdentitySha256))
             return null;
@@ -1802,8 +1812,8 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
         return new DeveloperPatchVerificationExpectation(
             toolSession.DurableIdentitySha256,
             inspectionOperation.ForAction("getdiff"),
-            toolSession.Changes.Values.ToArray(),
-            toolSession.VerificationWorkspaceSnapshotSha256);
+            verificationView is null ? toolSession.Changes.Values.ToArray() : verificationView.Changes,
+            verificationView is null ? toolSession.VerificationWorkspaceSnapshotSha256 : verificationView.WorkspaceSnapshotSha256);
     }
     private static FinishVerificationPolicy GetFinishVerificationPolicy(DeveloperSessionStepDefinition definition) =>
         GetFinishVerificationPolicy(definition.PromptPayload);
