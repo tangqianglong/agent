@@ -174,3 +174,12 @@ User/CRM files are untouched. No deletion, archive scan or cleanup is attempted.
 10,000,000,000-byte cleanup threshold is not attested as satisfied; inherited archive
 size is stale and prior scan/cleanup denial is not retried. The working checkout remains,
 so GitHub-only retention is incomplete. No production accepted claim is made.
+
+## Successor: recovered verifier custody (718)
+
+Round 718 extends the same invocation-local verification-view protection to cursor
+restoration and post-edit-replay receipt checks, with cancellation-before-drift priority.
+See developer-runner-recovery-verification-view-ownership.md for the frozen 118-case
+RED/GREEN evidence and the unchanged selected regression scope. Broader recovery
+callback custody and live production acceptance remain unsealed; this does not revise
+717's recorded evidence or turn the full goal into a completed one.

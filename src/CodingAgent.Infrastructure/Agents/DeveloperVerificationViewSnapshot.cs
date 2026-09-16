@@ -4,7 +4,8 @@ using CodingAgent.Domain.Models;
 
 namespace CodingAgent.Infrastructure.Agents;
 
-// Fresh receipt-recording custody, not permission to advance executor-owned state.
+// Receipt-verification custody in fresh recording and recovery, not permission to
+// advance executor-owned state.
 // Only bound GetDiff needs a detached patch graph; command receipts use the snapshot.
 internal sealed class DeveloperVerificationViewSnapshot
 {

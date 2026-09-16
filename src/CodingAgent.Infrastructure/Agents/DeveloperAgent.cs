@@ -202,13 +202,7 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             EnsureAdmittedActionUnchanged();
             var observationSnapshot = DeveloperObservationSnapshot.Capture(observation);
             observation = observationSnapshot.Value;
-            // Match fresh durable receipt expectation eligibility. Recovery retains its own
-            // validation lifecycle; read/team/control actions do not copy the change graph.
-            var verificationView = context.CommandWorkspace is not null &&
-                action is BuildAction or TestAction or GetDiffAction &&
-                !string.IsNullOrWhiteSpace(toolSession.DurableIdentitySha256)
-                ? DeveloperVerificationViewSnapshot.Capture(toolSession, action is GetDiffAction)
-                : null;
+            var verificationView = CaptureVerificationView(context, toolSession, action);
 
             void EnsureRecordingInputsUnchanged()
             {
@@ -396,7 +390,8 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                         ref durableRepeated,
                         ref previousExecutionFingerprint,
                         ref executionRepeated,
-                        ref noProgress);
+                        ref noProgress,
+                        cancellationToken);
                     recoveredSteps.Add((completion, action, observation, recoveredPolicy));
                     state.Observations.Add(observation);
                     AppendHistory(
@@ -499,7 +494,8 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                             recovered.Completion,
                             recovered.Action,
                             recovered.Observation,
-                            recovered.Policy);
+                            recovered.Policy,
+                            cancellationToken);
                     }
                 }
                 if (recoveredSteps.Any(step => step.Policy is
@@ -874,7 +870,8 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
         ref int durableRepeated,
         ref string? previousExecutionFingerprint,
         ref int executionRepeated,
-        ref int noProgress)
+        ref int noProgress,
+        CancellationToken cancellationToken)
     {
         if (completion.RoundNo != state.Round + 1 || completion.LlmCalls != state.LlmCalls + 1)
             throw new DeveloperSessionStepIntegrityException(
@@ -963,6 +960,8 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             throw new DeveloperSessionStepIntegrityException(
                 $"Developer ActionCounted semantics are invalid for round {completion.RoundNo}.");
 
+        cancellationToken.ThrowIfCancellationRequested();
+        var verificationView = CaptureVerificationView(context, toolSession, action);
         UpdateSessionVerificationState(
             action,
             observation,
@@ -971,16 +970,22 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                 context,
                 toolSession,
                 action,
-                completion.RoundNo),
+                completion.RoundNo,
+                verificationView),
             CreatePatchVerificationExpectation(
                 context,
                 toolSession,
                 action,
-                completion.RoundNo),
+                completion.RoundNo,
+                verificationView),
             _receiptAuthenticator,
             finishVerificationPolicy is
                 FinishVerificationPolicy.WorkspaceSnapshotCoherentAfterLatestMutationV5 or
                 FinishVerificationPolicy.AuthenticatedWorkspaceSnapshotCoherentAfterLatestMutationV6);
+        // A normally returning verifier must not change the inputs before cursor recovery
+        // continues. Directly thrown callback failures retain their original identity.
+        cancellationToken.ThrowIfCancellationRequested();
+        verificationView?.EnsureUnchanged();
         var expectedNoProgress = observation.ProducedNewInformation ? 0 : noProgress + 1;
         state.Round = completion.RoundNo;
         state.LlmCalls++;
@@ -1059,8 +1064,12 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
         DeveloperSessionStepCompletion completion,
         DeveloperAction action,
         DeveloperObservation observation,
-        FinishVerificationPolicy finishVerificationPolicy)
+        FinishVerificationPolicy finishVerificationPolicy,
+        CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        // Capture per action, not across legitimate workspace mutations during edit replay.
+        var verificationView = CaptureVerificationView(context, toolSession, action);
         var requireAuthentication = finishVerificationPolicy ==
             FinishVerificationPolicy.AuthenticatedWorkspaceSnapshotCoherentAfterLatestMutationV6;
         if (action is BuildAction or TestAction)
@@ -1077,7 +1086,8 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                 context,
                 toolSession,
                 action,
-                completion.RoundNo);
+                completion.RoundNo,
+                verificationView);
             var valid = requireAuthentication
                 ? HasAuthenticatedSnapshotBoundSuccessfulCommandReceipt(
                     observation,
@@ -1088,6 +1098,8 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                     observation,
                     expectation,
                     allowMetadataOnly: false);
+            cancellationToken.ThrowIfCancellationRequested();
+            verificationView?.EnsureUnchanged();
             if (!valid)
                 throw new DeveloperSessionStepIntegrityException(
                     $"Developer command receipt for round {completion.RoundNo} does not match the reconstructed source-workspace snapshot.");
@@ -1107,7 +1119,8 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             context,
             toolSession,
             action,
-            completion.RoundNo);
+            completion.RoundNo,
+            verificationView);
         var validPatch = requireAuthentication
             ? HasAuthenticatedSnapshotBoundPatchReceipt(
                 observation,
@@ -1118,6 +1131,8 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
                 observation,
                 patchExpectation,
                 allowMetadataOnly: false);
+        cancellationToken.ThrowIfCancellationRequested();
+        verificationView?.EnsureUnchanged();
         if (!validPatch)
             throw new DeveloperSessionStepIntegrityException(
                 $"Developer patch receipt for round {completion.RoundNo} does not match the reconstructed patch set and source-workspace snapshot.");
@@ -1761,6 +1776,17 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             Convert.FromHexString(left),
             Convert.FromHexString(right));
     }
+
+    private static DeveloperVerificationViewSnapshot? CaptureVerificationView(
+        DeveloperContext context,
+        DeveloperToolSession toolSession,
+        DeveloperAction action) =>
+        // Match durable receipt expectation eligibility; other actions need no change copy.
+        context.CommandWorkspace is not null &&
+        action is BuildAction or TestAction or GetDiffAction &&
+        !string.IsNullOrWhiteSpace(toolSession.DurableIdentitySha256)
+            ? DeveloperVerificationViewSnapshot.Capture(toolSession, action is GetDiffAction)
+            : null;
 
     private static DeveloperCommandVerificationExpectation? CreateCommandVerificationExpectation(
         DeveloperContext context,
