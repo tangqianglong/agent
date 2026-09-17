@@ -25,8 +25,18 @@ public sealed record ShellCommand(
 /// not synthesize a terminal command receipt, retry the side effect, or run cleanup that could race
 /// the still-running process.
 /// </summary>
-public sealed class CommandProcessOutcomeIndeterminateException(string message)
-    : Exception(message);
+public sealed class CommandProcessOutcomeIndeterminateException : Exception
+{
+    public CommandProcessOutcomeIndeterminateException(string message) : base(message)
+    {
+    }
+
+    /// <summary>Retains an adapter's original exception when surfacing its nested uncertainty signal.</summary>
+    public CommandProcessOutcomeIndeterminateException(string message, Exception innerException)
+        : base(message, innerException)
+    {
+    }
+}
 
 public enum CommandDispatchReconciliationStatus : byte
 {

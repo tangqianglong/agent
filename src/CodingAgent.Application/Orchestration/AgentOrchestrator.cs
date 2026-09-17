@@ -1293,6 +1293,14 @@ public sealed class AgentOrchestrator(
             cancellationToken.ThrowIfCancellationRequested();
             return summary;
         }
+        catch (Exception ex) when (ex is not CommandProcessOutcomeIndeterminateException &&
+            ContainsIndeterminateCommandProcess(ex))
+        {
+            // Normalize before cancellation/source settlement can mistake an adapter's wrapper
+            // for proof of exit. Retain the complete original cause, not just one aggregate leaf.
+            throw new CommandProcessOutcomeIndeterminateException(
+                "A validation command reported an indeterminate process outcome through an exception wrapper.", ex);
+        }
         catch (Exception ex) when (ex is not OperationCanceledException and not DurableOperationException
             and not OrchestrationArtifactIntegrityException and not SourceIntegrationJournalException
             and not CommandProcessOutcomeIndeterminateException and not AgentBudgetExceededException
@@ -1304,6 +1312,29 @@ public sealed class AgentOrchestrator(
             cancellationToken.ThrowIfCancellationRequested();
             throw;
         }
+    }
+
+    private static bool ContainsIndeterminateCommandProcess(Exception exception)
+    {
+        var pending = new Stack<Exception>();
+        var visited = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
+        pending.Push(exception);
+        while (pending.TryPop(out var current))
+        {
+            if (!visited.Add(current)) continue;
+            if (current is CommandProcessOutcomeIndeterminateException) return true;
+            if (current is AggregateException aggregate)
+            {
+                // InnerException exposes only the first aggregate cause. Walk every distinct
+                // node without recursion, repeated shared-subgraph expansion or producer equality.
+                foreach (var inner in aggregate.InnerExceptions) pending.Push(inner);
+            }
+            else if (current.InnerException is { } inner)
+            {
+                pending.Push(inner);
+            }
+        }
+        return false;
     }
 
     // CommandResult is mutable and may be retained/reused by the tool. Own each returned value
