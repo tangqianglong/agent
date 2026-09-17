@@ -296,7 +296,7 @@ public sealed class DotnetTool : IDotnetTool
         private readonly BoundedTextBuffer _standardError;
         private bool _hasStandardOutput;
         private bool _hasStandardError;
-        private CommandResult? _firstFailure;
+        private (CommandExecutionStatus Status, int? ExitCode)? _firstFailure;
         private bool _aggregationRejected;
         private long _durationTicks;
         private int _totalTests;
@@ -315,7 +315,10 @@ public sealed class DotnetTool : IDotnetTool
         {
             ArgumentNullException.ThrowIfNull(result);
             if (_aggregationRejected) return false;
-            if (_firstFailure is null && !result.IsSuccess) _firstFailure = result;
+            // Later dispatch may reuse or mutate backend-owned results. Retain only the
+            // first admitted failure values, never its mutable CommandResult reference.
+            if (_firstFailure is null && !result.IsSuccess)
+                _firstFailure = (result.Status, result.ExitCode);
             Append(_standardOutput, ref _hasStandardOutput, result.StandardOutput);
             Append(_standardError, ref _hasStandardError, result.StandardError);
             try
@@ -349,7 +352,7 @@ public sealed class DotnetTool : IDotnetTool
             Status = _firstFailure?.Status ?? (_aggregationRejected ? CommandExecutionStatus.Failed : CommandExecutionStatus.Succeeded),
             FileName = "dotnet",
             Arguments = $"test ({_projectCount} projects)",
-            ExitCode = _firstFailure is not null ? _firstFailure.ExitCode : (_aggregationRejected ? (int?)null : 0),
+            ExitCode = _firstFailure is not null ? _firstFailure.Value.ExitCode : (_aggregationRejected ? (int?)null : 0),
             StandardOutput = _standardOutput.ToString(),
             StandardError = _standardError.ToString(),
             Duration = TimeSpan.FromTicks(_durationTicks),
