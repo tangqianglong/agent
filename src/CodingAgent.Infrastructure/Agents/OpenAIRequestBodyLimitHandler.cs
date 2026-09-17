@@ -121,10 +121,20 @@ internal sealed class OpenAIRequestBodyLimitHandler : DelegatingHandler
             // Source cleanup can block, cancel, or dispose the now-published replacement.
             cancellationToken.ThrowIfCancellationRequested();
             sendingContent.ThrowIfDisposalRequested();
+            if (!ReferenceEquals(request.Content, sendingContent))
+            {
+                throw new InvalidOperationException(
+                    "The bounded OpenAI request content was replaced before network dispatch.");
+            }
             return await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
+            // A source cleanup callback or downstream handler can detach the admitted content.
+            // The request can no longer dispose it; close only our owned content, never its substitute.
+            // Existing send/copy pins still prevent erasure or budget release before physical settlement.
+            if (sendingContent is not null && !ReferenceEquals(request.Content, sendingContent))
+                OpenAIRequestBodyLimitResourceCleanup.TryDispose(sendingContent);
             // Cancellation is not physical settlement of downstream send or serialization.
             sendingContent?.CompleteSend();
         }
