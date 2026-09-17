@@ -5879,22 +5879,39 @@ public sealed class AgentJobManager : BackgroundService
         string.Equals(eventType, ManualRecoveryEventType, StringComparison.Ordinal) ||
         string.Equals(eventType, ApprovalManualRecoveryEventType, StringComparison.Ordinal);
 
-    private static bool RequiresManualRecovery(Exception exception) => exception switch
+    private static bool RequiresManualRecovery(Exception exception)
     {
-        ActionJournalDeterminismException => true,
-        ActionJournalIntegrityException => true,
-        ActionJournalVersionIncompatibilityException => true,
-        DurableCommandApprovalRejectedException => false,
-        DurableOperationException => true,
-        CommandProcessOutcomeIndeterminateException => true,
-        WorkspaceCheckpointException => true,
-        WorkspaceIntegrityException => true,
-        ActionJournalUnknownDispatchException => true,
-        ActionJournalTransitionException => true,
-        AggregateException aggregate => aggregate.InnerExceptions.Any(RequiresManualRecovery),
-        _ when exception.InnerException is not null => RequiresManualRecovery(exception.InnerException),
-        _ => false
-    };
+        var pending = new Stack<Exception>();
+        var visited = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
+        visited.Add(exception);
+        pending.Push(exception);
+        while (pending.TryPop(out var current))
+        {
+            // Terminal approval rejection remains a non-recovery leaf, even though it derives
+            // from DurableOperationException. It must not suppress an unrelated aggregate cause.
+            if (current is DurableCommandApprovalRejectedException) continue;
+            if (current is ActionJournalDeterminismException or ActionJournalIntegrityException
+                or ActionJournalVersionIncompatibilityException or DurableOperationException
+                or CommandProcessOutcomeIndeterminateException or WorkspaceCheckpointException
+                or WorkspaceIntegrityException or ActionJournalUnknownDispatchException
+                or ActionJournalTransitionException)
+                return true;
+
+            if (current is AggregateException aggregate)
+            {
+                foreach (var inner in aggregate.InnerExceptions)
+                {
+                    // De-duplicate on admission, before a shared subgraph can fill the worklist.
+                    if (visited.Add(inner)) pending.Push(inner);
+                }
+            }
+            else if (current.InnerException is { } inner && visited.Add(inner))
+            {
+                pending.Push(inner);
+            }
+        }
+        return false;
+    }
 
     private async Task SuspendForCommandApprovalAsync(
         ManagedJob state,
