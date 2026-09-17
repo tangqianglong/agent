@@ -5450,7 +5450,7 @@ public sealed class AgentJobManager : BackgroundService
             state.Job.NextAttemptAt = null;
         }
 
-        AgentDiagnostics.DeveloperReceiptSigningRecoveries.Add(1);
+        _ = AgentDiagnostics.TryRecordDeveloperReceiptSigningRecovery();
         if (recoveryAttempt > _options.DeveloperReceiptSigningRecoveryMaxAttempts)
         {
             var exhausted = new DeveloperReceiptSigningRecoveryExhaustedException(
@@ -5459,12 +5459,12 @@ public sealed class AgentJobManager : BackgroundService
             var exhaustedMessage =
                 "Developer receipt 签名能力连续不可用，已超过自动恢复上限 " +
                 $"({_options.DeveloperReceiptSigningRecoveryMaxAttempts})；任务已转入 ManualRecovery，禁止继续自动重放。";
-            _logger.LogError(
+            TryLog(() => _logger.LogError(
                 "Developer receipt signing recovery exhausted for durable job {JobId}, run attempt {RunAttemptId}, observed failure {RecoveryAttempt}; automatic replay is blocked",
                 state.Job.JobId,
                 executionContext.RunAttemptId,
-                recoveryAttempt);
-            AgentDiagnostics.DeveloperReceiptSigningRecoveryExhausted.Add(1);
+                recoveryAttempt));
+            _ = AgentDiagnostics.TryRecordDeveloperReceiptSigningRecoveryExhausted();
             lock (state.SyncRoot)
             {
                 state.Job.Status = AgentJobStatus.Running;
@@ -5500,16 +5500,16 @@ public sealed class AgentJobManager : BackgroundService
             $"第 {recoveryAttempt}/{_options.DeveloperReceiptSigningRecoveryMaxAttempts} 次自动恢复将在不少于 " +
             $"{Math.Ceiling(delay.TotalSeconds):0} 秒后由持有新 fencing token 的 Worker 继续。";
 
-        _logger.LogWarning(
+        TryLog(() => _logger.LogWarning(
             "Developer receipt signing is unavailable for durable job {JobId}, run attempt {RunAttemptId}; scheduling fenced recovery attempt {RecoveryAttempt}/{MaximumAttempts} after {DelayMilliseconds} ms",
             state.Job.JobId,
             executionContext.RunAttemptId,
             recoveryAttempt,
             _options.DeveloperReceiptSigningRecoveryMaxAttempts,
-            delay.TotalMilliseconds);
-        AgentDiagnostics.DeveloperReceiptSigningRecoveryDelayMilliseconds.Record(
+            delay.TotalMilliseconds));
+        _ = AgentDiagnostics.TryRecordDeveloperReceiptSigningRecoveryDelay(
             delay.TotalMilliseconds,
-            new KeyValuePair<string, object?>("attempt", recoveryAttempt));
+            recoveryAttempt);
 
         lock (state.SyncRoot)
         {

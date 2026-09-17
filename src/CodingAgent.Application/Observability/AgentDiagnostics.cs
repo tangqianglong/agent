@@ -1883,6 +1883,52 @@ public static class AgentDiagnostics
             new KeyValuePair<string, object?>("reason", "cancellation-drain"))
     ];
 
+    public static bool TryRecordDeveloperReceiptSigningRecovery()
+    {
+        try
+        {
+            DeveloperReceiptSigningRecoveries.Add(1);
+            return true;
+        }
+        catch
+        {
+            // Observer failures cannot prevent persistence of the authoritative recovery decision.
+            return false;
+        }
+    }
+
+    public static bool TryRecordDeveloperReceiptSigningRecoveryDelay(
+        double delayMilliseconds,
+        int recoveryAttempt)
+    {
+        try
+        {
+            DeveloperReceiptSigningRecoveryDelayMilliseconds.Record(
+                delayMilliseconds,
+                new KeyValuePair<string, object?>("attempt", recoveryAttempt));
+            return true;
+        }
+        catch
+        {
+            // The selected backoff remains authoritative even if an observer cannot record it.
+            return false;
+        }
+    }
+
+    public static bool TryRecordDeveloperReceiptSigningRecoveryExhausted()
+    {
+        try
+        {
+            DeveloperReceiptSigningRecoveryExhausted.Add(1);
+            return true;
+        }
+        catch
+        {
+            // Diagnostic failure cannot bypass the exhausted policy's ManualRecovery transition.
+            return false;
+        }
+    }
+
     public static bool TryRecordRunFinalizationRecovery(
         string status,
         string? reason = null)
