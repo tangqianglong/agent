@@ -1883,6 +1883,48 @@ public static class AgentDiagnostics
             new KeyValuePair<string, object?>("reason", "cancellation-drain"))
     ];
 
+    public static bool TryRecordJobEventPageReadDuration(double elapsedMilliseconds, in TagList tags)
+    {
+        try
+        {
+            JobEventPageReadMilliseconds.Record(elapsedMilliseconds, tags);
+            return true;
+        }
+        catch
+        {
+            // Observers cannot change the authoritative read outcome or replace its exception.
+            return false;
+        }
+    }
+
+    public static bool TryRecordJobEventPageSize(long size, in TagList tags)
+    {
+        try
+        {
+            JobEventPageSize.Record(size, tags);
+            return true;
+        }
+        catch
+        {
+            // A successfully materialized page remains available if telemetry delivery fails.
+            return false;
+        }
+    }
+
+    public static bool TryRecordJobEventPageReadError(in TagList tags)
+    {
+        try
+        {
+            JobEventPageReadErrors.Add(1, tags);
+            return true;
+        }
+        catch
+        {
+            // Preserve the original storage or materialization failure without fallback logging.
+            return false;
+        }
+    }
+
     public static bool TryRecordDeveloperReceiptSigningRecovery()
     {
         try

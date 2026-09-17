@@ -1062,16 +1062,16 @@ public sealed class AgentJobManager : BackgroundService
                 .Select(Clone)
                 .ToArray();
             var tags = new TagList { { "outcome", "success" } };
-            AgentDiagnostics.JobEventPageReadMilliseconds.Record(
+            _ = AgentDiagnostics.TryRecordJobEventPageReadDuration(
                 Stopwatch.GetElapsedTime(pageReadStarted).TotalMilliseconds,
                 tags);
-            AgentDiagnostics.JobEventPageSize.Record(events.LongLength, tags);
+            _ = AgentDiagnostics.TryRecordJobEventPageSize(events.LongLength, tags);
             return events;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             var tags = new TagList { { "outcome", "cancelled" } };
-            AgentDiagnostics.JobEventPageReadMilliseconds.Record(
+            _ = AgentDiagnostics.TryRecordJobEventPageReadDuration(
                 Stopwatch.GetElapsedTime(pageReadStarted).TotalMilliseconds,
                 tags);
             throw;
@@ -1079,10 +1079,10 @@ public sealed class AgentJobManager : BackgroundService
         catch (Exception)
         {
             var tags = new TagList { { "outcome", "error" } };
-            AgentDiagnostics.JobEventPageReadMilliseconds.Record(
+            _ = AgentDiagnostics.TryRecordJobEventPageReadDuration(
                 Stopwatch.GetElapsedTime(pageReadStarted).TotalMilliseconds,
                 tags);
-            AgentDiagnostics.JobEventPageReadErrors.Add(1, tags);
+            _ = AgentDiagnostics.TryRecordJobEventPageReadError(tags);
             throw;
         }
     }
