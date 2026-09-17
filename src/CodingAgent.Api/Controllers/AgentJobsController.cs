@@ -184,7 +184,8 @@ public sealed class AgentJobsController(
         try
         {
             streamToken.ThrowIfCancellationRequested();
-            if (await jobs.GetAsync(jobId, principal.Owner, streamToken) is null)
+            var snapshot = await jobs.GetAsync(jobId, principal.Owner, streamToken);
+            if (snapshot is null)
             {
                 Response.StatusCode = StatusCodes.Status404NotFound;
                 return;
@@ -207,6 +208,7 @@ public sealed class AgentJobsController(
             while (true)
             {
                 streamToken.ThrowIfCancellationRequested();
+                var terminalObservedBeforePage = snapshot?.IsTerminal == true;
                 var events = await jobs.GetEventsAsync(jobId, sequence, principal.Owner, streamToken);
                 foreach (var item in events)
                 {
@@ -222,7 +224,7 @@ public sealed class AgentJobsController(
                     lastFlushTimestamp = _timeProvider.GetTimestamp();
                 }
 
-                var snapshot = await jobs.GetAsync(jobId, principal.Owner, streamToken);
+                snapshot = await jobs.GetAsync(jobId, principal.Owner, streamToken);
                 if (events.Count == 0 && snapshot is null)
                 {
                     closeOutcome = "job_missing";
@@ -230,6 +232,12 @@ public sealed class AgentJobsController(
                 }
                 if (events.Count == 0 && snapshot?.IsTerminal == true)
                 {
+                    // An old empty page cannot certify a newly committed terminal snapshot
+                    // that advertises unseen events. Read again after observing that snapshot.
+                    // Once terminal was already observed, an empty page closes even across
+                    // retained-history gaps; this is not an unbounded watermark wait.
+                    if (!terminalObservedBeforePage && snapshot.LastEventSequence > sequence)
+                        continue;
                     closeOutcome = "terminal";
                     break;
                 }
