@@ -1936,27 +1936,28 @@ public static class AgentDiagnostics
         }
     }
 
-    public static JobStoreStartupProjectionActivity? StartJobStoreStartupProjection(int maxEventsPerJob)
+    public static DiagnosticActivity? StartJobRun() => StartDiagnosticActivity("agent.job.run");
+
+    private static DiagnosticActivity? StartDiagnosticActivity(string name)
     {
-        var projection = new JobStoreStartupProjectionActivity(maxEventsPerJob);
-        return projection.IsActive ? projection : null;
+        var activity = new DiagnosticActivity(name);
+        return activity.IsActive ? activity : null;
     }
 
-    /// <summary>Owns only startup-projection tracing; listener failures must not control startup.</summary>
-    public sealed class JobStoreStartupProjectionActivity : IDisposable
+    /// <summary>Owns a best-effort trace without allowing listener failures to control execution.</summary>
+    public sealed class DiagnosticActivity : IDisposable
     {
         private readonly Activity? _parent = Activity.Current;
         private Activity? _activity;
         internal bool IsActive => _activity is not null;
 
-        internal JobStoreStartupProjectionActivity(int maxEventsPerJob)
+        internal DiagnosticActivity(string name)
         {
             try
             {
                 // Acquire ownership before Start: CurrentChanged/ActivityStarted can throw after activation.
-                _activity = ActivitySource.CreateActivity("agent.job_store.startup_projection", ActivityKind.Internal);
+                _activity = ActivitySource.CreateActivity(name, ActivityKind.Internal);
                 _activity?.Start();
-                _activity?.SetTag("agent.job_store.max_events_per_job", maxEventsPerJob);
             }
             catch
             {
@@ -1964,43 +1965,16 @@ public static class AgentDiagnostics
             }
         }
 
-        public void SetSuccess(int jobs, long events)
+        public void SetTag(string key, object? value)
         {
-            try
-            {
-                _activity?.SetTag("agent.job_store.job_count", jobs);
-                _activity?.SetTag("agent.job_store.event_count", events);
-                _activity?.SetStatus(ActivityStatusCode.Ok);
-            }
-            catch
-            {
-                // Never emit fallback diagnostics through a potentially failing subscriber.
-            }
+            try { _activity?.SetTag(key, value); }
+            catch { /* Diagnostics must not replace the execution outcome. */ }
         }
 
-        public void SetCancelled()
+        public void SetStatus(ActivityStatusCode status, string? description = null)
         {
-            try
-            {
-                _activity?.SetTag("outcome", "cancelled");
-            }
-            catch
-            {
-                // Keep the original caller cancellation.
-            }
-        }
-
-        public void SetError(string errorType)
-        {
-            try
-            {
-                _activity?.SetTag("error.type", errorType);
-                _activity?.SetStatus(ActivityStatusCode.Error, "startup_projection_failed");
-            }
-            catch
-            {
-                // Keep the original storage/materialization exception.
-            }
+            try { _activity?.SetStatus(status, description); }
+            catch { /* Never emit fallback diagnostics through the failing subscriber. */ }
         }
 
         public void Dispose()
@@ -2032,6 +2006,42 @@ public static class AgentDiagnostics
                 }
             }
         }
+    }
+
+    public static JobStoreStartupProjectionActivity? StartJobStoreStartupProjection(int maxEventsPerJob)
+    {
+        var projection = new JobStoreStartupProjectionActivity(maxEventsPerJob);
+        return projection.IsActive ? projection : null;
+    }
+
+    /// <summary>Owns only startup-projection tracing; listener failures must not control startup.</summary>
+    public sealed class JobStoreStartupProjectionActivity : IDisposable
+    {
+        private readonly DiagnosticActivity? _activity;
+        internal bool IsActive => _activity?.IsActive == true;
+
+        internal JobStoreStartupProjectionActivity(int maxEventsPerJob)
+        {
+            _activity = StartDiagnosticActivity("agent.job_store.startup_projection");
+            _activity?.SetTag("agent.job_store.max_events_per_job", maxEventsPerJob);
+        }
+
+        public void SetSuccess(int jobs, long events)
+        {
+            _activity?.SetTag("agent.job_store.job_count", jobs);
+            _activity?.SetTag("agent.job_store.event_count", events);
+            _activity?.SetStatus(ActivityStatusCode.Ok);
+        }
+
+        public void SetCancelled() => _activity?.SetTag("outcome", "cancelled");
+
+        public void SetError(string errorType)
+        {
+            _activity?.SetTag("error.type", errorType);
+            _activity?.SetStatus(ActivityStatusCode.Error, "startup_projection_failed");
+        }
+
+        public void Dispose() => _activity?.Dispose();
     }
 
     public static bool TryRecordJobEventPageReadDuration(double elapsedMilliseconds, in TagList tags)

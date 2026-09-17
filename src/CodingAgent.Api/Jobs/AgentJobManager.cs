@@ -4110,7 +4110,7 @@ public sealed class AgentJobManager : BackgroundService
         }
 
         var runStarted = Stopwatch.GetTimestamp();
-        using var activity = AgentDiagnostics.ActivitySource.StartActivity("agent.job.run", ActivityKind.Internal);
+        using var activity = AgentDiagnostics.StartJobRun();
         activity?.SetTag("agent.job.id", state.Job.JobId);
         activity?.SetTag("agent.job.attempt", state.Job.Attempt);
         activity?.SetTag("agent.worker.id", workerName);
@@ -4645,7 +4645,7 @@ public sealed class AgentJobManager : BackgroundService
     private void CompleteJobRunAndReleaseAdmission(
         ManagedJob state,
         long runStarted,
-        Activity? activity)
+        AgentDiagnostics.DiagnosticActivity? activity)
     {
         var finalStatus = state.Job.Status;
         var elapsedMilliseconds = Stopwatch.GetElapsedTime(runStarted).TotalMilliseconds;
