@@ -1235,6 +1235,7 @@ public sealed class AgentOrchestrator(
             };
             cancellationToken.ThrowIfCancellationRequested();
             ArgumentNullException.ThrowIfNull(summary.Restore);
+            summary.Restore = CaptureValidationCommand(summary.Restore);
             await ReportCommandAsync(progressReporter, runId, "restore", summary.Restore, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (!summary.Restore.IsSuccess) return summary;
@@ -1245,6 +1246,7 @@ public sealed class AgentOrchestrator(
                 cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             ArgumentNullException.ThrowIfNull(summary.Build);
+            summary.Build = CaptureValidationCommand(summary.Build);
             await ReportCommandAsync(progressReporter, runId, "build", summary.Build, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (!summary.Build.IsSuccess) return summary;
@@ -1255,6 +1257,7 @@ public sealed class AgentOrchestrator(
                 cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             ArgumentNullException.ThrowIfNull(summary.Test);
+            summary.Test = CaptureValidationCommand(summary.Test);
             await ReportCommandAsync(progressReporter, runId, "test", summary.Test, cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             if (!summary.Test.IsSuccess) return summary;
@@ -1270,7 +1273,7 @@ public sealed class AgentOrchestrator(
                 // Check each producer pull; foreach disposes the enumerator on cancellation.
                 cancellationToken.ThrowIfCancellationRequested();
                 ArgumentNullException.ThrowIfNull(gate.Value);
-                summary.QualityGates.Add(gate.Key, gate.Value);
+                summary.QualityGates.Add(gate.Key, CaptureValidationCommand(gate.Value));
             }
             cancellationToken.ThrowIfCancellationRequested();
             foreach (var gate in summary.QualityGates)
@@ -1294,6 +1297,24 @@ public sealed class AgentOrchestrator(
             throw;
         }
     }
+
+    // CommandResult is mutable and may be retained/reused by the tool. Own each returned value
+    // before observers, later commands, or another quality entry can change its validation meaning.
+    // Strings are immutable; this is not an atomic snapshot of concurrent producer writes.
+    private static CommandResult CaptureValidationCommand(CommandResult command) => new()
+    {
+        Status = command.Status,
+        FileName = command.FileName,
+        Arguments = command.Arguments,
+        ExitCode = command.ExitCode,
+        StandardOutput = command.StandardOutput,
+        StandardError = command.StandardError,
+        Duration = command.Duration,
+        TotalTests = command.TotalTests,
+        PassedTests = command.PassedTests,
+        FailedTests = command.FailedTests,
+        SkippedTests = command.SkippedTests
+    };
 
     private static ValueTask ReportCommandAsync(
         IAgentRunProgressReporter reporter,
