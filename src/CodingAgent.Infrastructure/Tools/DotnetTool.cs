@@ -258,11 +258,42 @@ public sealed class DotnetTool : IDotnetTool
                 childOperation,
                 DurableReplayClass.Never,
                 cancellationToken);
+            result = AdmitNonTestResult(result);
             results.Add(command.Gate, result);
             if (!result.IsSuccess) break;
         }
         return results;
     }
+    private CommandResult AdmitNonTestResult(CommandResult result)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        if (!result.IsSuccess || result.ExitCode is 0) return result;
+
+        // A status label cannot override absent or contradictory process-exit evidence.
+        // Keep the backend-owned receipt unchanged; reject only this admitted observation.
+        var error = new BoundedTextBuffer(_maxCommandOutputLength);
+        if (!string.IsNullOrWhiteSpace(result.StandardError))
+        {
+            error.Append(result.StandardError);
+            error.Append(Environment.NewLine);
+        }
+        error.Append("dotnet command rejected: successful process requires a zero exit code.");
+        return new CommandResult
+        {
+            Status = CommandExecutionStatus.Failed,
+            FileName = result.FileName,
+            Arguments = result.Arguments,
+            ExitCode = result.ExitCode,
+            StandardOutput = result.StandardOutput,
+            StandardError = error.ToString(),
+            Duration = result.Duration,
+            TotalTests = result.TotalTests,
+            PassedTests = result.PassedTests,
+            FailedTests = result.FailedTests,
+            SkippedTests = result.SkippedTests
+        };
+    }
+
     private void EnsureTestsWereDiscovered(CommandResult result)
     {
         if (!result.IsSuccess) return;
@@ -436,12 +467,13 @@ public sealed class DotnetTool : IDotnetTool
         var config = await LoadConfigurationAsync(projectPath, cancellationToken);
         var configured = key == "restore" ? config?.Restore : config?.Build;
         var arguments = configured is { Count: > 0 } ? ValidateArguments(projectPath, key, configured) : defaults;
-        return await ExecuteCommandAsync(
+        var result = await ExecuteCommandAsync(
             projectPath,
             new ShellCommand("dotnet", arguments, projectPath),
             operation,
             replayClass,
             cancellationToken);
+        return AdmitNonTestResult(result);
     }
 
     private async Task<CommandResult> ExecuteCommandAsync(
