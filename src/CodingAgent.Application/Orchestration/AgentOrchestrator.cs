@@ -304,10 +304,12 @@ public sealed class AgentOrchestrator(
                 }
             }
 
+            cancellationToken.ThrowIfCancellationRequested();
             result.Status = AgentRunStatus.Validating;
             await ReportAsync(progressReporter, result.RunId, AgentRunStatus.Validating, "validation.started",
                 "开始在隔离工作区执行 restore、build 和 test。", cancellationToken);
-            result.Validation = await ValidateAsync(
+            cancellationToken.ThrowIfCancellationRequested();
+            var isolatedValidation = await ValidateAsync(
                 workspace.RootPath,
                 $"validation/isolated/pass/{result.BuildFixIterations}",
                 "isolated-workspace",
@@ -317,13 +319,19 @@ public sealed class AgentOrchestrator(
                 progressReporter,
                 cancellationToken);
 
+            cancellationToken.ThrowIfCancellationRequested();
+            result.Validation = isolatedValidation;
+
             // 编译或测试失败时，自动创建“验证修复”工作项并进入 Developer -> Reviewer 循环。
             while (!result.Validation.IsSuccessful && result.BuildFixIterations < policy.MaxBuildFixIterations)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 result.BuildFixIterations++;
                 var feedback = BuildValidationFeedback(result.Validation, policy.MaxValidationFeedbackCharacters);
-                var repairIndex = OrchestrationProjectIndexSnapshot.Capture(
-                    await indexer.BuildIndexAsync(workspace.RootPath, cancellationToken));
+                var suppliedRepairIndex = await indexer.BuildIndexAsync(workspace.RootPath, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                ArgumentNullException.ThrowIfNull(suppliedRepairIndex);
+                var repairIndex = OrchestrationProjectIndexSnapshot.Capture(suppliedRepairIndex);
                 var repairAllowedPaths = BuildRepairAllowedPaths(plan, repairIndex, result, feedback);
                 var repairStep = new TaskStep
                 {
@@ -340,6 +348,7 @@ public sealed class AgentOrchestrator(
                 await ReportAsync(progressReporter, result.RunId, AgentRunStatus.Developing, "validation.repair.started",
                     $"验证失败，启动第 {result.BuildFixIterations} 轮自动修复。", cancellationToken,
                     repairStep.Id, repairStep.RequiredRole, result.BuildFixIterations);
+                cancellationToken.ThrowIfCancellationRequested();
                 var previousTestCount = result.Validation.Test?.TotalTests;
                 var execution = await ExecuteWorkItemAsync(
                     input.Task, plan, repairStep, repairIndex, workspace, result, progressReporter,
@@ -351,7 +360,7 @@ public sealed class AgentOrchestrator(
                 await patchApplier.ApplyAsync(workspace.RootPath, execution.Patch, repairStep.AllowedPaths, projectLock, cancellationToken);
                 result.Changes.Add(execution.Patch);
                 result.Reviews.Add(execution.Review);
-                result.Validation = await ValidateAsync(
+                var repairValidation = await ValidateAsync(
                 workspace.RootPath,
                 $"validation/isolated/pass/{result.BuildFixIterations}",
                 "isolated-workspace",
@@ -360,6 +369,8 @@ public sealed class AgentOrchestrator(
                 result.RunId,
                 progressReporter,
                 cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                result.Validation = repairValidation;
                 if (previousTestCount is > 0 && result.Validation.Test?.TotalTests is { } currentTestCount && currentTestCount < previousTestCount)
                     throw new InvalidOperationException($"测试发现数量从 {previousTestCount} 异常下降到 {currentTestCount}，拒绝验证通过。");
             }
@@ -531,6 +542,7 @@ public sealed class AgentOrchestrator(
                     result.RunId,
                     progressReporter,
                     cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!sourceValidation.IsSuccessful)
                 {
                     await RollbackAllAsync(sourceRollbacks, projectLock, cancellationToken);
@@ -1211,41 +1223,76 @@ public sealed class AgentOrchestrator(
         IAgentRunProgressReporter progressReporter,
         CancellationToken cancellationToken)
     {
-        var summary = new ValidationSummary
+        cancellationToken.ThrowIfCancellationRequested();
+        try
         {
-            Restore = await dotnetTool.RestoreAsync(
+            var summary = new ValidationSummary
+            {
+                Restore = await dotnetTool.RestoreAsync(
+                    projectPath,
+                    new DurableOperationContext(nodeKey, "restore", workingDirectoryIdentity, workspaceId, workspaceGeneration),
+                    cancellationToken)
+            };
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(summary.Restore);
+            await ReportCommandAsync(progressReporter, runId, "restore", summary.Restore, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!summary.Restore.IsSuccess) return summary;
+
+            summary.Build = await dotnetTool.BuildAsync(
                 projectPath,
-                new DurableOperationContext(nodeKey, "restore", workingDirectoryIdentity, workspaceId, workspaceGeneration),
-                cancellationToken)
-        };
-        await ReportCommandAsync(progressReporter, runId, "restore", summary.Restore, cancellationToken);
-        if (!summary.Restore.IsSuccess) return summary;
+                new DurableOperationContext(nodeKey, "build", workingDirectoryIdentity, workspaceId, workspaceGeneration),
+                cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(summary.Build);
+            await ReportCommandAsync(progressReporter, runId, "build", summary.Build, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!summary.Build.IsSuccess) return summary;
 
-        summary.Build = await dotnetTool.BuildAsync(
-            projectPath,
-            new DurableOperationContext(nodeKey, "build", workingDirectoryIdentity, workspaceId, workspaceGeneration),
-            cancellationToken);
-        await ReportCommandAsync(progressReporter, runId, "build", summary.Build, cancellationToken);
-        if (!summary.Build.IsSuccess) return summary;
+            summary.Test = await dotnetTool.TestAsync(
+                projectPath,
+                new DurableOperationContext(nodeKey, "test", workingDirectoryIdentity, workspaceId, workspaceGeneration),
+                cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(summary.Test);
+            await ReportCommandAsync(progressReporter, runId, "test", summary.Test, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!summary.Test.IsSuccess) return summary;
 
-        summary.Test = await dotnetTool.TestAsync(
-            projectPath,
-            new DurableOperationContext(nodeKey, "test", workingDirectoryIdentity, workspaceId, workspaceGeneration),
-            cancellationToken);
-        await ReportCommandAsync(progressReporter, runId, "test", summary.Test, cancellationToken);
-        if (!summary.Test.IsSuccess) return summary;
-
-        var configuredGates = await dotnetTool.RunConfiguredQualityGatesAsync(
-            projectPath,
-            new DurableOperationContext(nodeKey, "quality", workingDirectoryIdentity, workspaceId, workspaceGeneration),
-            cancellationToken);
-        summary.QualityGates = configuredGates.ToDictionary(
-            pair => pair.Key,
-            pair => pair.Value,
-            StringComparer.OrdinalIgnoreCase);
-        foreach (var gate in summary.QualityGates)
-            await ReportCommandAsync(progressReporter, runId, gate.Key, gate.Value, cancellationToken);
-        return summary;
+            var configuredGates = await dotnetTool.RunConfiguredQualityGatesAsync(
+                projectPath,
+                new DurableOperationContext(nodeKey, "quality", workingDirectoryIdentity, workspaceId, workspaceGeneration),
+                cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            ArgumentNullException.ThrowIfNull(configuredGates);
+            foreach (var gate in configuredGates)
+            {
+                // Check each producer pull; foreach disposes the enumerator on cancellation.
+                cancellationToken.ThrowIfCancellationRequested();
+                ArgumentNullException.ThrowIfNull(gate.Value);
+                summary.QualityGates.Add(gate.Key, gate.Value);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var gate in summary.QualityGates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await ReportCommandAsync(progressReporter, runId, gate.Key, gate.Value, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return summary;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException and not DurableOperationException
+            and not OrchestrationArtifactIntegrityException and not SourceIntegrationJournalException
+            and not CommandProcessOutcomeIndeterminateException and not AgentBudgetExceededException
+            and not AgentPromptMemoryAdmissionRejectedException)
+        {
+            // Drain the awaited collaborator, then discard ordinary late failures. Keep explicit
+            // integrity, indeterminate-process, deadline and admission contracts authoritative.
+            // Throw here (inside the source-validation callback) so its coordinator settles cancellation.
+            cancellationToken.ThrowIfCancellationRequested();
+            throw;
+        }
     }
 
     private static ValueTask ReportCommandAsync(
