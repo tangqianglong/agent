@@ -5743,7 +5743,8 @@ public sealed class AgentJobManager : BackgroundService
             }
         }
 
-        _logger.LogError(failure, "Background agent job {JobId} failed", state.Job.JobId);
+        // Diagnostic failures must not strand terminal job publication after finalization.
+        TryLog(() => _logger.LogError(failure, "Background agent job {JobId} failed", state.Job.JobId));
         var completedAt = DateTimeOffset.UtcNow;
         projectedOverload = !requiresManualRecovery
             ? exception as AgentPromptMemoryAdmissionRejectedException
