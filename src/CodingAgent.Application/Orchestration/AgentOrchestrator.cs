@@ -269,15 +269,19 @@ public sealed class AgentOrchestrator(
                 result.Status = AgentRunStatus.Developing;
                 await ReportAsync(progressReporter, result.RunId, AgentRunStatus.Developing, "development.batch.started",
                     $"开始并行执行 {ready.Length} 个工作项：{string.Join(", ", ready.Select(x => x.Title))}", cancellationToken);
-                var currentIndex = OrchestrationProjectIndexSnapshot.Capture(
-                    await indexer.BuildIndexAsync(workspace.RootPath, cancellationToken));
+                cancellationToken.ThrowIfCancellationRequested();
+                var suppliedCurrentIndex = await indexer.BuildIndexAsync(workspace.RootPath, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                var currentIndex = OrchestrationProjectIndexSnapshot.Capture(suppliedCurrentIndex);
                 var executions = await Task.WhenAll(ready.Select(step => ExecuteWorkItemAsync(
                     input.Task, plan, step, currentIndex, workspace, result, progressReporter,
                     developerCandidateCount, policy, cancellationToken)));
+                cancellationToken.ThrowIfCancellationRequested();
 
                 // 同一批任务虽然并行生成补丁，但补丁应用严格串行并进行内容哈希检查。
                 foreach (var execution in executions)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (!execution.Review.Approved)
                         throw new MaxIterationsExceededException($"任务 {execution.Step.Id} 在最大审核次数内未获批准。");
 
@@ -340,6 +344,7 @@ public sealed class AgentOrchestrator(
                 var execution = await ExecuteWorkItemAsync(
                     input.Task, plan, repairStep, repairIndex, workspace, result, progressReporter,
                     developerCandidateCount, policy, cancellationToken, feedback);
+                cancellationToken.ThrowIfCancellationRequested();
                 if (!execution.Review.Approved)
                     throw new MaxIterationsExceededException("自动编译修复补丁未通过审核。");
 
@@ -782,6 +787,7 @@ public sealed class AgentOrchestrator(
         CancellationToken cancellationToken,
         string? validationFeedback = null)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         ReviewResult? review = null;
         CodePatch? patch = null;
         string? previousPatchFingerprint = null;
@@ -789,9 +795,11 @@ public sealed class AgentOrchestrator(
         step.Status = WorkItemStatus.InProgress;
         await ReportAsync(progressReporter, run.RunId, AgentRunStatus.Developing, "work-item.started",
             $"{step.RequiredRole} 开始执行：{step.Title}", cancellationToken, step.Id, step.RequiredRole);
+        cancellationToken.ThrowIfCancellationRequested();
 
         for (var attempt = 1; attempt <= policy.MaxReviewIterations; attempt++)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var selected = await CreateAndSelectPatchAsync(
                 requirement,
                 plan,
@@ -806,6 +814,7 @@ public sealed class AgentOrchestrator(
                 progressReporter,
                 policy,
                 cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             patch = selected.Patch;
             var patchFingerprint = ComputePatchFingerprint(patch);
             repeatedPatchSelections = patchFingerprint.Equals(previousPatchFingerprint, StringComparison.Ordinal)
@@ -823,28 +832,48 @@ public sealed class AgentOrchestrator(
             await ReportAsync(progressReporter, run.RunId, AgentRunStatus.Developing, "patch.created",
                 $"{patch.AuthorRole} 已生成 Patch，包含 {patch.Changes.Count} 个文件变更。", cancellationToken,
                 step.Id, patch.AuthorRole, attempt);
+            cancellationToken.ThrowIfCancellationRequested();
 
             run.Status = AgentRunStatus.Reviewing;
             await ReportAsync(progressReporter, run.RunId, AgentRunStatus.Reviewing, "review.started",
                 $"ReviewerAgent 开始第 {attempt} 轮审核：{step.Title}", cancellationToken,
                 step.Id, "ReviewerAgent", attempt);
+            cancellationToken.ThrowIfCancellationRequested();
             var reviewHistory = await conversationMemory.GetAsync(run.ResourceOwner, run.ConversationId, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             var reviewView = OrchestrationPlanSnapshot.CreateAgentView(plan, step);
             var reviewPatchView = OrchestrationArtifactSnapshot.CapturePatch(patch);
-            var suppliedReview = await reviewer.ReviewAsync(
-                new ReviewerContext(requirement, reviewView.Plan, reviewView.WorkItem, reviewPatchView,
-                    OrchestrationProjectIndexSnapshot.Capture(index), reviewHistory), cancellationToken);
+            ReviewResult suppliedReview;
+            try
+            {
+                suppliedReview = await reviewer.ReviewAsync(
+                    new ReviewerContext(requirement, reviewView.Plan, reviewView.WorkItem, reviewPatchView,
+                        OrchestrationProjectIndexSnapshot.Capture(index), reviewHistory), cancellationToken);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException and not DurableOperationException
+                and not OrchestrationArtifactIntegrityException)
+            {
+                // A late ordinary failure is cancellation, not an adopted review or a failed run.
+                // Explicit integrity/deadline exceptions keep their existing precedence.
+                cancellationToken.ThrowIfCancellationRequested();
+                throw;
+            }
+            cancellationToken.ThrowIfCancellationRequested();
             OrchestrationArtifactSnapshot.EnsurePatchUnchanged(patch, reviewPatchView);
+            ArgumentNullException.ThrowIfNull(suppliedReview);
             review = OrchestrationArtifactSnapshot.CaptureReview(suppliedReview)!;
+            cancellationToken.ThrowIfCancellationRequested();
             run.ReviewIterations++;
             lock (run.Reviews)
                 run.Reviews.Add(review);
             await RememberAsync(run.ResourceOwner, run.RunId, run.ConversationId, $"review/{step.Id}/attempt/{attempt}", ConversationEntryType.Review, review.ReviewerRole, JsonSerializer.Serialize(review), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             await ReportAsync(progressReporter, run.RunId, AgentRunStatus.Reviewing, "review.completed",
                 review.Approved
                     ? $"第 {attempt} 轮审核通过：{step.Title}"
                     : $"第 {attempt} 轮审核要求修复 {review.Issues.Count} 个问题：{step.Title}",
                 cancellationToken, step.Id, review.ReviewerRole, attempt, review.Approved);
+            cancellationToken.ThrowIfCancellationRequested();
             logger.LogInformation(
                 "工作项 {StepId} 第 {Attempt} 轮审核：Approved={Approved}; Summary={Summary}; Issues={Issues}",
                 step.Id,
@@ -862,6 +891,7 @@ public sealed class AgentOrchestrator(
             step.Status = WorkItemStatus.ChangesRequested;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         return new WorkItemExecution(step, patch!, review!);
     }
 
