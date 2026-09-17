@@ -473,10 +473,11 @@ internal sealed class AgentChatCompletionProvider : IAgentChatCompletionProvider
         {
             instance.TransportLifetime.Dispose();
         }
-        catch (Exception ex)
+        catch (Exception)
         {
+            // Transport exceptions may contain credentials or provider-controlled exception graphs.
+            // Keep the cleanup warning, but never pass the raw exception or inspect its properties.
             TryLog(() => _logger.LogWarning(
-                ex,
                 "OpenAI model client transport disposal failed during provider shutdown."));
         }
     }
