@@ -1883,6 +1883,157 @@ public static class AgentDiagnostics
             new KeyValuePair<string, object?>("reason", "cancellation-drain"))
     ];
 
+    public static bool TryRecordJobStoreStartupProjectionDuration(double elapsedMilliseconds, in TagList tags)
+    {
+        try
+        {
+            JobStoreStartupProjectionMilliseconds.Record(elapsedMilliseconds, tags);
+            return true;
+        }
+        catch
+        {
+            // Projection storage, materialization and cancellation remain authoritative.
+            return false;
+        }
+    }
+
+    public static bool TryRecordJobStoreStartupProjectionJobs(long jobs, in TagList tags)
+    {
+        try
+        {
+            JobStoreStartupProjectionJobs.Record(jobs, tags);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool TryRecordJobStoreStartupProjectionEvents(long events, in TagList tags)
+    {
+        try
+        {
+            JobStoreStartupProjectionEvents.Record(events, tags);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static bool TryRecordJobStoreStartupProjectionError(in TagList tags)
+    {
+        try
+        {
+            JobStoreStartupProjectionErrors.Add(1, tags);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static JobStoreStartupProjectionActivity? StartJobStoreStartupProjection(int maxEventsPerJob)
+    {
+        var projection = new JobStoreStartupProjectionActivity(maxEventsPerJob);
+        return projection.IsActive ? projection : null;
+    }
+
+    /// <summary>Owns only startup-projection tracing; listener failures must not control startup.</summary>
+    public sealed class JobStoreStartupProjectionActivity : IDisposable
+    {
+        private readonly Activity? _parent = Activity.Current;
+        private Activity? _activity;
+        internal bool IsActive => _activity is not null;
+
+        internal JobStoreStartupProjectionActivity(int maxEventsPerJob)
+        {
+            try
+            {
+                // Acquire ownership before Start: CurrentChanged/ActivityStarted can throw after activation.
+                _activity = ActivitySource.CreateActivity("agent.job_store.startup_projection", ActivityKind.Internal);
+                _activity?.Start();
+                _activity?.SetTag("agent.job_store.max_events_per_job", maxEventsPerJob);
+            }
+            catch
+            {
+                Dispose();
+            }
+        }
+
+        public void SetSuccess(int jobs, long events)
+        {
+            try
+            {
+                _activity?.SetTag("agent.job_store.job_count", jobs);
+                _activity?.SetTag("agent.job_store.event_count", events);
+                _activity?.SetStatus(ActivityStatusCode.Ok);
+            }
+            catch
+            {
+                // Never emit fallback diagnostics through a potentially failing subscriber.
+            }
+        }
+
+        public void SetCancelled()
+        {
+            try
+            {
+                _activity?.SetTag("outcome", "cancelled");
+            }
+            catch
+            {
+                // Keep the original caller cancellation.
+            }
+        }
+
+        public void SetError(string errorType)
+        {
+            try
+            {
+                _activity?.SetTag("error.type", errorType);
+                _activity?.SetStatus(ActivityStatusCode.Error, "startup_projection_failed");
+            }
+            catch
+            {
+                // Keep the original storage/materialization exception.
+            }
+        }
+
+        public void Dispose()
+        {
+            var activity = Interlocked.Exchange(ref _activity, null);
+            if (activity is null)
+                return;
+
+            try
+            {
+                activity.Dispose();
+            }
+            catch
+            {
+                // ActivityStopped can throw before Activity restores its previous Current.
+            }
+            finally
+            {
+                if (ReferenceEquals(Activity.Current, activity))
+                {
+                    try
+                    {
+                        Activity.Current = _parent;
+                    }
+                    catch
+                    {
+                        // The setter restores Current before calling CurrentChanged subscribers.
+                    }
+                }
+            }
+        }
+    }
+
     public static bool TryRecordJobEventPageReadDuration(double elapsedMilliseconds, in TagList tags)
     {
         try

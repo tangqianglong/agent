@@ -210,10 +210,7 @@ public sealed class AgentJobManager : BackgroundService
         await _store.InitializeAsync(cancellationToken);
 
         var projectionStarted = Stopwatch.GetTimestamp();
-        using var projectionActivity = AgentDiagnostics.ActivitySource.StartActivity(
-            "agent.job_store.startup_projection",
-            ActivityKind.Internal);
-        projectionActivity?.SetTag("agent.job_store.max_events_per_job", _options.MaxEventsPerJob);
+        using var projectionActivity = AgentDiagnostics.StartJobStoreStartupProjection(_options.MaxEventsPerJob);
 
         IReadOnlyList<AgentJobSnapshot> snapshots;
         try
@@ -222,36 +219,35 @@ public sealed class AgentJobManager : BackgroundService
             var eventCount = snapshots.Sum(snapshot => (long)(snapshot.Events?.Count ?? 0));
             var tags = new TagList { { "outcome", "success" } };
             var elapsedMilliseconds = Stopwatch.GetElapsedTime(projectionStarted).TotalMilliseconds;
-            AgentDiagnostics.JobStoreStartupProjectionMilliseconds.Record(elapsedMilliseconds, tags);
-            AgentDiagnostics.JobStoreStartupProjectionJobs.Record(snapshots.Count, tags);
-            AgentDiagnostics.JobStoreStartupProjectionEvents.Record(eventCount, tags);
-            projectionActivity?.SetTag("agent.job_store.job_count", snapshots.Count);
-            projectionActivity?.SetTag("agent.job_store.event_count", eventCount);
-            projectionActivity?.SetStatus(ActivityStatusCode.Ok);
-            _logger.LogInformation(
+            AgentDiagnostics.TryRecordJobStoreStartupProjectionDuration(elapsedMilliseconds, tags);
+            AgentDiagnostics.TryRecordJobStoreStartupProjectionJobs(snapshots.Count, tags);
+            AgentDiagnostics.TryRecordJobStoreStartupProjectionEvents(eventCount, tags);
+            projectionActivity?.SetSuccess(snapshots.Count, eventCount);
+            // Materialization remains authoritative; only the logger invocation is best-effort.
+            var loggedJobCount = snapshots.Count;
+            TryLog(() => _logger.LogInformation(
                 "Loaded {JobCount} startup job snapshots with {EventCount} recent events in {ElapsedMilliseconds:F1} ms",
-                snapshots.Count,
+                loggedJobCount,
                 eventCount,
-                elapsedMilliseconds);
+                elapsedMilliseconds));
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             var tags = new TagList { { "outcome", "cancelled" } };
-            AgentDiagnostics.JobStoreStartupProjectionMilliseconds.Record(
+            AgentDiagnostics.TryRecordJobStoreStartupProjectionDuration(
                 Stopwatch.GetElapsedTime(projectionStarted).TotalMilliseconds,
                 tags);
-            projectionActivity?.SetTag("outcome", "cancelled");
+            projectionActivity?.SetCancelled();
             throw;
         }
         catch (Exception exception)
         {
             var tags = new TagList { { "outcome", "error" } };
-            AgentDiagnostics.JobStoreStartupProjectionMilliseconds.Record(
+            AgentDiagnostics.TryRecordJobStoreStartupProjectionDuration(
                 Stopwatch.GetElapsedTime(projectionStarted).TotalMilliseconds,
                 tags);
-            AgentDiagnostics.JobStoreStartupProjectionErrors.Add(1, tags);
-            projectionActivity?.SetTag("error.type", exception.GetType().Name);
-            projectionActivity?.SetStatus(ActivityStatusCode.Error, "startup_projection_failed");
+            AgentDiagnostics.TryRecordJobStoreStartupProjectionError(tags);
+            projectionActivity?.SetError(exception.GetType().Name);
             throw;
         }
 
