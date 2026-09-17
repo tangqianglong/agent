@@ -126,12 +126,16 @@ internal sealed class OpenAIRequestBufferBudget
             return ValueTask.FromResult(new OpenAIRequestBufferLease(this, 0));
 
         Waiter? waiter = null;
+        OpenAIRequestBufferLease? immediateLease = null;
+        List<AdmissionWaitMeasurement>? measurements = null;
         lock (_sync)
         {
+            // Timer/cancellation callbacks may be delayed. Reclaim terminal heads before
+            // evaluating FIFO capacity and the bounded queue for this new arrival.
+            DispatchLocked(ref measurements);
             if (_waiters.Count == 0 && requestedBytes <= _availableBytes)
-                return ValueTask.FromResult(GrantLocked(requestedBytes));
-
-            if (_waiters.Count < _maximumWaiters)
+                immediateLease = GrantLocked(requestedBytes);
+            else if (_waiters.Count < _maximumWaiters)
             {
                 waiter = new Waiter(requestedBytes, cancellationToken);
                 waiter.Node = _waiters.AddLast(waiter);
@@ -141,6 +145,10 @@ internal sealed class OpenAIRequestBufferBudget
                 waiter.TelemetryCounted = OpenAIRequestBufferTelemetry.TryChangeWaiters(1);
             }
         }
+
+        RecordAdmissionWaits(measurements);
+        if (immediateLease is not null)
+            return ValueTask.FromResult(immediateLease);
 
         // No waiter means this attempt was rejected under the monitor. A synchronous
         // telemetry observer must not own that monitor or reopen the committed decision.
@@ -216,7 +224,6 @@ internal sealed class OpenAIRequestBufferBudget
         if (!TryRemoveWaiter(waiter, OpenAIRequestBufferTelemetry.CancelledOutcome))
             return;
 
-        OpenAIRequestBufferTelemetry.RecordAdmissionCancellation();
         waiter.Completion.TrySetCanceled(waiter.CallerCancellationToken);
     }
 
@@ -225,8 +232,6 @@ internal sealed class OpenAIRequestBufferBudget
         if (!TryRemoveWaiter(waiter, OpenAIRequestBufferTelemetry.CapacityTimeoutOutcome))
             return;
 
-        OpenAIRequestBufferTelemetry.RecordAdmissionRejection(
-            OpenAIRequestBufferAdmissionFailure.CapacityTimeout);
         waiter.Completion.TrySetException(
             new OpenAIRequestBufferAdmissionRejectedException(
                 OpenAIRequestBufferAdmissionFailure.CapacityTimeout,
@@ -324,6 +329,27 @@ internal sealed class OpenAIRequestBufferBudget
                 continue;
             }
 
+            // Queue timestamps, not callback scheduling, define admission eligibility.
+            // Check before weight-fit so an expired oversized head cannot pin the FIFO.
+            if (waiter.CallerCancellationToken.IsCancellationRequested)
+            {
+                _ = RemoveWaiterLocked(waiter, OpenAIRequestBufferTelemetry.CancelledOutcome, ref measurements);
+                waiter.Completion.TrySetCanceled(waiter.CallerCancellationToken);
+                continue;
+            }
+
+            if (Stopwatch.GetElapsedTime(waiter.QueuedTimestamp) >= _admissionTimeout ||
+                waiter.TimeoutSource?.IsCancellationRequested == true)
+            {
+                _ = RemoveWaiterLocked(waiter, OpenAIRequestBufferTelemetry.CapacityTimeoutOutcome, ref measurements);
+                waiter.Completion.TrySetException(
+                    new OpenAIRequestBufferAdmissionRejectedException(
+                        OpenAIRequestBufferAdmissionFailure.CapacityTimeout,
+                        waiter.RequestedBytes,
+                        _capacityBytes));
+                continue;
+            }
+
             if (waiter.RequestedBytes > _availableBytes)
                 return;
 
@@ -345,6 +371,13 @@ internal sealed class OpenAIRequestBufferBudget
             OpenAIRequestBufferTelemetry.RecordAdmissionWait(
                 measurement.QueuedTimestamp,
                 measurement.Outcome);
+            // Queue removal owns the terminal metric, whether driven by a callback or
+            // dispatch. Synchronous observers must run once and outside the gate lock.
+            if (measurement.Outcome == OpenAIRequestBufferTelemetry.CancelledOutcome)
+                OpenAIRequestBufferTelemetry.RecordAdmissionCancellation();
+            else if (measurement.Outcome == OpenAIRequestBufferTelemetry.CapacityTimeoutOutcome)
+                OpenAIRequestBufferTelemetry.RecordAdmissionRejection(
+                    OpenAIRequestBufferAdmissionFailure.CapacityTimeout);
         }
     }
 

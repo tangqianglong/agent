@@ -112,13 +112,17 @@ public sealed class AgentPromptMemoryGate : IAgentPromptMemoryGate
         cancellationToken.ThrowIfCancellationRequested();
 
         Waiter? waiter = null;
+        IDisposable? immediateLease = null;
+        List<AdmissionWaitMeasurement>? measurements = null;
         AgentPromptMemoryAdmissionRejectedException? rejection = null;
         lock (_sync)
         {
+            // Timer/cancellation callbacks may be delayed. Reclaim terminal heads before
+            // evaluating FIFO capacity and the bounded queue for this new arrival.
+            DispatchLocked(ref measurements);
             if (_waiters.Count == 0 && weight <= _availableCharacters)
-                return ValueTask.FromResult<IDisposable>(GrantLocked(weight));
-
-            if (_waiters.Count >= _maximumWaiters)
+                immediateLease = GrantLocked(weight);
+            else if (_waiters.Count >= _maximumWaiters)
             {
                 rejection = new AgentPromptMemoryAdmissionRejectedException(
                     AgentPromptMemoryAdmissionFailure.QueueFull,
@@ -136,6 +140,10 @@ public sealed class AgentPromptMemoryGate : IAgentPromptMemoryGate
                 waiter.WaiterTelemetryCounted = AgentPromptMemoryTelemetry.TryChangeWaiters(1);
             }
         }
+
+        RecordAdmissionWaits(measurements);
+        if (immediateLease is not null)
+            return ValueTask.FromResult(immediateLease);
 
         if (rejection is not null)
         {
@@ -207,7 +215,6 @@ public sealed class AgentPromptMemoryGate : IAgentPromptMemoryGate
         if (!TryRemoveWaiter(waiter, AgentPromptMemoryTelemetry.CancelledOutcome))
             return;
 
-        AgentPromptMemoryTelemetry.RecordAdmissionCancellation();
         waiter.Completion.TrySetCanceled(waiter.CallerCancellationToken);
     }
 
@@ -216,8 +223,6 @@ public sealed class AgentPromptMemoryGate : IAgentPromptMemoryGate
         if (!TryRemoveWaiter(waiter, AgentPromptMemoryTelemetry.CapacityTimeoutOutcome))
             return;
 
-        AgentPromptMemoryTelemetry.RecordAdmissionRejection(
-            AgentPromptMemoryAdmissionFailure.CapacityTimeout);
         waiter.Completion.TrySetException(
             new AgentPromptMemoryAdmissionRejectedException(
                 AgentPromptMemoryAdmissionFailure.CapacityTimeout,
@@ -328,6 +333,28 @@ public sealed class AgentPromptMemoryGate : IAgentPromptMemoryGate
                     ref measurements);
                 continue;
             }
+            // Queue timestamps, not callback scheduling, define admission eligibility.
+            // Check before weight-fit so an expired oversized head cannot pin the FIFO.
+            if (waiter.CallerCancellationToken.IsCancellationRequested)
+            {
+                _ = RemoveWaiterLocked(waiter, AgentPromptMemoryTelemetry.CancelledOutcome, ref measurements);
+                waiter.Completion.TrySetCanceled(waiter.CallerCancellationToken);
+                continue;
+            }
+
+            if (Stopwatch.GetElapsedTime(waiter.QueuedTimestamp) >= _admissionTimeout ||
+                waiter.TimeoutSource?.IsCancellationRequested == true)
+            {
+                _ = RemoveWaiterLocked(waiter, AgentPromptMemoryTelemetry.CapacityTimeoutOutcome, ref measurements);
+                waiter.Completion.TrySetException(
+                    new AgentPromptMemoryAdmissionRejectedException(
+                        AgentPromptMemoryAdmissionFailure.CapacityTimeout,
+                        waiter.Weight,
+                        _capacityCharacters,
+                        _admissionTimeout));
+                continue;
+            }
+
             if (waiter.Weight > _availableCharacters)
                 return;
 
@@ -349,6 +376,13 @@ public sealed class AgentPromptMemoryGate : IAgentPromptMemoryGate
             AgentPromptMemoryTelemetry.RecordAdmissionWait(
                 measurement.QueuedTimestamp,
                 measurement.Outcome);
+            // Queue removal owns the terminal metric, whether driven by a callback or
+            // dispatch. Synchronous observers must run once and outside the gate lock.
+            if (measurement.Outcome == AgentPromptMemoryTelemetry.CancelledOutcome)
+                AgentPromptMemoryTelemetry.RecordAdmissionCancellation();
+            else if (measurement.Outcome == AgentPromptMemoryTelemetry.CapacityTimeoutOutcome)
+                AgentPromptMemoryTelemetry.RecordAdmissionRejection(
+                    AgentPromptMemoryAdmissionFailure.CapacityTimeout);
         }
     }
 
