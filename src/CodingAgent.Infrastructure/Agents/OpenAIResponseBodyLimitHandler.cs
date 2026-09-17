@@ -70,21 +70,22 @@ internal sealed class OpenAIResponseBodyLimitHandler : DelegatingHandler
         CancellationToken cancellationToken)
     {
         var response = await base.SendAsync(request, cancellationToken).ConfigureAwait(false);
-        var content = response.Content;
-        if (content.Headers.ContentLength is long declaredLength &&
-            declaredLength > MaximumResponseBodyBytes)
-        {
-            var exception = new OpenAIResponseBodyLimitExceededException(
-                MaximumResponseBodyBytes,
-                declaredLength);
-            OpenAIResponseBodyLimitTelemetry.RecordContentLengthRejection();
-            OpenAIResponseBodyLimitResourceCleanup.TryDispose(response);
-            throw exception;
-        }
-
         OpenAIResponseBufferLease? bufferLease = null;
         try
         {
+            // Reading Content-Length may invoke provider content code. Own the received response
+            // through header evaluation too, until a fully wrapped response transfers to the caller.
+            var content = response.Content;
+            if (content.Headers.ContentLength is long declaredLength &&
+                declaredLength > MaximumResponseBodyBytes)
+            {
+                var exception = new OpenAIResponseBodyLimitExceededException(
+                    MaximumResponseBodyBytes,
+                    declaredLength);
+                OpenAIResponseBodyLimitTelemetry.RecordContentLengthRejection();
+                throw exception;
+            }
+
             // Content-Length is not trusted. Reserve the full per-response limit so missing or
             // understated lengths cannot bypass the process-wide buffering budget.
             bufferLease = await _responseBufferBudget.AcquireAsync(
