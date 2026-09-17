@@ -383,6 +383,15 @@ internal sealed class OpenAIRequestBufferBudget
 
     internal bool TryReserveAdditional(OpenAIRequestBufferLease lease, long additionalBytes)
     {
+        var reserved = TryReserveAdditionalWithoutNotification(lease, additionalBytes);
+        if (!reserved)
+            OpenAIRequestBufferTelemetry.RecordAdmissionRejection(OpenAIRequestBufferAdmissionFailure.CapacityGrowth);
+        return reserved;
+    }
+
+    // A caller with its own mutation monitor must commit rejection before notifying observers.
+    internal bool TryReserveAdditionalWithoutNotification(OpenAIRequestBufferLease lease, long additionalBytes)
+    {
         ArgumentNullException.ThrowIfNull(lease);
         if (additionalBytes <= 0)
             throw new ArgumentOutOfRangeException(nameof(additionalBytes));
@@ -399,14 +408,15 @@ internal sealed class OpenAIRequestBufferBudget
             }
         }
 
-        // Keep the original fail-fast result even if a reentrant observer changes capacity.
-        // Notification stays synchronous, but never runs while this method owns the monitor.
-        OpenAIRequestBufferTelemetry.RecordAdmissionRejection(
-            OpenAIRequestBufferAdmissionFailure.CapacityGrowth);
         return false;
     }
 
-    internal void ReleaseBytes(OpenAIRequestBufferLease lease, long releasedBytes)
+    internal void ReleaseBytes(OpenAIRequestBufferLease lease, long releasedBytes) =>
+        ReleaseBytesWithoutNotification(lease, releasedBytes)?.Invoke();
+
+    // Capacity and FIFO decisions still settle under this budget's monitor. Only synchronous
+    // observer notification is deferred so a containing buffer mutation can finish first.
+    internal Action? ReleaseBytesWithoutNotification(OpenAIRequestBufferLease lease, long releasedBytes)
     {
         ArgumentNullException.ThrowIfNull(lease);
         if (releasedBytes <= 0)
@@ -425,7 +435,7 @@ internal sealed class OpenAIRequestBufferBudget
             DispatchLocked(ref measurements);
         }
 
-        RecordAdmissionWaits(measurements);
+        return measurements is null ? null : () => RecordAdmissionWaits(measurements);
     }
 
     internal void Release(OpenAIRequestBufferLease lease)

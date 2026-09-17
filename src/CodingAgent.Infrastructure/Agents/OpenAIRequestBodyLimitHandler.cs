@@ -264,25 +264,41 @@ internal sealed class OpenAIRequestBodyLimitWriteStream : Stream
 
     public override void Write(ReadOnlySpan<byte> buffer)
     {
-        lock (_sync)
+        var bodyLimitRejected = false;
+        var growthRejected = false;
+        Action? notifyAdmissionWaits = null;
+        try
         {
-            ThrowIfRejectedLocked();
-            if (_sealed)
-                throw new InvalidOperationException("The OpenAI request buffer is sealed.");
-
-            var observedBytes = checked(_writtenBytes + buffer.Length);
-            if (observedBytes > _maximumBytes)
+            lock (_sync)
             {
-                _limitException = new OpenAIRequestBodyLimitExceededException(
-                    _maximumBytes,
-                    observedBytes);
-                OpenAIRequestBodyLimitTelemetry.RecordBufferedCopyRejection();
-                throw _limitException;
-            }
+                ThrowIfRejectedLocked();
+                if (_sealed)
+                    throw new InvalidOperationException("The OpenAI request buffer is sealed.");
 
-            EnsureCapacityLocked(checked((int)observedBytes));
-            _inner.Write(buffer);
-            _writtenBytes = observedBytes;
+                var observedBytes = checked(_writtenBytes + buffer.Length);
+                if (observedBytes > _maximumBytes)
+                {
+                    _limitException = new OpenAIRequestBodyLimitExceededException(
+                        _maximumBytes,
+                        observedBytes);
+                    bodyLimitRejected = true;
+                    throw _limitException;
+                }
+
+                EnsureCapacityLocked(checked((int)observedBytes), ref growthRejected, ref notifyAdmissionWaits);
+                _inner.Write(buffer);
+                _writtenBytes = observedBytes;
+            }
+        }
+        finally
+        {
+            // Observers may synchronously reenter this writer or wait for another thread to
+            // inspect/seal it. Publish only after bytes/count or terminal poison are committed.
+            if (bodyLimitRejected)
+                OpenAIRequestBodyLimitTelemetry.RecordBufferedCopyRejection();
+            if (growthRejected)
+                OpenAIRequestBufferTelemetry.RecordAdmissionRejection(OpenAIRequestBufferAdmissionFailure.CapacityGrowth);
+            notifyAdmissionWaits?.Invoke();
         }
     }
 
@@ -318,7 +334,10 @@ internal sealed class OpenAIRequestBodyLimitWriteStream : Stream
             ThrowIfRejectedLocked();
     }
 
-    private void EnsureCapacityLocked(int requiredCapacity)
+    private void EnsureCapacityLocked(
+        int requiredCapacity,
+        ref bool growthRejected,
+        ref Action? notifyAdmissionWaits)
     {
         var currentCapacity = _inner.Capacity;
         if (requiredCapacity <= currentCapacity)
@@ -331,12 +350,13 @@ internal sealed class OpenAIRequestBodyLimitWriteStream : Stream
 
         // MemoryStream retains the previous array while allocating and copying the replacement.
         // Reserve the complete new array first, then release the old array only after the swap.
-        if (!_bufferLease.Owner.TryReserveAdditional(_bufferLease, nextCapacity))
+        if (!_bufferLease.Owner.TryReserveAdditionalWithoutNotification(_bufferLease, nextCapacity))
         {
             _admissionException = new OpenAIRequestBufferAdmissionRejectedException(
                 OpenAIRequestBufferAdmissionFailure.CapacityGrowth,
                 nextCapacity,
                 _bufferLease.Owner.CapacityBytes);
+            growthRejected = true;
             throw _admissionException;
         }
 
@@ -348,7 +368,7 @@ internal sealed class OpenAIRequestBodyLimitWriteStream : Stream
         }
         catch
         {
-            TryReleaseTransientReservation(nextCapacity);
+            TryReleaseTransientReservation(nextCapacity, ref notifyAdmissionWaits);
             throw;
         }
 
@@ -357,14 +377,14 @@ internal sealed class OpenAIRequestBodyLimitWriteStream : Stream
         if (!ReferenceEquals(previousBuffer, _inner.GetBuffer()))
             CryptographicOperations.ZeroMemory(previousBuffer);
         if (currentCapacity > 0)
-            _bufferLease.Owner.ReleaseBytes(_bufferLease, currentCapacity);
+            notifyAdmissionWaits = _bufferLease.Owner.ReleaseBytesWithoutNotification(_bufferLease, currentCapacity);
     }
 
-    private void TryReleaseTransientReservation(long reservedBytes)
+    private void TryReleaseTransientReservation(long reservedBytes, ref Action? notifyAdmissionWaits)
     {
         try
         {
-            _bufferLease.Owner.ReleaseBytes(_bufferLease, reservedBytes);
+            notifyAdmissionWaits = _bufferLease.Owner.ReleaseBytesWithoutNotification(_bufferLease, reservedBytes);
         }
         catch
         {
