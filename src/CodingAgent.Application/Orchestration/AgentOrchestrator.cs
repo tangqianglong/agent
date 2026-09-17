@@ -692,6 +692,14 @@ public sealed class AgentOrchestrator(
                 workspace.Preserve = true;
             throw;
         }
+        catch (CommandProcessOutcomeIndeterminateException)
+        {
+            // The command may still be using the workspace or source tree. Ordinary failure
+            // settlement would race it with rollback/cleanup and hide the host's recovery signal.
+            if (workspace is not null)
+                workspace.Preserve = true;
+            throw;
+        }
         catch (Exception ex)
         {
             logger.LogError(ex, "Agent run {RunId} failed", result.RunId);

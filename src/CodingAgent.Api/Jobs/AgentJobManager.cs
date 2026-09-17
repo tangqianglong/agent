@@ -5886,6 +5886,7 @@ public sealed class AgentJobManager : BackgroundService
         ActionJournalVersionIncompatibilityException => true,
         DurableCommandApprovalRejectedException => false,
         DurableOperationException => true,
+        CommandProcessOutcomeIndeterminateException => true,
         WorkspaceCheckpointException => true,
         WorkspaceIntegrityException => true,
         ActionJournalUnknownDispatchException => true,

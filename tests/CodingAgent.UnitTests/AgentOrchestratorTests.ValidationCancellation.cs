@@ -141,6 +141,7 @@ public sealed partial class AgentOrchestratorTests
         h.Exception = sentinel;
         var run = RunValidationCancellationAsync(h);
         if (kind == "integrity") Assert.Same(sentinel, await Assert.ThrowsAsync<DurableOperationIntegrityException>(() => run));
+        else if (kind == "indeterminate") Assert.Same(sentinel, await Assert.ThrowsAsync<CommandProcessOutcomeIndeterminateException>(() => run));
         else if (kind == "prompt") Assert.Same(sentinel, await Assert.ThrowsAsync<AgentPromptMemoryAdmissionRejectedException>(() => run));
         else
         {
@@ -151,7 +152,7 @@ public sealed partial class AgentOrchestratorTests
         Assert.Equal(Array.IndexOf(ValidationCancellationCommands, command) + 1, h.TargetOperations.Count);
         Assert.DoesNotContain("run.cancelled", h.Trace);
         Assert.Equal(1, h.CleanupCalls);
-        Assert.Equal(kind == "integrity", h.PreservedAtCleanup);
+        Assert.Equal(kind is "integrity" or "indeterminate", h.PreservedAtCleanup);
         Assert.False(h.CleanupTokenCanBeCanceled);
         Assert.True(h.Locks.Lease?.DisposeCalled);
         Assert.Equal("public class Sample {}", await File.ReadAllTextAsync(Path.Combine(_project, "Sample.cs")));
