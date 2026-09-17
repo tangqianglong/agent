@@ -91,6 +91,9 @@ internal sealed class OpenAIResponseBodyLimitHandler : DelegatingHandler
             bufferLease = await _responseBufferBudget.AcquireAsync(
                 MaximumResponseBodyBytes,
                 cancellationToken).ConfigureAwait(false);
+            // Admission may finish synchronous observers or registration cleanup after its own
+            // token check. Re-observe cancellation before transferring the received response.
+            cancellationToken.ThrowIfCancellationRequested();
             response.Content = new OpenAIResponseBodyLimitContent(
                 content,
                 MaximumResponseBodyBytes,
