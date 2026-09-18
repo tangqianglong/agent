@@ -1,6 +1,6 @@
 # Agent 本机生产交付计划
 
-更新：2026-09-18；唯一交付索引，分支codex/sql-fixture-cleanup-reliability。同一持续Goal本轮实查active，未新建/替换或宣称完成。本轮源码基线8e83f890af702d91fc9e90c0fe479604bf363b63；第2.13节修复真实读取响应未提供expectedFileHash的正常编辑缺口。冻结15例真实RED→相同15例GREEN，受影响文件/安全组合46例及DeveloperSessionRunner 2022例通过；均0失败/0跳过，Replay静态Gate通过。保持正文/JSON结构、编辑拒绝规则和Replay tuple不变。23项目audit核对49项依赖/政策hash未变后复用，不称刷新。当前根573,113,060字节（546.56MiB）；未操作系统/SQL/证书或调用模型，Hyper-V提案仍未授权/未实施；GitHub未重试、远端UNVERIFIED。真实隔离.NET任务、完整回归、SQL/模型/恢复和用户确认仍pending，不以本轮脚本模型/模拟命令替代。
+更新：2026-09-18；唯一交付索引，分支codex/sql-fixture-cleanup-reliability。同一持续Goal已于2026-09-18T11:29:36.000Z经工具标blocked（未完成），第7节记录连续三轮同一权限阻塞；未新建/替换目标。最近实作提交36b3893e14ffe6eb84c663bbdf94a2bfa43176f5，修复前源码基线8e83f890af702d91fc9e90c0fe479604bf363b63；第2.13节修复真实读取响应未提供expectedFileHash的正常编辑缺口。冻结15例真实RED→相同15例GREEN，受影响文件/安全组合46例及DeveloperSessionRunner 2022例通过；均0失败/0跳过，Replay静态Gate通过。保持正文/JSON结构、编辑拒绝规则和Replay tuple不变。23项目audit核对49项依赖/政策hash未变后复用，不称刷新。当前根573,113,060字节（546.56MiB）；未操作系统/SQL/证书或调用模型，Hyper-V提案仍未授权/未实施；GitHub未重试、远端UNVERIFIED。真实隔离.NET任务、完整回归、SQL/模型/恢复和用户确认仍pending，不以本轮脚本模型/模拟命令替代。
 
 **repository/local contract passed; live production acceptance pending**
 
@@ -591,12 +591,19 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 - 本次只补上真实文件操作与状态机接线的证据；首次新增断言错误已完整归因，不夸称修复了新产品缺陷。下一关键路径是第3.3.2节系统变更的精确批准/管理员方式，再按原序推进隔离执行、SQL/模型和受控真实.NET任务；不能反复增加替身用例代替这个现场步骤。历史受限TLS/跳过、全套回归/恢复演练和用户确认仍pending。
 - 无新网络重试/远端核验，不把本地正常提交计为GitHub已保存。总体结论仍为repository/local contract passed; live production acceptance pending。
 
-### 当前安全检查点：读取哈希缺失修复已验证，真实任务仍待环境实施
+### 上轮安全检查点：读取哈希缺失修复已验证，真实任务仍待环境实施
 
 - 同一Goal实查active，实际修改生产逻辑并取得冻结RED→GREEN及受影响回归，未创建目标/助手/会话或宣称整体完成。本轮只写DeveloperToolExecutor.cs、新增正式ReadHash测试和本计划；七份保护文件未变。
 - 本轮所有自有验证子步骤已退出，没有需等待的进程句柄；未扫描或声称全机无其他进程。保留 F:/kakou/artifacts/current/build、tmp、home、nuget-http、evidence 与 C:/Users/wands/.nuget/packages、常规SDK/Python/Git。当前完整采样573,113,060字节（546.56MiB）；没有可确认废弃的新目录，MAIN无独立删除，也未重建旧归档。
 - M2必要产品缺口已关闭；真实本机隔离运行、SQL持久化、模型实际任务、用户成果确认及历史受限TLS/全套回归仍未完成。下一系统动作及唯一该步所缺权限见第3.3.2节，不重复盘点/索要已有输出授权、不以普通继续开发授权代替系统变更授权。没有GitHub重试/push，远端未核验；本地提交不计远端保存。
 - 阶段结论：repository/local contract passed; live production acceptance pending。
+
+### 当前安全检查点：连续三轮权限阻塞，Goal已blocked（未完成）
+
+- 2026-09-18T11:29:36.000Z，原thread/goal 01a00e63-580f-7010-b0d6-68cf861c34d3由update_goal实际回读blocked；objective、既有成果及未验收要求不变，不新建目标。最后有实质进展的提交为36b3893；之后三轮均只核对相同HEAD/计划/授权，没有在途验证句柄、新源码变更、测试或验收进展，分类为no progress而非verified wait。此次状态同步不冒充交付进展。
+- 同一阻塞：第3.3.2节必要Hyper-V组件及依赖的最小变更尚无明确批准，也没有获准的管理员执行通道。用户要求本机配置改变须先提交精确方案/最小授权；自动目标续跑不解除该范围，也不扩大原2GiB输出授权。解除请求仍仅为该节三组件/-All/-NoRestart/-LimitAccess及受控管理员方式；实施前检查维护状态、容量和来源，不自动重启、不捆绑VM/SQL/网络/证书/模型/28GiB设施。
+- 已检查剩余M0–M4：真实隔离任务/SQL恢复需环境；历史TLS原样复现含明确受限PFX/store操作；本地发布方式改变/运行演练另有既定范围。当前没有证据支持绕过这些限制或用新替身用例关闭现场要求；不为保持active而重复绿灯、盘点、网络轮询或无限缺陷搜索。收到明确授权或真实外部状态变化后按新的blocked审计继续原目标，不沿用旧三次计数直接停。
+- 本轮仅同步本计划状态，未执行系统操作/删除/安装、未新增输出根/证据副本、未push。保留第2.13节验证与预算的观察时间/适用性，不声称本轮重测；所有现场/完整回归待验收项仍pending。repository/local contract passed; live production acceptance pending。
 
 ## 8. 不变量与索引
 
