@@ -1,6 +1,6 @@
 # Agent 本机生产交付计划
 
-更新：2026-09-18 UTC；唯一交付索引。本次文档修订基线 48483eea2dfc6a21aeb2d66d86e553849bd02b3c，分支 codex/sql-fixture-cleanup-reliability。用户确认旧归档已删除并恢复原开发任务；MAIN已完成常规SDK/共享包定点核对及两项相关源码Gate（第2.5节），原持续Goal实际回读active。下一项为当前源码真实构建及原32项资源准入回归，最小当前输出目录待确认；不恢复历史归档、不安装/改pin，不把检查或文档推送当成真实.NET任务交付。
+更新：2026-09-18 UTC；唯一交付索引。本次文档修订基线 08a020cdd11208c2a1a7123b71c79a41963871ad，分支 codex/sql-fixture-cleanup-reliability。用户确认旧归档已删除并恢复原开发任务；MAIN已完成常规SDK/共享包定点核对及两项相关源码Gate（第2.5节），原持续Goal在恢复后曾实际回读active，2026-09-18 16:33北京时间完成新的三轮输出目录阻塞审计后已由goal工具更新为blocked（第7节），并非沿用旧SQL阻塞。下一项为当前源码真实构建及原32项资源准入回归，最小当前输出目录待确认；不恢复历史归档、不安装/改pin，不把检查或文档推送当成真实.NET任务交付。
 
 **repository/local contract passed; live production acceptance pending**
 
@@ -17,7 +17,7 @@
 - R5：本次有限清理授权不扩展到其他操作：不启用虚拟化、不安装软件、不改服务/防火墙/DNS/证书、不访问证书存储或生成 PFX、不建立 SQL 库/身份、不做模型真实调用、不复制源码或建立新输出根。不新建主任务，不新增/重启辅助 Agent。
 - R6：2026-09-18用户再次明确核心交付验收：现有Agent完成一次受控真实.NET开发任务，读项目→改代码→构建/测试→修复→审查→用户确认成果。原本地安全/持久化/恢复要求作为该真实任务的必要边界保留，不扩张为全部云平台建设或用更多静态清单替代用户确认。
 
-- R7：2026-09-18最新用户原话：“好了，现在kakou-agent-generated-archive-20260902已经删除了，继续开始任务吧”。协调者报告 F:/kakou-agent-generated-archive-20260902 的os.path.lexists=False；MAIN不重复遍历或恢复该根。原主线/原目标继续，不新建目标、助手、会话、源码副本；不安装软件或改SDK pin/锁文件。只复用已查实的常规SDK/共享依赖，新增当前工作输出位置须先明确小预算并获准，不能捆绑28GiB运行设施或恢复历史轮次。约16:24北京时间协调者恢复同一持续Goal，MAIN随后get_goal已实查active；此前blocked及三次计数不是本次续跑的当前状态。
+- R7：2026-09-18最新用户原话：“好了，现在kakou-agent-generated-archive-20260902已经删除了，继续开始任务吧”。协调者报告 F:/kakou-agent-generated-archive-20260902 的os.path.lexists=False；MAIN不重复遍历或恢复该根。原主线/原目标继续，不新建目标、助手、会话、源码副本；不安装软件或改SDK pin/锁文件。只复用已查实的常规SDK/共享依赖，新增当前工作输出位置须先明确小预算并获准，不能捆绑28GiB运行设施或恢复历史轮次。约16:24北京时间协调者恢复同一持续Goal，MAIN随后get_goal已实查active；此前SQL blocked及三次计数不计入本次续跑。16:33的新输出目录阻塞状态见第7节。
 
 状态：LOCAL-PASSED=指定本地检查通过；PENDING=尚未完成；AUTH-BLOCKED=操作尚未获准；HISTORICAL/UNVERIFIED=历史或不足以支持当前状态；NOT-FIRST-DEPLOYMENT=不属于此次本机方案，不表示该平台验收通过。没有整体 ACCEPTED。
 
@@ -275,7 +275,7 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 
 当前明确可用工具为 C:/Program Files/dotnet（含精确10.0.400 SDK）、C:/Users/wands/.nuget/packages（106个锁定包的有界核对见第2.5节）、C:/Users/wands/AppData/Local/Programs/Python/Python312、C:/Program Files/Git、C:/Users/wands/.cache/codex-runtimes/codex-primary-runtime，以及活动源码 F:/kakou。未在这些共享工具/依赖位置执行清理、安装或重建；仅为执行子进程排除继承PATH中的已删除归档项，不修改用户/系统PATH。
 
-尚未创建当前构建输出；仅提出 F:/kakou/artifacts/current 的2GiB预算（第2.5节），不捆绑28GiB运行设施。用户清理的实际回收量未知，不沿用32.77GB/118GB旧数；本次助手删除仍为0。既有具体执行层拒绝不因目录消失而自动解除；源码开发不因此全面阻塞，实际Goal已回读active。
+尚未创建当前构建输出；仅提出 F:/kakou/artifacts/current 的2GiB预算（第2.5节），不捆绑28GiB运行设施。用户清理的实际回收量未知，不沿用32.77GB/118GB旧数；本次助手删除仍为0。既有具体执行层拒绝不因目录消失而自动解除；目录消失不等于禁止全部源码开发；恢复后实际Goal曾回读active。当前关键路径及新的阻塞审计见第7节，不能用更多静态清单替代真实构建。
 
 以下为此前交接事实，当前操作约束以R7及本安全检查点为准：
 
@@ -339,11 +339,19 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 - 本次补充仅记录协调者的新回执，区分有限业务授权、具体执行层拒绝和未完成容量测量；九个保留路径不变，没有新确认可删目录。没有盘点、预览/重试清理或新建会话，不把历史118GB或不完整32.77GB写成当前完整总量。
 - 上述清理交接时goal曾回读blocked，是历史状态。最新协调者恢复后，MAIN已通过get_goal核实同一目标active，objective/createdAt保持原值；没有创建新目标/助手，不把消息送达当恢复证明，不沿用旧三次blocked计数。生产验收仍pending。
 
-### 最新安全检查点：恢复原开发任务，SDK/包复用已实查
+### 已完成检查点：恢复原开发任务，SDK/包复用已实查
 
-- 同一持续Goal已实际回读active。完成第2.5节的SDK/运行时、106包元数据与94,140,400字节有界完整archive哈希核对，以及两项相关源码Gate；未把它们写成restore/build/test或真实模型任务通过。
+- 当时同一持续Goal已实际回读active。完成第2.5节的SDK/运行时、106包元数据与94,140,400字节有界完整archive哈希核对，以及两项相关源码Gate；未把它们写成restore/build/test或真实模型任务通过。
 - 尚未修改业务代码或产生新的构建输出；未安装、改锁/pin、恢复旧根、重复SQL查询或新增助手。本轮源码合同验收已有实际执行，不只是计划推送；下一项固定为当前源码构建及原32项回归。
 - 唯一待确认的本步骤操作是2GiB当前工作根及其restore/build/限定回归写入；请求已给出精确子目录和预算，不让用户重选平台，不因旧外部CI/历史blocked循环停工。文档/七份保护文件校验保持，workflow、Replay和NuGet策略不变。
+
+### 当前阻塞审计：唯一当前输出根尚未获准（2026-09-18 16:33北京时间）
+
+- 本次续跑的首次SDK/包检查及随后两次自动续跑均遇到同一输出目录边界；只计算本次三轮，不计旧SQL阻塞。上一轮为no progress，不是verified wait：没有在途构建或工具句柄。静态复核和状态回执不算交付进展。
+- 当前依据是用户恢复任务时明确保留“不要默默新建工具/输出根”的限制，以及协调者维护的 F:/kakou/AGENTS.md 第100–101行禁止new output roots；不是把本计划“尚未逐条批准”的文字当成用户拒绝，也不是沿用ASSIST-A/B服务访问限制。2GiB方案已提交，但未收到对该新增输出范围的确认；自动续跑通知未解除该具体限制。
+- 第三轮定点核验：AGENTS及PARALLEL_COORDINATION哈希未变，F:/kakou/artifacts/current仍不存在，工作区无tracked改动；不重扫SDK/包或归档、不重复SQL/云端账户检查。原32项回归仍待真实构建执行，既有Linux CI空闲空间检查不能代替Windows工作根预算监控。
+- 为避免用无关硬化、更多文档或未执行的新代码替代真实交付，goal工具已将同一目标更新为blocked（updatedAt=1789720420），objective/createdAt未改变，未标complete。没有运行restore/build/test、创建输出根或删除文件；本记录仅同步真实状态，不计作验收完成。
+- 最小解除请求仍只有第2.5节的 F:/kakou/artifacts/current 及其locked restore/Release构建/原32项限定回归写入：总预算2GiB、1.5GiB停止、不自动扩容；不包含运行设施、安装、证书、系统/SQL配置或历史恢复。获准后按新的恢复审计直接进入该执行项，不重做SDK/包盘点，不新建目标/助手。
 
 ## 8. 不变量与索引
 
