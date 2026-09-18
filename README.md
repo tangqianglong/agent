@@ -1,7 +1,8 @@
-> **Repository status (2026-09-07):** Source history is now stored in GitHub,
-> without per-round local source backups. The imported baseline still has known
-> test failures and is **not production accepted**. See
-> [validation status and storage policy](docs/REPOSITORY_STATUS.md).
+> **Delivery status (2026-09-18):** Source versions are stored in GitHub; the active
+> local checkout and storage closeout still remain. Production acceptance is pending.
+> Use the [current delivery plan](docs/DELIVERY_PLAN.md) for milestones, owners,
+> blockers and evidence. [Earlier validation/storage reports](docs/REPOSITORY_STATUS.md)
+> are historical records, not a current full-suite or production pass.
 
 ## Kubernetes production baseline
 
