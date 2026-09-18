@@ -324,7 +324,7 @@ Multiple Active Result Sets=False;Enlist=False;Persist Security Info=False;
 
 | 原要求/平台 | 本机首发适用性与关闭证据 | 当前状态/责任 |
 | --- | --- | --- |
-| GitHub源码版本管理 | 必需：显式文件提交、正常push、独立远端SHA回读；不需要云部署/容器release来存源码 | 本机方案f7d7f06与资源准入修复e16c295均已正常push；e16c295独立远端回读于05:36:23.3592007Z一致。本次只改交付计划，发布回执另记。MAIN负责，不改branch protection或凭据 |
+| GitHub源码版本管理 | 必需：显式文件提交、正常push、独立远端SHA回读；不需要云部署/容器release来存源码 | 本轮开始前最后独立核验的远端基线为1640ae6c0886d7776a9af93db3a8d52a013496aa。本轮计划提交992fd15b1fd326b83d064272f947c89bc72fde07的push exit128（Recv failure: Connection was reset）；2026-09-18T10:13:25.468470Z至10:13:46.588016Z一次独立ls-remote也exit128，提示github.com:443无法连接。当前远端UNVERIFIED，不能声称已推送或断言远端仍是旧SHA；不把传输失败归因于Actions账单。MAIN保留本地提交，不改代理/凭据/分支保护、不连续重试；网络状态恢复后再正常push+独立回读，本地只读主线不受此通用阻塞 |
 | GitHub Actions/托管CI | 保留支持能力及所有workflow；不是本地运行通用前置。托管CI若未运行，永远标UNVERIFIED，不能用本机日志声称Actions通过 | 历史计费问题仅阻塞托管CI支线；不再轮询，不要求先修账单才规划/验证本机 |
 | 构建、完整回归与供应链审计 | 首发必需：fresh locked restore+direct/transitive audit、构建、现有适用完整.NET/Python、扫描/依赖许可证、真SQL/Docker；保持原断言和身份，不能以选定45/11108代替 | 第2.2/2.3节记录45配置检查、资源准入RED/GREEN、264/61及原11108选定回归与缓存audit；完整本地命令/前提矩阵仍须批准，不冒充全套或默改CI |
 | 安全/身份/隔离 | 首发必需：API/operator分权、mTLS、signed bindings/receipt、规范路径、deny-by-default、命令审批、限额、secret隔离、容器真实边界和错误输入fail closed | PENDING；本轮纯配置检查通过不是边界渗透/权限接受 |
@@ -496,6 +496,7 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 
 - 原Goal实查active（updatedAt=1789725703），未新建/重置、未标complete/blocked；本轮是实际SQL标量/监听/指定注册表只读执行，不是消息送达或新的文档假设。混合认证无需变更；TCP未启用、现有监听仅回环，不把未知类型57894当作业务端点。真实进展与限制见第2.9节。
 - 无待轮询的自有查询/构建/测试句柄；不声称做过额外PID扫描。仍保留 F:/kakou/artifacts/current/build、tmp、home、nuget-http、evidence，C:/Users/wands/.nuget/packages 和常规安装SDK/Python/Git。当前完整采样539.89MiB；没有可明确废弃的新目录，MAIN实际删除=0，不与协调者并行清理，不恢复已删除归档。
+- GitHub推送及一次有界独立回读均因网络传输失败，当前远端未验证，详情见第4节；这是版本保存支线pending，不是整体Goal blocked或云账单新结论。两次git进程均已返回退出码，没有在途推送句柄，不连续轮询。
 - 本轮唯一tracked写入为本计划；两份新证据写入既有evidence，无业务代码/测试或配置改动。既有29、264/61、audit只保留原证据边界，没有新跑全套/刷新漏洞feed，也不掩盖历史20 TLS失败/8 skips。显式仅提交本计划，七份保护文件与未跟踪文件不编辑/暂存。
 - 下一项是第3.3.2节有限Hyper-V/资源/虚拟网络只读核对；不要求先改SQL或重复批准metadata。未知Agent侧地址未查清前不申请笼统全网监听/SQL重启；若需改变系统/共享实例，再给具体差异和最小授权请求。M0整体、M1完整回归、M2真实Agent任务、M3制品及M4恢复仍pending；repository/local contract passed; live production acceptance pending。
 
