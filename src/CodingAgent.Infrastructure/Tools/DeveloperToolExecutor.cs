@@ -518,6 +518,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
             throw new IOException("文件超过允许的模型读取大小限制，已拒绝读取。");
         var content = safeFile.Content;
         SensitiveFilePolicy.EnsureContentAllowedForModelRead(content);
+        var expectedFileHash = TextContentHasher.Compute(content);
         if (startLine is not null || endLine is not null)
         {
             var lines = SplitLines(content);
@@ -528,7 +529,7 @@ public sealed class DeveloperToolExecutor : IDeveloperToolExecutor
         session.ReadFiles.Add(relative);
         content = BoundedText.TruncateMiddle(content, options.MaxDeveloperObservationCharacters);
         return Observation(startLine is null ? new ReadFileAction { FilePath = relative } : new ReadFileRangeAction { FilePath = relative },
-            true, true, $"已读取 {relative}。", content, [relative]);
+            true, true, $"已读取 {relative}。 expectedFileHash={expectedFileHash}", content, [relative]);
     }
 
     private static DeveloperObservation FindSymbol(DeveloperToolSession session, FindSymbolAction action)

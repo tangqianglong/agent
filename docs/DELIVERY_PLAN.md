@@ -1,6 +1,6 @@
 # Agent 本机生产交付计划
 
-更新：2026-09-18；唯一交付索引，分支codex/sql-fixture-cleanup-reliability。同一持续Goal本轮实查active，未新建/替换或宣称完成。本轮源码基线07274774df9fe97bc79ad370697b868ef107789b；第2.12节补上DeveloperAgent与真实DeveloperToolExecutor文件/哈希/检查点/签名回执的组件组合验证，两例与九项同路径既有回归合计11通过、0失败/0跳过。仅新增正式回归，不修改生产逻辑；首轮2失败来自新测试误以为ReadFile文本含哈希头，已纠正并保留证据，不称产品RED→GREEN。模型及命令结果仍为替身、持久化为进程内store，不计真实Agent任务/SQL/隔离运行验收。当前根569,620,495字节（543.23MiB）；23项目audit在核对依赖/政策未变后复用，不称刷新。Hyper-V提案未实施，未操作系统/SQL/证书或调用模型；GitHub未重试、远端UNVERIFIED。第2.11节恢复顺序修复及2022项通过保留原边界；完整回归、真实任务、部署恢复与用户确认仍pending。
+更新：2026-09-18；唯一交付索引，分支codex/sql-fixture-cleanup-reliability。同一持续Goal本轮实查active，未新建/替换或宣称完成。本轮源码基线8e83f890af702d91fc9e90c0fe479604bf363b63；第2.13节修复真实读取响应未提供expectedFileHash的正常编辑缺口。冻结15例真实RED→相同15例GREEN，受影响文件/安全组合46例及DeveloperSessionRunner 2022例通过；均0失败/0跳过，Replay静态Gate通过。保持正文/JSON结构、编辑拒绝规则和Replay tuple不变。23项目audit核对49项依赖/政策hash未变后复用，不称刷新。当前根573,113,060字节（546.56MiB）；未操作系统/SQL/证书或调用模型，Hyper-V提案仍未授权/未实施；GitHub未重试、远端UNVERIFIED。真实隔离.NET任务、完整回归、SQL/模型/恢复和用户确认仍pending，不以本轮脚本模型/模拟命令替代。
 
 **repository/local contract passed; live production acceptance pending**
 
@@ -251,6 +251,20 @@ $common = @('-p:ArtifactsPath=F:/kakou/artifacts/current/build', '-p:UseSharedCo
 
 本轮关闭的是M2前置的真实文件工具组合覆盖缺口，不关闭M2现场验收。下一关键系统动作仍按第3.3.2节申请精确组件范围和管理员执行通道，不把普通输出/源码授权解释为系统授权，不用增加mock数量代替该决策。GitHub未重试/未push，历史TLS20失败/8 skips、外部CI与其他未验收项保持原记录。
 
+### 2.13 成功读取提供安全编辑所需哈希（LOCAL-PASSED，正常路径缺陷已修复）
+
+2026-09-18T11:09:17Z–11:13:59Z（北京时间19:09–19:13），基线8e83f89。定点核对第2.12节预置哈希测试后发现：DeveloperAgent的工具提示明确要求Update/Delete使用最近一次readFile返回的expectedFileHash，但工具会话不包含索引哈希，ReadFileAsync成功响应也没有返回该值。旧组合替身已知哈希，未覆盖模型只靠实际读取响应编辑的路径；这不是编辑校验fail-open，而是生产正常路径缺失必要输入。
+
+- 最小生产修复仅 F:/kakou/src/CodingAgent.Infrastructure/Tools/DeveloperToolExecutor.cs 两处：敏感内容检查通过后，用TextContentHasher.Compute对同一次安全读取的完整解码文本计算哈希；在现有Summary追加expectedFileHash=大写SHA256。计算发生在行范围编号/正文截断之前，无第二次文件读取/额外TOCTOU；Content、JSON模型、提示/版本、编辑hash比较、权限/大小/取消检查不改。UTF8/16/32 BOM统一沿用完整解码文本的编辑身份，不使用原始字节或截断片段hash。
+- 新增正式回归 F:/kakou/tests/CodingAgent.UnitTests/DeveloperToolExecutorTests.ReadHash.cs：6种编码×完整/范围读取12例，截断正文1例，DeveloperAgent仅从实际OBSERVATION摘要复制hash的完整/范围会话2例。后两例ProjectIndex.Files为空，模型替身无预置hash；文件读取/编辑、checkpoint及ECDSA真实，build/test结果仍由IDotnetTool模拟。断言父原文件未动、补丁准确、编码/BOM/CRLF保留和活动会话正常退出；不称真实模型/隔离编译/SQL/用户验收。
+- 最初build因新测试Assert.Single前Where写法触发xUnit2031，exit1，测试未执行；这是测试作者问题，原日志保留，不计产品RED。仅改用Assert.Single谓词重载后冻结测试SHA256=22cc87bdb2fd1b06e53d17b7a13c51858359339d1a06e5c246fa036fd414b313。生产代码未改时15/15均在“成功读取必须暴露完整文本hash”同一断言失败；最小修复后测试文件byte-for-byte相同、15个testId/name相同，**15 passed / 0 failed / 0 skipped**。两次有效Release构建均0警告/0错误。
+- 受影响回归 **46 passed / 0 failed / 0 skipped**：含前轮11例真实文件/恢复组合，以及大小拒绝、敏感完整/范围读取、内容/路径与不可变权限、原正文合同和编码保留。DeveloperSessionRunner同类回归 **2022 passed / 0 failed / 0 skipped**；三组为不重叠的2083例，不外推全库通过。Replay静态合同Gate exit0，不代表SQL持久日志/外部CI现场通过；本轮没有修改workflow、Gate或已有测试断言。
+- 证据 F:/kakou/artifacts/current/evidence/developer-read-hash-verification.json：38410字节，SHA256=b30cbaa39b17549562cdd386e21325028090cedad57dc79debdeec989a93824b；逐步argv、PID/耗时/退出码、原始TRX/日志hash、相同红绿身份和预算采样均保留。最初编译问题见developer-read-hash-red-build.*，真实RED见developer-read-hash-repro-*，GREEN及受影响回归分别为developer-read-hash-green-*、developer-read-hash-regression-tests.*、developer-read-hash-session-runner.*，不覆盖旧失败证据。
+- 23 assets+23 locks+3份SDK/NuGet政策共49文件hash与既有审计证据一致；保护七文件未变。继续保持NuGet true/all/low、NU1900–NU1905 errors、trusted signers；复用23项目direct/transitive audit的0 reported结果（feed @updated=2026-09-17T23:30:27.3920932Z），本轮无restore/feed刷新。Replay仍openai-transport/v8 | semantic-kernel-json/v10 | bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec。
+- 预算收尾：573,113,060字节（546.56MiB）；157次监督采样全部measurementComplete/within-budget，无超时/owned-tree kill。沿用批准的五角色/共享包，tmp/home为0逻辑字节；无独立删除、无新输出根或归档恢复，现有证据/build仍为活动验收依赖。
+
+关闭的是M2必要的“读到内容却拿不到安全编辑身份”产品缺口，不关闭M2现场任务。下一项仍为第3.3.2节精确系统组件授权及管理员执行通道，获准后按既定隔离/SQL/模型/真实任务顺序推进；不以更多替身回归代替这一步。历史20 TLS失败/8 skips、完整回归、恢复演练与用户确认保留pending。GitHub本轮未重试/未push，远端保持UNVERIFIED。
+
 ## 3. 具体最小本地运行候选 L1（方案，尚未授权实施）
 
 **推荐一台本机 Linux 隔离运行虚拟机，而不是云平台/Kubernetes集群；Windows继续作为用户入口与现有SQL候选宿主。** VM内API/Worker采用分身份、分网络命名空间的systemd服务；只保留一个专用rootless沙箱Docker daemon，collector为独立服务。此为待适配核验的具体方案，不是已有一键部署脚本。虚拟机启用/创建必须另获批准，不声称原生Windows双进程已可直接上线，也不通过更换平台给历史Windows TLS问题洗绿。
@@ -407,12 +421,12 @@ M0整体/M2仍PENDING。此提案推进的是原本机隔离执行路径，不�
 | ID/优先级 | 可交付结果与精确关闭条件 | 当前状态/下一动作/责任 | 条件工时与不确定性 |
 | --- | --- | --- | --- |
 | M0/P0 | 本机拓扑与资源/身份/存储配置可执行；不再待选云平台 | 整体PENDING；第2.8节29内存profile及五主体源码映射LOCAL-PASSED；第2.9节现场事实为混合认证开启、TCP配置禁用/监听仅回环，非专库/身份/TLS验收。第2.10节已实查Hyper-V组件Disabled/硬件字段满足/当前进程非管理员，未查询网络。下一项为第3.3.2节三项必要组件及依赖的NoRestart最小变更授权和管理员通道，不再重复SQL/组件查询 | 获准且系统维护条件满足后15-30分钟首次启用观察；重启/网络/VM/SQL仍是后续独立范围，不承诺此一步完成部署 |
-| M1a/P0 | 候选SHA完成保持原断言/身份的本地完整构建、测试、审计/扫描；真SQL/Docker零未解释skip | PENDING整体；第2.6/2.7节当前LOCAL-PASSED：Unit 12/Integration 19项目图locked restore/Release build、原32及受影响264/61、全23项目direct/transitive audit；32包含于264。45/11108与旧证据仍HISTORICAL，不能外推全套通过。资源准入修复受影响回归已收口；第2.8节完成29项SQL连接profile内存测试，第2.11节完成恢复顺序修复及2022项DeveloperSessionRunner原身份/新增回归，第2.12节新增真实文件工具组合2例及同路径9项回归（合计11），均仍非全套。M0的SQL认证/TCP现状已实查，虚拟化前提也已实查（第2.10节），下一系统动作尚需第3.3.2节范围授权；不重复绿灯/只读盘点、不改workflow、不等账单恢复 | 完整回归需先复核受限副作用/原执行边界，时长待测，不从325/11108外推 |
+| M1a/P0 | 候选SHA完成保持原断言/身份的本地完整构建、测试、审计/扫描；真SQL/Docker零未解释skip | PENDING整体；第2.6/2.7节当前LOCAL-PASSED：Unit 12/Integration 19项目图locked restore/Release build、原32及受影响264/61、全23项目direct/transitive audit；32包含于264。45/11108与旧证据仍HISTORICAL，不能外推全套通过。资源准入修复受影响回归已收口；第2.8节完成29项SQL连接profile内存测试，第2.11节完成恢复顺序修复及2022项DeveloperSessionRunner原身份/新增回归，第2.12节新增真实文件工具组合2例及同路径9项回归（合计11）；第2.13节修复读取hash缺失，15新例/46受影响例/2022恢复例及Replay Gate通过，均仍非全套。M0的SQL认证/TCP现状已实查，虚拟化前提也已实查（第2.10节），下一系统动作尚需第3.3.2节范围授权；不重复绿灯/只读盘点、不改workflow、不等账单恢复 | 完整回归需先复核受限副作用/原执行边界，时长待测，不从325/11108外推 |
 | M1b/P0 | Windows历史20逐项原样复现与产品/环境归属，冻结RED最小修复同一GREEN；8个旧skip有原始身份/原因 | AUTH-BLOCKED仅受限PFX/store步骤，其他本地安全步骤继续；MAIN不换工具绕过 | 获准且环境就绪后30-60分钟首轮归属，修复未知 |
-| M2/P0 | 本机真实Agent任务+审批/拒绝/取消/隔离build-test-提交，跨进程重启恢复及SQL一致性 | PENDING整体；第2.11节已验证失败→修复→签名回执→恢复的离线合同，并修复无效日志拒绝过晚；第2.12节补齐真实文件/哈希/检查点/签名组件组合与新目录恢复；两轮均不是实际隔离编译、真实模型或跨进程SQL验收。继续按第3节受控任务上线顺序，系统动作先满足第3.3.2节最小授权，不为此扩大云端范围 | 环境齐备后1-2工作日首次验收，缺陷另计 |
+| M2/P0 | 本机真实Agent任务+审批/拒绝/取消/隔离build-test-提交，跨进程重启恢复及SQL一致性 | PENDING整体；第2.11节已验证失败→修复→签名回执→恢复的离线合同，并修复无效日志拒绝过晚；第2.12节补齐真实文件/哈希/检查点/签名组件组合与新目录恢复；第2.13节补齐模型从读取响应取得安全编辑hash的正常路径，冻结RED→GREEN；上述均不是实际隔离编译、真实模型或跨进程SQL验收。继续按第3节受控任务上线顺序，系统动作先满足第3.3.2节最小授权，不为此扩大云端范围 | 环境齐备后1-2工作日首次验收，缺陷另计 |
 | M3/P0 | 本地不可变制品来源、审计、摘要、独立验真与回滚记录；不能以源码push替代 | PENDING；第3.4节已形成基于源码的精确差异/实现授权草案，尚未批准/实现/实机验真；不执行替代发布或删Gate | 方案批准/工具齐备后0.5-1日；签收与扫描工具条件待核实 |
 | M4/P0 | 本机日志/指标/告警、资源负载、freeze/drain、重启/异常终止、独立备份恢复与回滚达到现有适用阈值 | PENDING；需要限定演练窗口，不操作用户/CRM、共享服务或用户文件 | 环境齐备后1-3工作日首次演练；不是HA承诺 |
-| M5/P0存储 | 活动源码保留冲突有明确结论；归档<=10,000,000,000字节；仅清理可证明自有且废弃的临时产物，保护项完整；运行预算经批准 | 旧根已由用户删除，助手未删除或重建；不能再复用旧输出。2GiB当前工作目录已批准，第2.6/2.7节真实构建/回归/audit已完成，最新完整采样543.23MiB（第2.12节）；历史具体执行层限制不因此解除 | 此目录权限子项已关闭，不再索取重复授权；当前输出用于后续验收须保留，未宣布废弃目录；其他运行设施与活动源码旧要求冲突仍待处理，不捆绑恢复历史。协调者清理范围保持独立，不预报回收量 |
+| M5/P0存储 | 活动源码保留冲突有明确结论；归档<=10,000,000,000字节；仅清理可证明自有且废弃的临时产物，保护项完整；运行预算经批准 | 旧根已由用户删除，助手未删除或重建；不能再复用旧输出。2GiB当前工作目录已批准，第2.6/2.7节真实构建/回归/audit已完成，最新完整采样573,113,060字节（546.56MiB）（第2.13节）；历史具体执行层限制不因此解除 | 此目录权限子项已关闭，不再索取重复授权；当前输出用于后续验收须保留，未宣布废弃目录；其他运行设施与活动源码旧要求冲突仍待处理，不捆绑恢复历史。协调者清理范围保持独立，不预报回收量 |
 
 工时不含授权/资源等待，不能相加承诺发布日期。只有实际证据改变下一步才算进展，不靠重复查询、commit数或扩大测试数字。
 
@@ -570,12 +584,19 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 - 2022是该测试类完整通过，不是整个Agent/本机生产已通过。原SQL/资源证据保留限定适用性；真实任务、人工确认、历史TLS/skip、隔离/SQL/TLS部署与演练仍pending。下一系统关键步骤仍是第3.3.2节精确组件提案，不能把本轮源码/输出权限外推为系统授权；不因该子项未获准阻断其他合法的关键验收工作。
 - 保留 F:/kakou/artifacts/current/build、tmp、home、nuget-http、evidence 与 C:/Users/wands/.nuget/packages；当前总543.07MiB。无可确认已废弃的新目录，无独立删除或新归档；正式回归与未丢弃的失败证据不能清理。GitHub仍UNVERIFIED，本轮无push/网络重试，不把本地正常提交计为远端保存。
 
-### 当前安全检查点：文件工具组合验收已实作，现场验收未冒充
+### 上轮安全检查点：文件工具组合验收已实作，现场验收未冒充
 
 - 同一Goal实际回读active，本轮新增正式组件回归且完成2例/11项有界验证；不新建目标/助手/会话，不恢复旧归档，也不把进展记作整体完成。生产代码及原测试不改，本轮仅本计划与SessionComposition正式测试在写范围，保护七文件hash全部未变。
 - 本轮五个SDK主步骤均已退出，预算收尾tmp/home为0逻辑字节；这是自有步骤/目录结论，不扫描或声称全机无进程。仅正常夹具/会话退出清理，无独立磁盘清理，不宣布用户清理任务完成。build、tmp、home、nuget-http、evidence与共享NuGet/常规SDK仍保留为活动依赖，当前输出543.23MiB。
 - 本次只补上真实文件操作与状态机接线的证据；首次新增断言错误已完整归因，不夸称修复了新产品缺陷。下一关键路径是第3.3.2节系统变更的精确批准/管理员方式，再按原序推进隔离执行、SQL/模型和受控真实.NET任务；不能反复增加替身用例代替这个现场步骤。历史受限TLS/跳过、全套回归/恢复演练和用户确认仍pending。
 - 无新网络重试/远端核验，不把本地正常提交计为GitHub已保存。总体结论仍为repository/local contract passed; live production acceptance pending。
+
+### 当前安全检查点：读取哈希缺失修复已验证，真实任务仍待环境实施
+
+- 同一Goal实查active，实际修改生产逻辑并取得冻结RED→GREEN及受影响回归，未创建目标/助手/会话或宣称整体完成。本轮只写DeveloperToolExecutor.cs、新增正式ReadHash测试和本计划；七份保护文件未变。
+- 本轮所有自有验证子步骤已退出，没有需等待的进程句柄；未扫描或声称全机无其他进程。保留 F:/kakou/artifacts/current/build、tmp、home、nuget-http、evidence 与 C:/Users/wands/.nuget/packages、常规SDK/Python/Git。当前完整采样573,113,060字节（546.56MiB）；没有可确认废弃的新目录，MAIN无独立删除，也未重建旧归档。
+- M2必要产品缺口已关闭；真实本机隔离运行、SQL持久化、模型实际任务、用户成果确认及历史受限TLS/全套回归仍未完成。下一系统动作及唯一该步所缺权限见第3.3.2节，不重复盘点/索要已有输出授权、不以普通继续开发授权代替系统变更授权。没有GitHub重试/push，远端未核验；本地提交不计远端保存。
+- 阶段结论：repository/local contract passed; live production acceptance pending。
 
 ## 8. 不变量与索引
 
