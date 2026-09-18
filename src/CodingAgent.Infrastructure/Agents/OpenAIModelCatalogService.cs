@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using System.Net.Http.Headers;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using CodingAgent.Application.Abstractions;
@@ -19,6 +20,9 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
         AllowDuplicateProperties = false,
         MaxDepth = 8
     };
+
+    // Strip an optional UTF-8 preamble without permitting BOM-based codec switching.
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: true, throwOnInvalidBytes: true);
 
     private static readonly TimeSpan DefaultCancellationGrace = TimeSpan.FromSeconds(1);
 
@@ -396,20 +400,29 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
         CancellationToken cancellationToken)
     {
         await using var stream = await content.ReadAsStreamAsync(cancellationToken);
-        using var reader = new StreamReader(stream);
+        using var reader = new StreamReader(stream, StrictUtf8, detectEncodingFromByteOrderMarks: false);
         var buffer = new char[Math.Min(8_192, maxCharacters + 1)];
         var result = new System.Text.StringBuilder(Math.Min(maxCharacters, 32_768));
 
-        while (true)
+        try
         {
-            var read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken);
-            if (read == 0)
-                return result.ToString();
+            while (true)
+            {
+                var read = await reader.ReadAsync(buffer.AsMemory(), cancellationToken);
+                if (read == 0)
+                    return result.ToString();
 
-            if (result.Length + read > maxCharacters)
-                throw new InvalidDataException($"The model endpoint response exceeded {maxCharacters} characters.");
+                if (result.Length + read > maxCharacters)
+                    throw new InvalidDataException($"The model endpoint response exceeded {maxCharacters} characters.");
 
-            result.Append(buffer, 0, read);
+                result.Append(buffer, 0, read);
+            }
+        }
+        catch (DecoderFallbackException)
+        {
+            // Do not turn corrupt provider bytes into routing/cache evidence or publish raw bytes.
+            // Preserve the existing InvalidDataException dependency/fallback boundary.
+            throw new InvalidDataException("The model endpoint response must be valid UTF-8.");
         }
     }
 
