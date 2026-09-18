@@ -1,92 +1,138 @@
-# Agent 生产交付计划
+# Agent 本机生产交付计划
 
-更新：2026-09-18 UTC。当前唯一交付索引；历史证据保留，不按轮次或测试数量判断交付。
+更新：2026-09-18 UTC；唯一交付索引。观察源码基线 226658e3906bd72a0d053a824ff4c550d8d489fd，分支 codex/sql-fixture-cleanup-reliability。本次只修订计划，不改变运行配置、业务代码、测试、workflow 或系统设置。
 
 **repository/local contract passed; live production acceptance pending**
 
-这里只表示下列有边界的本地合同；M1完整测试、历史Windows TLS问题及现场验收均未关闭。
+这里只表示已列明的局部本地合同；完整回归、真实本机运行、安全与恢复验收均未完成，不是 production accepted。
 
-## 1. 范围与判定规则
+## 1. 最新用户事实与范围
 
-- R1：用户要求可正式生产运行的 Agent；覆盖安全、可靠性、可观测性、故障恢复、供应链、测试和部署。
-- R2：用户 heartbeat 要求实际修改、失败优先测试和 Gate；NuGet direct/transitive audit、现有 fail-closed 与 Replay tuple 不得削弱。
-- R3：版本代码放到 tangqianglong/agent，最终不保留本地源码；当前工作副本仅为未完成的临时迁移，不能冒充已满足。
-- R4：只整理/清理能证明由 Agent 创建的文件，不碰用户/CRM；统一分类，归档上限10,000,000,000字节。CRM暂停不等于暂停本项目。
-- R5：持续推进不等于无期限扫描。保留 F:/kakou/AGENTS.md 的有限里程碑、外部阻塞及存储要求；本文件不授权部署、签名、计费变更、清理或新任务/agent。
+2026-09-18 用户原话：**“本地部署，然后githup只做版本管理啊”**。
 
-首发部署尚未由用户确认。仓库现有生产文档基线是 Linux/Kubernetes、分离 API/Worker、SQL Server 与隔离执行面；这是已有实现，不是用户已批准的部署选择。
-用户 heartbeat 明确禁止在列举的 GitHub/Azure/Kubernetes/SQL/OIDC/Sigstore/GHCR 等现场验收完成前宣称生产通过。
-因此全部保持未关闭；同时把“是否属于首发拓扑”单独记为待确认。不能因仓库支持某平台就扩张首发，也不能把未确认项悄悄删除或以本地测试代替现场证据。
+- R1：首次交付运行在这台 Windows 本机；GitHub 仅保存源码版本。不再让用户选择云平台，不把 GitHub Actions 的历史计费问题当成本机交付的通用前置条件。
+- R2：生产安全、隔离、SQL 持久化、真实模型调用、审批、取消、恢复、可观测性、回归与实际运行证据继续保留。NuGet direct/transitive audit、fail-closed 和 Replay 身份不得削弱。
+- R3：旧“最终不留本地源码”与本机部署/活动开发有冲突，显式待澄清。建议解释为“保留一份活动源码与必要运行文件；版本历史放 GitHub，不制造各版本副本/备份”。本次不擅自认为旧要求已满足，也不删除 F:/kakou 或 .git；该保留问题不阻塞当前只读验证及计划修订。
+- R4：不碰用户/CRM；归档上限仍为十进制 10,000,000,000 字节。不得借运行目录分类把既有归档改名来规避上限。既有归档扫描/清理拒绝仍有效。
+- R5：本次不是新授权：不启用虚拟化、不安装软件、不改服务/防火墙/DNS/证书、不访问证书存储或生成 PFX、不建立 SQL 库/身份、不做模型真实调用、不复制源码或建立新输出根。不新建主任务，不新增/重启辅助 Agent。
 
-状态仅用：LOCAL-PASSED（有边界的本地通过）、PENDING、EXTERNAL-BLOCKED、STALE/UNVERIFIED、ACCEPTED（指定需求及目标环境真正验收完毕）。目前没有整体生产 ACCEPTED。
-现有工作流、策略文件、runbook 的所有强制子检查继续有效；下表是索引，不取代或缩小其测试/准入清单。
+状态：LOCAL-PASSED=指定本地检查通过；PENDING=尚未完成；AUTH-BLOCKED=操作尚未获准；HISTORICAL/UNVERIFIED=历史或不足以支持当前状态；NOT-FIRST-DEPLOYMENT=不属于此次本机方案，不表示该平台验收通过。没有整体 ACCEPTED。
 
-## 2. 当前证据与已闭合事项
+此前 heartbeat 罗列的云平台现场要求在第4节逐项重映射；不能把“不适用首发”写成“通过”，也不删除相关源码、测试、策略或 workflow。现有强制检查的执行方式如需适配本机，先给精确差异与授权方案，不静默改变。
 
-- 业务修复基线：255942099fecb472755e40eb907f9ca8c87fbee0，分支 codex/sql-fixture-cleanup-reliability。
-  2026-09-18T03:38:41.439080Z 正常 push 完成；独立 ls-remote 于03:39:10.781797Z确认同一SHA。
-- 已闭合本地安全缺口：项目根重定向到保留元数据/凭据目录时失去祖先限制；真实校验、FileTool、索引与新鲜索引到 Developer 读取链复现并修复。
-  F:/kakou/docs/model-project-root-admission.md：冻结RED8通过/30失败，完全相同GREEN38通过；只增加14行生产逻辑。只关闭该本地缺口，不关闭整体文件隔离或生产安全要求。
-- 本机 Windows，既有.NET10.0.400、Release、no-restore/no-build测试；选定回归11108通过，保留前11070全部身份，零失败/跳过。
-  这不是全套通过。集合SHA256：f735e3d059c32f71f57f5ba150a34cfc6958a14599344628834d0f47a5e37427。
-- 9项最终Gate于03:38:11.922869-03:38:14.282877Z通过：文本卫生、SDK身份、NuGet恢复边界、生产/发布shell、Replay、发布生产Gate、Kubernetes合同、Azure verifier运行合同。
-- 23项目缓存NuGet direct/transitive audit于03:34:20.828968-03:34:24.148791Z报告0漏洞项；23 assets与基线一致。
-  漏洞源新鲜度未独立证明。缓存审计不等于fresh restore/online audit。true/all/low、warnings-as-errors、locked restore、trusted signers不变。
-- 本交付计划是上述业务SHA的文档后继；不改变生产代码、测试选择、依赖或环境。只有这些前提仍完全一致时才复用以上证据。
-  本文档发布SHA的线上CI未观察；不会把前一SHA的计费失败原因套用到它。
-- 2026-09-18本轮M0/M1观察基线：c43e0bc1dc51df9e6fd90f358aea8aef6a6d280c。1759份tracked文件逐字节匹配上次快照，SHA256为ccd64697b06ad70bed72c935053a349a222ae90c5fa72db03457711acc9f0b1a；只变更本计划及两份静态辅助报告，不改生产源码/测试/选择器。未重跑或扩大11108集合。
-- 本轮新执行：TLS捕获解析10项于03:54:10.992467-03:54:12.917283Z通过（0失败/跳过），只验证字节解析，不建立TLS、不创建证书、不证明20项握手失败已修复。
-  精确filter：FullyQualifiedName~CodingAgent.IntegrationTests.OtlpPresentationTrustSeparationTests.CaptureParser；沿用已构建Release、--no-build --no-restore及既有环境。身份SHA256为928264a6d03dba62412614c14cc43d4f2e93028c33cacda45b9a260781cdd0b4，stdout为1188c5184b41e9f1001b8cb3f51bb909f0fedd57cad678302714ee4f85b555e5（2332字节，stderr0）。
-- 本轮缓存NuGet direct/transitive audit于03:54:12.917283-03:54:15.283006Z再次exit0：23项目、0漏洞项，23份assets与批准基线及审计前后均相同；stdout5609字节，SHA256为65c46f3d83598c75c893bf85423c063f39ac4ec258777eb661265bbc8356771a，stderr0。漏洞源新鲜度仍未独立证明。
-- 本轮文档集成九项合同Gate于03:59:32.551945-03:59:34.979173Z全部exit0（文本卫生1761文件）；脚本清单与前述九项相同。这不是执行完整CI或部署；提交前仍校验最终文档/暂存范围。
-- 两份限定辅助报告经MAIN审阅：F:/kakou/docs/ASSIST_TEST_BASELINE.md、F:/kakou/docs/ASSIST_DEPLOYMENT_PREFLIGHT.md。均为c43e0bc的静态入口/依赖清单，不是助手执行验收；只关闭“清单形成”子交付，生产接受项仍为0。
+## 2. 本机事实与本轮已执行证据
 
-## 3. 有限里程碑与待验收项
+### 2.1 只读资源探测
 
-所有工时是专注工作估计，不是承诺；外部等待不计入。发生已证明的关键安全缺陷可调整顺序，但必须记录对里程碑的影响。
+2026-09-18 查询 Win32_OperatingSystem/ComputerSystem/Processor、F: 逻辑卷元数据、限定命令路径与已知服务：
 
-| ID / 优先级 / 需求 | 用户可见结果与精确关闭检查 | 当前证据、状态 | 责任 / 下一步 | 估计与不确定性 |
-| --- | --- | --- | --- | --- |
-| M0 / P0 / R1-R2 | 首发拓扑和验收边界可执行：确认OS/托管方式、模型服务、SQL、签名方案、环境归属；逐项确认第4节是否首发必需，用户批准且没有默删heartbeat要求 | PENDING；c43e0bc的现有入口及副作用清单已静态整理，尚无用户环境选择 | 用户决定；按第6节提供首发环境/负责人或受保护记录位置，固定目标ID和候选SHA；不替用户选平台 | 输入到齐后30-60分钟绑定环境；外部等待未知 |
-| M1a / P0 / R1-R2 | 现有production-ci所有适用job/check、fresh locked restore+audit、构建、完整测试及扫描在候选SHA完成；不得扩大排除或靠跳过获绿 | 历史账户EXTERNAL-BLOCKED；当前SHA线上UNVERIFIED；九job及完整子检查已静态核对，选定11108/九合同Gate不等于完整CI | 账户所有者修复后通知；MAIN依辅助A矩阵执行原流程并核验事件条件、跳过原因与实际required-check配置，不改触发器 | 静态清单已交付；环境恢复后完整运行时长待测，不从选定套件外推 |
-| M1b / P0 / R1-R2 | 历史20项Windows OTLP TLS失败和环境跳过逐项有归属：当前相同身份复现、判定产品/环境原因，冻结RED最小修复相同GREEN或有证据的既有修复；不取消强制测试 | 20项源级身份/受限调用已定位；运行STALE/UNVERIFIED，10项纯解析通过不能替代；历史4 SQL+4 workflow跳过仍缺精确身份/原因 | MAIN负责归属；Windows PFX/证书存储限制先由用户明确解除相应范围，才可按第5节原fixture取证；不换工具绕过 | 获准且环境齐备后30-60分钟首轮20项及原因核对；修复工时取决于真实失败，仍未知 |
-| M2 / P0 / R1-R2 | Agent在选定非生产环境实际完成授权任务、审批、隔离修改、build/test、提交/拒绝/取消，并跨API/Worker重启恢复；SQL租约/fence/idempotency/ledger、模型失败、超时、断网及命令失败都产生正确终态和不确定状态 | PENDING；本地合同不能代替真SQL/Docker/provider；当前SHA无该现场证据 | 用户提供受控环境及最小身份配置（不在聊天贴密钥）；本地复用 F:/kakou/docs/production-deployment.md、F:/kakou/docs/operations-runbook.md 和原CI故障/集成Gate，保留每一强制用例 | 环境就绪后1-2工作日初次验收；故障修复另计，权限/服务配额不确定 |
-| M3 / P0 / R1-R2 | 可验证的不可变制品：同SHA/digest通过build/scan/SBOM/provenance、OIDC签名与独立校验后才允许提升tag；错误主体/摘要/过期/撤销应fail closed | PENDING；F:/kakou/.github/workflows/release-image.yml等只有本地合同通过，无实际发布签名接受 | 用户/发布负责人批准受保护环境；按现有release与Azure verifier链逐项取证，不用普通git push替代release | 就绪后0.5-1工作日首次链路；外部信任配置、额度与签名授权高不确定 |
-| M4 / P0 / R1-R2 | 目标部署可运维：真实API/Worker/网络/存储/身份校验，健康/指标/日志/告警送达，压力与资源预算、滚动更新、freeze/drain、回滚、重启/节点故障、备份恢复/SQL HA-DR达到既有策略阈值；target证据不能被本地静态结果替代 | PENDING；当前只有Kubernetes/Azure静态合同；没有目标集群、真实CSI/CNI/OTLP、DR现场证明 | 用户/运维指定目标与演练窗口；本地按第4节harness和runbook执行已获准的完整检查；危险演练需单独批准 | 环境就绪后1-3工作日首次演练；存储/HA-DR/负载结果可能扩大工时 |
-| M5a / P1 / R3 | 版本只存GitHub：远端SHA独立一致；最终没有本地源码/.git副本，且在移除前确认活动任务终止、回溯可用、仅删除已知自有范围 | PENDING；源码推送已达成，本地 F:/kakou 与.git仍在；不得宣称GitHub-only完成 | 用户批准并决定最终交接/停用时机；本地先完成证据和目标迁移，既有删除拒绝不重试 | 放行后30-60分钟规划核验；清理时长未知 |
-| M5b / P0存储约束 / R4 | 已证明自有的生成物集中分类、归档不超过10,000,000,000字节；超限只清理批准且可证明安全的内容，不碰用户/CRM/活动缓存 | EXTERNAL-BLOCKED、容量UNATTESTED；扫描/清理已拒绝，未绕过；无新源码副本、备份或输出根 | 用户恢复限定归档只读盘点授权后先测量；有超限清单再明确安全清理范围。拒绝未解除前不扫描、不删 | 授权后盘点通常15-30分钟；现有体积/文件数未知，删除不包含在估计中 |
+- Windows 11 专业版，10.0.26200，64位，20 个逻辑处理器；物理内存 34,138,931,200 字节（约31.79 GiB），采样空闲 10,313,183,232 字节（约9.61 GiB）。空闲值是瞬时采样，不是已获分配的额度。
+- F: 容量 193,367,576,576 字节，采样空闲 46,459,678,720 字节（约43.27 GiB）。这里只读卷统计，没有遍历归档；归档是否低于10GB仍 UNATTESTED。
+- 固件虚拟化能力字段为 true，HypervisorPresent=false。未证明 SLAT/全部 Hyper-V 功能就绪，也未启用组件或重启。
+- MSSQLSERVER 服务 Running/Auto，SQLCMD 已在 PATH。这不证明实例版本/edition、许可证、Agent专用库、TLS、TCP端口或权限可用；没有连接 SQL、读取用户数据库、操作 CRM 或更改服务。
+- Docker 不在 PATH，两个标准 Docker Desktop 文件路径不存在；不冒充全盘搜索证明“绝对没有 Docker”。wsl --list --verbose exit1 的 UTF-16 原文明确“未安装适用于 Linux 的 Windows 子系统”；没有执行它提示的安装命令。
+- Git 与既有 .NET 工具可定位。验证仍使用原批准 .NET 10.0.400、Python 3.12、缓存/TEMP/ArtifactsPath，不切换 PATH 上另一 SDK。
 
-首轮估计不能相加当作发布日期：M0、账户/环境/权限和M1b缺陷事实尚未闭合。只有得到这些结果后才能给出可信的最终交付日期。
+首个合并资源命令因查询不存在的可选服务返回 exit1，部分结果不能冒充整体成功；随后定点服务查询 exit0 确认 MSSQLSERVER 状态，WSL自身 exit1 如实保留。没有安装、后台常驻进程或新输出目录。
 
-## 4. 现场验收声明盘点（全部尚未接受）
+### 2.2 决定性本地准入检查：已执行，不是只列命令
 
-下表每行都继承M0的首发适用性待确认、M1/M2/M3/M4的责任和预算；未知不是通过。
-“代码/策略存在”仅用于定位检查入口。禁止因历史摘要罗列平台而直接增购云资源或额外建设一套平台。
+源码 F:/kakou/src/CodingAgent.Api/Program.cs:170-184 明确 Production 必须 Api/Worker 分离且使用 SQL Server；Combined 被拒绝。F:/kakou/src/CodingAgent.Infrastructure/Configuration/AgentExecutionOptionsValidator.cs:56-77 明确 Production Worker 必须 Docker、完整 mTLS 客户端配置、leaf/SPKI/daemon pins、digest固定镜像、只读root及 PullPolicy=never。不能用 Development + File + Host 冒充本地生产部署。
 
-| 现场项 / 原始需求 / 首发适用性 | 精确验收入口与关键证据 | 当前SHA/环境事实 / 状态 | 负责人 / 下一决定性动作 / 工时不确定性 |
+2026-09-18T05:00:45.061011-05:00:46.880344Z：沿用已有 Release，--no-build --no-restore，以下选择器 **45通过/0失败/0跳过，exit0**：
+
+    FullyQualifiedName~CodingAgent.IntegrationTests.AgentExecutionOptionsValidatorTests.Validate_RejectsEveryContractBranch|FullyQualifiedName~CodingAgent.IntegrationTests.AgentExecutionOptionsValidatorTests.Validate_AcceptsCompleteProductionWorkerContract|FullyQualifiedName~CodingAgent.IntegrationTests.SqlServerConnectionStringProductionPolicyTests.
+
+这些方法只构造内存配置和连接字符串，不打开 SQL、Docker、监听端口、证书/PFX或存储。结果证明现有拒绝/接纳规则可在本机测试，**不证明 SQL 连通、Docker 运行或本机生产已启动**。测试身份集合 SHA256=712e49b48f9d2c9ecacceb19e4176f9c9a755a8aee2a7995816c02aaf2110096；stdout10597字节，SHA256=fbeb53d75a42561ac6eb7e96a70323343e3c866a9c82a1daec8db81225ec621a；stderr0。
+
+05:00:46.880344-05:00:49.896511Z：缓存 NuGet direct/transitive audit exit0，23项目、0漏洞项，23份 assets 与批准基线及前后哈希一致；stdout5609字节、SHA256=65c46f3d83598c75c893bf85423c063f39ac4ec258777eb661265bbc8356771a，stderr0。漏洞源新鲜度未独立确认，不能替代 fresh locked restore/online audit。
+
+本次计划修订后的九项 Gate 与 diff 检查结果在第7节记录。此前11108选定回归未重跑，不加上本轮45来宣称新增完整覆盖。保留其集合 SHA256=f735e3d059c32f71f57f5ba150a34cfc6958a14599344628834d0f47a5e37427；业务修复255942099fecb472755e40eb907f9ca8c87fbee0的冻结RED8/30→同一GREEN38见 F:/kakou/docs/model-project-root-admission.md。
+
+## 3. 具体最小本地运行候选 L1（方案，尚未授权实施）
+
+**推荐一台本机 Linux 隔离运行虚拟机，而不是云平台/Kubernetes集群；Windows继续作为用户入口与现有SQL候选宿主。** VM内API/Worker采用分身份、分网络命名空间的systemd服务；只保留一个专用rootless沙箱Docker daemon，collector为独立服务。此为待适配核验的具体方案，不是已有一键部署脚本。虚拟机启用/创建必须另获批准，不声称原生Windows双进程已可直接上线，也不通过更换平台给历史Windows TLS问题洗绿。
+
+**方案复核修正：** 本轮初稿曾考虑管理daemon与沙箱daemon同VM并存；Docker官方dockerd参考将同宿主多daemon标为experimental，故不采纳为首发建议。不能为节省资源把沙箱控制权限与承载API密钥的管理daemon混用。改用系统服务并不免除原安全目标；rootless/命名空间/权限映射须先通过下列真实核验，失败则保持冻结，不自动退回rootful、privileged或Host执行。
+
+### 3.1 进程、数据和网络
+
+| 组件 | 本机候选接线 | 必须保持/待验证 |
+| --- | --- | --- |
+| Windows入口 | 本机浏览器/客户端→仅loopback的受限转发→VM内API；拟议宿主端口18080（API）/18443（operator），不是现已监听的端口 | 不开放公网或LAN；转发/防火墙均未创建；API credential与operator mTLS不可关闭，宿主TLS终止/回环威胁模型须在配置批准前确定 |
+| API与Worker | 同一VM内coding-agent-api/worker两个独立systemd服务，分别用非root专用身份及预建网络命名空间；同一批准构建版本分别 AgentHost__Role=Api、Worker，ASPNETCORE_ENVIRONMENT=Production | 两个角色内部都保持8080/8081；operator为8443。Program与AgentOperatorListenerSecurity默认ListenAnyIP，原生Windows同一网络空间并排启动会争用固定端口；不靠ASPNETCORE_URLS覆盖或改合同绕开。Worker和管理端口不映射到LAN |
+| SQL | 优先核验现有Windows MSSQLSERVER能否承载独立 CodingAgentLocal 数据库；未获准前不连接/建库/复用CRM身份 | jobs/events/conversations/journal/lease/fence/ledger仍SQL Server；API/Worker/operator/migration按既有角色分权；Encrypt、TrustServerCertificate=False、固定AppName/连接池/timeout等原合同保留；实例edition/兼容性、独立备份与资源隔离未确认 |
+| 执行面 | VM内唯一专用rootless sandbox Docker daemon，独立sandboxd身份，不承载API/Worker/collector；Worker仅用明确TLS端点、固定daemon/证书pin；不挂原始docker.sock，不用DinD/privileged | 只给sandbox挂批准的任务工作区/受限cache，不挂F盘、用户/CRM、API凭据或私钥；daemon OS身份无权读控制面secret。Worker与daemon看到同一规范Linux工作区；映射UID/ACL、锁、rename及回收必须真验证，不用chmod777补通 |
+| 任务隔离 | 延续镜像digest固定、非root容器用户、只读root、network=none、capability/verb/路径白名单和审批；预恢复依赖也按原网络策略 | daemon控制能力仍视为高权限，不向sandbox暴露TLS私钥/2376；必须cgroup v2+systemd且cpu/memory/pids控制器实际委派并生效，拒绝资源限制被忽略。单VM仍共享内核，不冒充多租户强隔离或已通过边界测试 |
+| 签名与身份 | 使用仓库已支持的 DeveloperReceiptAuthentication.Provider=local-pem、固定公钥trust bundle与signed source/deployment binding；API使用现有scoped credentials | 不需要Azure Key Vault或云OIDC才能选local-pem；这与OCI发布签名不同。仍需批准的密钥路径/ACL/轮换，不创建密钥，不写入git或聊天，不伪造expected摘要 |
+| 可观测性 | VM内本地OTLP collector及有界日志/指标存储，API/Worker→collector仍要求mTLS；本机运维可读health/ready、事件与告警 | 不关闭RequireExporterInProduction/RequireMutualTlsInProduction。operator固定DNS SAN coding-agent-operator.coding-agent-system.svc须在本机受控解析与证书上真实成立；当前未改hosts/DNS/证书 |
+| 模型调用 | Agent在本机运行；模型调用沿用现有OpenAI配置接口，endpoint/model由已有受保护配置记录提供，不读出secret | “本地部署”不自动等于已要求本地GPU推理，也不授权新云资源；没有真实调用/费用。真实provider授权、预算、取消、429/5xx及脱敏仍必须验收 |
+
+候选服务配置差异必须先审批：API/Worker以系统service的User隔离、NetworkNamespacePath分别指向/run/netns/agent-api与/run/netns/agent-worker；命名空间缺失则启动失败，不降级共享网络。拟用NoNewPrivileges、空capability集合、ProtectSystem与限定ReadWritePaths；不把仅PrivateNetwork=true当成已配置SQL/模型/collector路由。网络准备、DNS、secret ACL及sandboxd的subuid/subgid和cgroup授权均属待批系统配置。Docker数据根用VM本地文件系统，不用NFS；先证明daemon读不到API/worker私钥、映射后的sandbox非root用户可处理批准工作区、CPU/内存/PID硬限额真生效，再允许提交Open。
+
+不创建第二份Agent源码checkout、worktree或版本备份。未来经批准部署只传同一候选SHA的运行制品；任务工作区是受控执行所必需的数据，需独立批准来源与预算，不能把目前“禁止复制源码”当作已解除。原生Windows服务化作为后续适配项，不在本轮偷偷改端口/TLS/路径合同。
+
+### 3.2 资源建议与准入阈值
+
+这是根据现有配置形成的**起步预算估算，不是性能/SLA证据或供应商最低规格**：
+
+- VM起步4 vCPU、8 GiB RAM；初次受控任务拟将 MaxConcurrentJobs 从当前2配置为1，仍需配置授权。单sandbox保留现有2 CPU、2 GiB内存、256 PIDs、512 MiB tmpfs限制；不是放松安全阈值。
+- SQL优先使用经核验的现有实例，不自动安装第二套，也不改共享SQL max server memory。Agent数据库/backup容量和恢复目标须单独定额，不挤占CRM。
+- VM磁盘建议24 GiB容量、另预留最多4 GiB本地运行制品/日志预算；禁止自动checkpoint/镜像备份堆积，卷剩余空间至少保留12 GiB作为起步准入阈值，容量门禁必须在实施前落地验证。上述为新运行预算提案，不是当前获准占用。
+- 当前空闲内存约9.61 GiB；直接分配8 GiB不足以保留4 GiB主机余量，所以**现在不满足建议的12 GiB空闲内存启动阈值**。不停止用户/CRM进程、不改其内存；先由资源所有者确认可用预算，再重测。
+- 若实施，唯一建议运行根为 F:/kakou-agent-runtime，总预算28 GiB；**本轮没有创建，也没有获得新根许可**。需用户明确批准运行预算及位置，不把旧归档迁入其中或绕过归档10GB规则。F盘当前卷空闲不代表归档合规或可立刻分配。
+- Windows版本/固件字段仅支持进入虚拟化适配核验，不能证明已可启动VM。Microsoft Hyper-V官方硬件要求页已只读获取（HTTP200，55766字节，SHA256=e01543b0fd1ea29280929fb92ab9a97e33e487351b0725bc3495efe9c1673cee）；其中Windows 11 Pro适用不等于本机SLAT/组件/容量已验收。参考入口：https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/host-hardware-requirements 。首轮Docker请求未得到正文；收口复核已获取Docker官方dockerd参考（HTTP200，663884字节，SHA256=965b899ce83f6acfb8c6c80ff2c05a8a1188d7843e04e6d1ee22f36d51dfc13a），据此排除同宿主多daemon首发建议。
+- 一手支持性参考（2026-09-18读取，只证明机制文档，不证明本机适配通过）：https://docs.docker.com/reference/cli/dockerd/ 的Run multiple daemons；https://docs.docker.com/engine/security/rootless/ 及 https://docs.docker.com/engine/security/rootless/tips/ 的TLS端点/资源限制；systemd官方源 https://raw.githubusercontent.com/systemd/systemd/main/man/systemd.exec.xml 的NetworkNamespacePath。rootless的CPU/内存/PID限制需要cgroup v2/systemd及控制器委派，不能以默认支持作假设；未执行文档中的任何安装/修改/删除命令。
+
+### 3.3 获准后实施顺序（本轮全部未执行）
+
+1. 确认现有SQL的版别/支持性及Agent专用库、身份、磁盘与恢复预算；明确VM资源和本地运行根。**先进行第7节单条只读metadata查询审批，不把它扩为建库授权。**
+2. 单独批准Hyper-V组件/可能的重启、受限虚拟网络、VM与运行根；不把WSL/Docker Desktop安装列为隐藏步骤。虚拟化层适配与资源验证失败则停，不自动换产品或启用云。
+3. 给出API/Worker/SQL/collector/daemon全部精确配置差异、本机DNS/端口/ACL方案及所需证书动作，逐项获准；现有代码默认Production文件是需填写的fail-closed模板，不是可直接启动的完整配置。
+4. 在批准环境运行原锁定依赖恢复、构建、完整.NET/Python与真实SQL/Docker验收；原workflow保持不动。本地执行迁移矩阵必须先审阅，禁止把九个静态脚本当全套或扩大排除。
+5. 使用同SHA不可变本地制品、批准的独立migration身份建立专库；启API/Worker/collector时提交保持Frozen。验证依赖、权限、健康和观测后才由operator批准Open。
+6. 只对获准的小型验收项目跑一次真实模型任务：提交→审批→隔离改动→build/test→受控提交；再验证拒绝/取消、重启恢复、重复幂等、租约/fence、故障与备份恢复。达到第4节全部本地接受项才可签收；失败记录真实身份与原始结果，不转成模拟通过。
+
+## 4. 原验收要求逐项映射（不削弱安全目标）
+
+| 原要求/平台 | 本机首发适用性与关闭证据 | 当前状态/责任 |
+| --- | --- | --- |
+| GitHub源码版本管理 | 必需：显式文件提交、正常push、独立远端SHA回读；不需要云部署/容器release来存源码 | 226658e已核验；本次计划修订发布另记。MAIN负责，不改branch protection或凭据 |
+| GitHub Actions/托管CI | 保留支持能力及所有workflow；不是本地运行通用前置。托管CI若未运行，永远标UNVERIFIED，不能用本机日志声称Actions通过 | 历史计费问题仅阻塞托管CI支线；不再轮询，不要求先修账单才规划/验证本机 |
+| 构建、完整回归与供应链审计 | 首发必需：fresh locked restore+direct/transitive audit、构建、现有适用完整.NET/Python、扫描/依赖许可证、真SQL/Docker；保持原断言和身份，不能以选定45/11108代替 | 本轮仅45及缓存audit；完整本地命令/前提矩阵须保持原检查并在改执行方式前批准，未默改CI |
+| 安全/身份/隔离 | 首发必需：API/operator分权、mTLS、signed bindings/receipt、规范路径、deny-by-default、命令审批、限额、secret隔离、容器真实边界和错误输入fail closed | PENDING；本轮纯配置检查通过不是边界渗透/权限接受 |
+| SQL/持久化/故障恢复 | 首发必需：专库migration、最小角色、提交Frozen/Open CAS、jobs/events/lease/fence/idempotency/ledger、崩溃重启、独立备份恢复与拒绝越权 | PENDING；SQL服务Running不是验收。多节点HA不作为单机HA承诺，单机恢复/数据完整性绝不省略 |
+| 模型真实调用 | 首发必需：获准provider/model完成真实任务；认证/TLS/预算/取消/429/5xx/坏响应/脱敏逐项验证，保留Replay | PENDING；需受保护配置记录位置，不索取聊天secret |
+| 可观测性/运维 | 首发必需：本地collector真实mTLS、日志/指标/告警送达、就绪、冻结排空、进程重启、磁盘/资源压力、备份恢复与版本回滚 | PENDING；单机不能宣称节点HA或断电后无数据损失，需要真实恢复证据 |
+| Azure/Key Vault | NOT-FIRST-DEPLOYMENT：本机选现有local-pem路径，不需Azure账号；Azure实现/测试/策略全部保留，未来启用必须真验收 | Azure现场仍未执行，不记passed；本地签名密钥与trust bundle轮换仍必需 |
+| Kubernetes/CSI/CNI/HPA | NOT-FIRST-DEPLOYMENT：不为本机首次运行创建集群；其静态回归继续保留，不强加云集群验收 | Kubernetes现场未执行；本地卷权限/锁/网络隔离/重启恢复以本地真环境检查，不用N/A掩盖对应安全目标 |
+| 云OIDC | NOT-FIRST-DEPLOYMENT：本机API/scoped credentials/operator mTLS与local-pem不依赖云token交换 | 保留云发布信任检查；不把API身份、worker receipt或未来OIDC验证相互替代 |
+| GHCR/云发布 | NOT-FIRST-DEPLOYMENT：GitHub只存版本，不因push源码触发人工release/tag/image发布；本地运行制品仍要绑定源SHA与不可变摘要、审计与可回滚 | PENDING本地制品接受；release-image现有自动规则不关闭/改触发器，不伪造其结果 |
+| Sigstore/云attestation | 当前云OIDC/GHCR发布链不属于首发；不是取消本地制品来源/摘要/签名要求。拟议本地受保护签收记录/独立验证如与现有接受合同不同，先明确差异并批准，未实现前不关闭供应链项 | 当前云签名未执行；本地制品签收方案仍PENDING，不能用git commit或local-pem业务receipt顶替OCI签名 |
+| Windows历史20 TLS+8 skip | 历史失败、跳过与原身份不能消失；如部分代码在候选Linux运行面不承载，仍需明确平台归属/影响，不以换平台、纯解析或本地新绿灯证明修复 | 见第6节，权限限制未解除；此问题不再作为阻止所有本地计划/无副作用测试的理由 |
+| 本地源码/归档 | 活动checkout保留，不新建版本副本；旧不留源码冲突待一次澄清。归档10GB仍需合法盘点与获准清理 | 容量UNATTESTED；不删、不扫；新运行根只是待批准提案 |
+
+## 5. 有限里程碑、责任与关闭条件
+
+| ID/优先级 | 可交付结果与精确关闭条件 | 当前状态/下一动作/责任 | 条件工时与不确定性 |
 | --- | --- | --- | --- |
-| GitHub CI / R1-R2及明确heartbeat / 仓库托管已选择，Actions需可执行 | F:/kakou/.github/workflows/production-ci.yml：指定SHA、所有required检查真实执行，不能是0-step；制品/结果绑定同SHA | 2559420已推送；该SHA CI UNVERIFIED。上次确证账单阻塞见第5节 | 账户所有者修复计费/额度后通知；仅届时做有界观察和原工作流运行；外部等待未知 |
-| Azure Key Vault / R2显式声明、R1签名边界 / 首发方案未确认 | F:/kakou/.github/workflows/verify-azure-key-vault-release.yml、F:/kakou/tools/ci/validate_azure_key_vault_release_manifest.py：目标tenant/vault/key/version、最小权限、签名/独立验证、撤销/轮换失败用例与同digest关联 | 2559420只有verifier静态合同；无现场Azure证据 | 云/密钥管理员确认是否首发、配好受保护身份后运行既有验收；0.5-1日初次检查，权限故障未知 |
-| Kubernetes/CNI/CSI / R1部署可靠性、R2显式声明 / 仓库基线但用户未确认 | F:/kakou/tools/ci/run_kubernetes_target_acceptance.py 与 validate_kubernetes_target_acceptance.py；run_kubernetes_workspace_csi_lifecycle_acceptance.py；API failure-domain、egress、namespace resource governance、restricted workspace materialization既有live validators与policy全部保留 | 2559420本地合同通过，不证明集群、kubelet/Ingress/CNI/CSI/RWX/节点故障 | 集群运维提供专用目标/最小身份及演练批准；先锁定context/UID/digest再验收；1-3日，真实拓扑未知 |
-| SQL Server与HA/DR / R1持久化恢复、R2显式声明 / 现有durable生产拓扑依赖，首发实例待定 | 原production-ci SQL集成；F:/kakou/tools/ci/validate_sql_ha_dr_live_acceptance.py、F:/kakou/deploy/sql/sql-ha-dr-live-acceptance-policy.json；真故障后的fence/idempotency和独立备份恢复证据 | 2559420无现场SQL证据；历史157通过/4未执行不是当前验收 | DBA提供隔离数据库/最小角色/备份恢复环境；按原Gate验证，不手改durable状态；0.5-2日，HA/权限不确定 |
-| OIDC / R1身份/供应链、R2显式声明 / 取决于受保护发布及云方案，未确认 | release-image及Azure/restricted-materialization既有验证链：真实issuer/subject/audience、环境保护、过期/错主体拒绝，不能用本地伪JWT证明身份建立 | 2559420无真实token交换/主体信任证明 | GitHub/云/集群身份管理员确定信任策略；在获准的发布链验证；约半日，信任联调未知 |
-| Sigstore/attestations / R1供应链、R2显式声明 / 现有release链，是否首发按M0确认 | F:/kakou/.github/workflows/release-image.yml：不可变digest签名、GitHub attestations、SBOM/provenance、独立身份验证及失败门禁，全部保留 | 2559420只有release合同；没有本次真实签名与透明日志/可信验证证据 | 发布负责人批准受保护执行，禁止为存代码触发release；约半日，外部服务/授权未知 |
-| GHCR / R3已选GitHub源码但不等于选GHCR制品，R2显式声明 / 未确认首发registry | 同一release-image链：push后读回digest、针对不可变digest扫描/运行/签名、验证后tag promotion、部署引用一致 | 2559420的git push只证明源码，不证明容器仓库/镜像交付 | Registry负责人配置限定发布权限并确认仓库；M3获批后执行；约半日，权限/配额未知 |
-| 模型provider / R1可用Agent、heartbeat供应链/现场边界 / 必需，endpoint/model未选择 | 在选定真实provider完成发现与授权任务，验证认证、TLS、model selection/fallback、token预算、取消、429/5xx/坏响应、无秘密泄露；保留既有Replay | 2559420及前版只有本地合成HTTP/真实组件测试，无LLM/live-provider验收 | 用户提供provider/model及受保护配置位置，不贴密钥；M2受控任务验收；0.5-1日，配额/模型兼容性未知 |
-| 可观测性、灾备与发布回滚 / R1 / 必需，后端/窗口待确认 | F:/kakou/docs/operations-runbook.md、submission admission与event archive runbooks、F:/kakou/deploy/observability既有策略：真实collector/backend、告警送达、冻结排空、崩溃恢复、独立恢复与回滚证据达到既有阈值 | 2559420无真链路/负载/DR验收，Windows TLS历史失败未关闭 | 运维指定后端与演练窗口；先M1失败归属，再M4端到端；1-3日与M4重叠，不另行累加 |
+| M0/P0 | 本机拓扑与资源/身份/存储配置可执行；不再待选云平台 | 首发本机已确认，L1建议与只读资源证据已形成；MAIN先请求SQL实例单条只读metadata授权，然后给配置差异；用户批准资源与变更而不是选云 | metadata获准后15-30分钟核验；VM/SQL支持性与可分配内存未知 |
+| M1a/P0 | 候选SHA完成保持原断言/身份的本地完整构建、测试、审计/扫描；真SQL/Docker零未解释skip | LOCAL-PASSED仅45配置检查+缓存audit；完整本地执行方式需精确方案，不改workflow；不依赖账单恢复才推进前置核验 | 前提齐全后运行时长待测；不从45/11108外推 |
+| M1b/P0 | Windows历史20逐项原样复现与产品/环境归属，冻结RED最小修复同一GREEN；8个旧skip有原始身份/原因 | AUTH-BLOCKED仅受限PFX/store步骤，其他本地安全步骤继续；MAIN不换工具绕过 | 获准且环境就绪后30-60分钟首轮归属，修复未知 |
+| M2/P0 | 本机真实Agent任务+审批/拒绝/取消/隔离build-test-提交，跨进程重启恢复及SQL一致性 | PENDING；按第3节冻结上线顺序，需受保护配置与部署/任务授权 | 环境齐备后1-2工作日首次验收，缺陷另计 |
+| M3/P0 | 本地不可变制品来源、审计、摘要、独立验真与回滚记录；不能以源码push替代 | PENDING；MAIN提出本地制品接受与现有云发布链差异；未获准不执行替代发布或删Gate | 方案批准/工具齐备后0.5-1日；签收与扫描工具条件待核实 |
+| M4/P0 | 本机日志/指标/告警、资源负载、freeze/drain、重启/异常终止、独立备份恢复与回滚达到现有适用阈值 | PENDING；需要限定演练窗口，不操作用户/CRM、共享服务或用户文件 | 环境齐备后1-3工作日首次演练；不是HA承诺 |
+| M5/P0存储 | 活动源码保留冲突有明确结论；归档<=10,000,000,000字节且只有获准自有内容被整理；运行预算经批准 | 旧删除/扫描限制有效；无新根/复制。资源预算不等于容量已合规 | 只读盘点获准后15-30分钟初查；删除另批，当前不能估计 |
 
-## 5. 已知阻塞、历史失败和证据新鲜度
+工时不含授权/资源等待，不能相加承诺发布日期。只有实际证据改变下一步才算进展，不靠重复查询、commit数或扩大测试数字。
 
-### B-CI：账户操作只请求一次
+## 6. 历史未闭合证据与限制（保留，不移作本地通用前置）
 
-上次已观察SHA：adebc5f8e63bb87139fcc7bebb7adf25787220ac。
-Run35302973720，suite95610999384，attempt1；Repository production validation job105469294624。
-观察日期2026-09-18 UTC，CLOSED4/4；9个job全部0steps，3失败/6跳过；注释确认为账户付款失败或支出限额。
-现存内存回执未保存CI注释请求的秒级时间；03:23:23.606446-03:23:24.080135Z是该SHA远端ref核验时间，不能冒充CI观察时刻。
+### B-CI：只影响GitHub托管CI支线
 
-**唯一账户动作请求：请仓库账户所有者在GitHub Billing & plans修复付款/支出限额，完成后告知。不要提供银行卡、token或其他秘密。**
-没有修复通知或可观察外部状态变化，不再因新commit重复查询该账户阻塞；不跳过CI、不改触发器、不降低required checks。
-2559420与本计划后继SHA均标UNVERIFIED；不能用旧注释断言新SHA当前失败原因。
+最后实际观察：SHA adebc5f8e63bb87139fcc7bebb7adf25787220ac，run35302973720/suite95610999384/attempt1，job105469294624；2026-09-18 UTC CLOSED4/4，九job全0steps（3失败/6跳过），注释为账户付款/限额。注释请求秒级时间未保留，不能拿远端ref时间代替。
+
+2559420、c43e0bc、226658e及本计划后继的Actions状态未观察/未验证。**不把旧计费注释套用到新SHA，也不把修账单当本机交付通用前置。** 原一次账户请求只在未来需要托管CI时恢复；无修复通知/状态新事实不轮询。保留全部workflow、触发器与required checks；若现有分支规则影响git写入，按真实规则处理，不绕过。
 
 ### B-TEST：历史失败与跳过的有限归属（MAIN，当前源级检查）
 
@@ -114,39 +160,39 @@ Run35302973720，suite95610999384，attempt1；Repository production validation 
 
 **八项历史跳过仍UNKNOWN：** 定点汇总、短报告与辅助A均未提供四个SQL NotExecuted/四个workflow skipped的精确方法与原因。当前源码确有环境条件Skip（F:/kakou/tests/CodingAgent.IntegrationTests/SqlServerTestAttributes.cs:27-41），但不能据此给历史八项猜原因。MAIN需已知原逐项回执位置（定点读，不扫归档）或获准原CI新执行的完整逐项诊断；先保留历史未闭合项，再核对当前身份/跳过归属，不能把新绿灯写成已追回旧身份。SQL required模式和完整Python discovery继续保留。round543释放阶段超时同样STALE/UNVERIFIED，未证明因果修复。
 
-### B-MATRIX：辅助清单已审阅，不是执行结果
 
-- F:/kakou/docs/ASSIST_TEST_BASELINE.md列出production-ci九job、全部内部检查及事件条件。MAIN抽查workflow SHA256为30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003efa4db1894；:408-417是无filter的完整solution+mandatory SQL，:924-978的聚合Gate仅依赖四job，不能替代默认分支的两条签名/清理链。实际branch protection/ruleset尚未观察。
-- 现有九job均ubuntu-24.04，没有Windows CI job；保留Windows历史失败归属，不把Linux通过记成Windows修复，也不未经M0确认新增平台矩阵。11108、纯解析10、九合同脚本均不等同完整.NET/Python/Docker/CodeQL/扫描/制品接受。
-- F:/kakou/docs/ASSIST_DEPLOYMENT_PREFLIGHT.md按S0已有本地输入、S1本地产物写入、S2网络/认证读取、S3变更/任务/清理区分入口。本轮未运行其验收命令；特别是target runner有runtime清理及身份生命周期，CSI可能保留PVC/PV，部分“validator”会联网验证attestation，不能以名称含预检就自动运行。
-- 源码托管到GitHub不代表已选择GHCR；Azure receipt签名和OCI Sigstore制品签名不互相替代。既有模板中的占位digest/identity不自动替换，不猜独立expected值。上述全部仍由第4节的目标环境与责任人关闭。
+### B-REPORTS：静态报告的适用边界
+
+F:/kakou/docs/ASSIST_TEST_BASELINE.md 与 F:/kakou/docs/ASSIST_DEPLOYMENT_PREFLIGHT.md 是前一范围下的静态清单，不是执行证据。本次不改助手报告；其“首发拓扑未确认/云端前置”之类旧上下文以本计划2026-09-18新用户事实为准，原配置/命令副作用提示仍有效。
+
+production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003efa4db1894；九job均ubuntu-24.04，无Windows CI；无filter完整solution+mandatory SQL及四needs聚合Gate等原义保留。九项本地静态Gate不是全.NET/Python/Docker/CodeQL/制品验收。
 
 ### B-STORAGE与拒绝范围
 
-10GB以十进制10,000,000,000字节计。当前归档体积UNATTESTED；此前扫描/清理拒绝仍有效，不通过另一工具重试。
-本地源码迁移也未完成，活动checkout/.git不得擅删。协调文件AGENTS.md与三份继承未跟踪文件继续保护、不混入业务提交。
-已有关闭的lease预算/定时器/fenced持久化、source-lease调度、strict-json worker、OTLP/model-catalog monotonic、浏览器deadline、WindowsTLS私有存储/PFX、operator SQL revocation、auditvalidator等范围不因本计划重新开放。
-需要恢复某项操作时必须明确其范围和必要性，不能用“生产目标”作为笼统授权。
+归档容量仍UNATTESTED；只读卷空闲不是归档盘点。保护 F:/kakou/AGENTS.md、F:/kakou/docs/PARALLEL_COORDINATION.md 与三份继承未跟踪文件，不混入提交或删除。
 
-## 6. 下一单里程碑与必要确认
+此前关闭的lease预算/定时器/fenced持久化、source-lease调度、strict-json worker、OTLP/model-catalog monotonic、浏览器deadline、Windows TLS私有存储/PFX、operator SQL revocation、auditvalidator等范围未因新拓扑事实重开。没有新助手、source copy、输出根、系统设置或权限变更。
 
-**本轮已闭合的子交付：** M1a强制清单、M1b的20项源级身份与受限步骤、M0/M2-M4前提/副作用索引；不是这些里程碑已验收。八项历史skip原始身份、Windows当前行为及所有live结果仍缺失。本轮不为增加commit/测试数另开无关修复。
+## 7. 本次执行回执与下一单步骤
 
-**下一单里程碑仍是M0/M1：固定首发环境与获得一项合法、决定性的失败复现。**
+- 已接收并实际处理新事实：不重建主任务，不新增/重启助手；复核当前HEAD/工作区，完成限定本机资源探测、源码准入接线核对、45项无副作用配置测试和23项目缓存NuGet审计，修订本计划。
+- 本轮恢复后的先前读取为blocked；收口时get_goal真实回读已为active（同一thread 01a00e63-580f-7010-b0d6-68cf861c34d3）。未重建目标或调用complete/blocked；按新事实继续工作，不沿用旧阻塞计数，也不把计划交付标为整个目标完成。
+- 2026-09-18T05:09:39.905494-05:09:42.340356Z九项静态Gate全部exit0/stderr0：文本卫生（1761文件）、SDK身份、NuGet恢复边界、production-validation shell、release shell、Replay、release生产Gate、Kubernetes、Azure verifier。源脚本均在F:/kakou/tools/ci，采用既有Python3.12的-B -W error -X utf8；不等于执行云平台验收或完整CI。此后仅修改本计划的候选拓扑与回执，提交前再校验最终文档。
+- 最终diff/显式提交范围及远端SHA回读在本轮交付回执中给出；本文件不预写未发生的push/CI成功。业务源码/测试、workflow、Replay与NuGet策略没有变更。
 
-1. 用户可提供既有受保护环境清单的位置及负责人；最少需首发OS/托管方式、隔离验收环境、模型provider/model、SQL/执行存储、发布签名/registry、观测出口和演练批准人。详细字段在辅助B第1节，无需聊天发送密码、token、私钥或kubeconfig。Linux/Kubernetes分离API/Worker仍只是仓库基线，不是默认批准。
-2. Windows历史20项按B-TEST明确受限操作；只有对应授权解除后才执行原fixture。当前可合法进行的源级归属和纯解析检查已完成；没有新事实时不继续猜测native根因或换工具重试。授权且环境就绪后预计30-60分钟得到首轮逐项结果，缺陷修复时间仍待事实决定。
-3. B-CI沿用一次账户修复请求，未收到修复/真实状态变化不轮询新SHA。八项skip需已知逐项回执或获准CI逐项诊断。B-STORAGE未解除前容量仍UNATTESTED，不扫描、不清理、不删除checkout。外部等待未知，不能相加工时承诺生产日期。
+**下一单步骤：验证现有SQL实例能否作为本机独立持久化宿主，而不是再问部署平台。** 本轮已做完可在现有权限下的配置准入；下一步最小授权请求仅为只读本机实例metadata，先确认版别，再讨论建库/资源。
 
-拿到决定性结果后只选一个验收阻断问题修复；其他改进入待办。一个子项阻塞不代表整体goal已阻塞/完成，不把文档交付或本地绿灯升级为production accepted。
+拟请求允许使用现有Windows身份经本机shared-memory连接 master，5秒连接/查询限时，只运行：
 
-## 7. 不变量与证据索引
+    & 'C:\Program Files\Microsoft SQL Server\Client SDK\ODBC\170\Tools\Binn\SQLCMD.EXE' -X1 -x -S lpc:localhost -E -d master -l 5 -t 5 -b -Q "SET NOCOUNT ON; SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')) AS ProductVersion, CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) AS Edition, CONVERT(int, SERVERPROPERTY('EngineEdition')) AS EngineEdition;"
 
-- 精确Replay：openai-transport/v8 | semantic-kernel-json/v10 | bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec。
-- 不弱化fail-closed，不改NuGet true/all/low、locked restore、trusted signers、warnings-as-errors；保留现有mandatory测试、选择器和回归身份。DurableCommandExecutorTests仍ReceiptStructure-only，未获准范围仍关闭。
-- 当前回归重现/身份、生产diff与限制：F:/kakou/docs/model-project-root-admission.md。
-- 上一轮回归入口：F:/kakou/docs/model-catalog-utf8-admission.md；更早选择器：F:/kakou/docs/dotnet-test-failure-ownership.md。
-- 部署与运维细项：F:/kakou/docs/production-deployment.md、F:/kakou/docs/operations-runbook.md、F:/kakou/docs/submission-admission-control.md、F:/kakou/docs/event-archive.md；其全部强制子检查不被本表覆盖或删减。
-- workflow与策略源：F:/kakou/.github/workflows、F:/kakou/deploy/sql、F:/kakou/deploy/kubernetes、F:/kakou/deploy/observability。
+该命令**本轮未执行**；固定已定位的ODBC sqlcmd绝对路径，-X1禁用启动脚本/不安全命令并遇到禁用项报错退出，-x禁用脚本变量替换；不执行SQLCMDINI或从环境引入额外脚本。不读用户/CRM数据库，不枚举业务表、不修改SQL、不索取凭据。只捕获有界内存stdout/stderr，不写-o日志/新输出根。参考微软官方sqlcmd说明：https://learn.microsoft.com/en-us/sql/tools/sqlcmd/sqlcmd-utility 。shared-memory metadata不是生产TLS连通证明；若连接不可用就记录失败，不启用协议/改权限/改连接方式重试。只有这条授权到位才做此步；后续Hyper-V/重启/运行根、数据库创建、证书、模型调用与部署分别给精确配置和单独授权，不把只读许可扩成一揽子实施许可。
 
-未经上述真实验收，不把阶段结论升级为production accepted。也不以新增轮次、commit、测试数或运行时间代替需求闭合。
+本轮为本机交付取得新事实与局部验证，不宣称Agent已部署或可正式上线。所有下一步均沿用现有checkout/工具与保护边界。
+
+## 8. 不变量与索引
+
+- Replay不变：openai-transport/v8 | semantic-kernel-json/v10 | bdb691a78292b62167d91b31e598c153ee920a2673d0b3079e42c7ea82f54dec。
+- NuGet true/all/low、locked restore、trusted signers、warnings-as-errors不变；fail-closed、mandatory测试、既有11108回归身份不削弱；DurableCommandExecutorTests仍ReceiptStructure-only。
+- 既有生产/运行要求入口：F:/kakou/docs/production-deployment.md、F:/kakou/docs/operations-runbook.md、F:/kakou/docs/submission-admission-control.md、F:/kakou/docs/event-archive.md。适用性以本计划第4节为索引，不能用本计划概括文字静默省略安全检查。
+- 主线独占本计划、业务代码/测试与重构建；协调文件及两份已结束助手报告不在本轮写范围。
