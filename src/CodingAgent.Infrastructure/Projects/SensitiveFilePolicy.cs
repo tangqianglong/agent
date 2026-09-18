@@ -28,7 +28,9 @@ internal static class SensitiveFilePolicy
 
     private static readonly IReadOnlySet<string> SensitiveFileNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
-        ".npmrc", ".pnpmrc", ".yarnrc", ".yarnrc.yml", ".netrc", ".git-credentials",
+        // Git metadata is not model input: configs may carry authorization headers, and
+        // a linked-worktree .git file can reveal private gitdir paths. Deny both forms.
+        ".git", ".npmrc", ".pnpmrc", ".yarnrc", ".yarnrc.yml", ".netrc", ".git-credentials",
         // libpq standard password files use colon-delimited values without key labels.
         ".pgpass", "pgpass.conf",
         "nuget.config", "id_rsa", "id_ed25519", "credentials", "secrets",
@@ -39,7 +41,7 @@ internal static class SensitiveFilePolicy
     };
 
     private static readonly IReadOnlySet<string> SensitiveDirectoryNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-    { ".aws", ".azure", ".gcloud", ".kube", ".docker", ".oci", ".secrets", ".credentials", "secrets", "credentials" };
+    { ".git", ".aws", ".azure", ".gcloud", ".kube", ".docker", ".oci", ".secrets", ".credentials", "secrets", "credentials" };
 
     public static bool IsSensitive(string projectRoot, string fullPath)
     {
