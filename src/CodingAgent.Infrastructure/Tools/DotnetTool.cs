@@ -33,6 +33,7 @@ public sealed class DotnetTool : IDotnetTool
     private readonly int _maxCommandOutputLength;
     private readonly int _maxTestProjectBytes;
     private readonly int _maxTestDiscoveryEntries;
+    private readonly long _maxTestDiscoveryBytes;
     private static readonly HashSet<string> IgnoredTestDiscoveryDirectories = new(StringComparer.OrdinalIgnoreCase)
     {
         "bin", "obj"
@@ -51,8 +52,10 @@ public sealed class DotnetTool : IDotnetTool
         _maxCommandOutputLength = options.MaxCommandOutputLength;
         _maxTestProjectBytes = options.MaxIndexFileBytes;
         _maxTestDiscoveryEntries = options.MaxProjectTreeEntries;
+        _maxTestDiscoveryBytes = options.MaxWorkspaceBytes;
         ArgumentOutOfRangeException.ThrowIfLessThan(_maxTestProjectBytes, 1, nameof(options.MaxIndexFileBytes));
         ArgumentOutOfRangeException.ThrowIfLessThan(_maxTestDiscoveryEntries, 1, nameof(options.MaxProjectTreeEntries));
+        ArgumentOutOfRangeException.ThrowIfLessThan(_maxTestDiscoveryBytes, 1, nameof(options.MaxWorkspaceBytes));
     }
 
     public DotnetTool(
@@ -408,6 +411,7 @@ public sealed class DotnetTool : IDotnetTool
     {
         cancellationToken.ThrowIfCancellationRequested();
         var projects = new List<string>();
+        var remainingBytes = _maxTestDiscoveryBytes;
         try
         {
             // Finish the entire admitted tree before allowing any shell/durable dispatch.
@@ -419,10 +423,14 @@ public sealed class DotnetTool : IDotnetTool
                          rejectLinks: true))
             {
                 if (!Path.GetExtension(file).Equals(".csproj", StringComparison.OrdinalIgnoreCase)) continue;
+                // Charge every project, not just tests, before parsing or dispatch. Limit the
+                // existing no-follow reader to the remaining total as well as the per-file cap.
+                if (remainingBytes == 0) throw new IOException("Test project discovery exhausted its byte budget.");
                 var source = await SafeFileAccess.ReadAllBytesAsync(
-                    projectPath, file, _maxTestProjectBytes, cancellationToken);
-                if (source is null) throw new IOException("Test project discovery exceeded the file byte limit.");
+                    projectPath, file, Math.Min(_maxTestProjectBytes, remainingBytes), cancellationToken);
+                if (source is null) throw new IOException("Test project discovery exceeded its byte budget.");
                 cancellationToken.ThrowIfCancellationRequested();
+                remainingBytes -= source.Content.LongLength;
 
                 // Parse the same bounded, no-follow read; preserve XML encoding declarations.
                 using var stream = new MemoryStream(source.Content, writable: false);
