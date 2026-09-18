@@ -1,6 +1,6 @@
 # Agent 本机生产交付计划
 
-更新：2026-09-18；唯一交付索引。本次修订基线 5a47326eadf18dc3d8fac8e267fdbae5b3b65808，分支 codex/sql-fixture-cleanup-reliability。SDK/共享包检查已完成（第2.5节）。Goal工具本轮实际回读同一目标active（updatedAt=1789721515），16:33的blocked已成为历史；不推断恢复来源或把恢复视作输出目录授权。本轮新增只读当前构建预算检查器，28项内存模拟回归通过，未创建工作输出、恢复归档或运行.NET构建。下一交付项仍为当前源码真实构建及原32项资源准入回归；其输出目录范围尚待确认。
+更新：2026-09-18；唯一交付索引。本次修订基线 408eff252157a0fa51054a94c6f1c58e998c99e2，分支 codex/sql-fixture-cleanup-reliability。SDK/共享包检查已完成（第2.5节），只读预算检查器及28项内存模拟回归已提交。恢复后的新三轮仍遇到相同输出目录边界，2026-09-18 17:03北京时间goal工具已将同一目标更新为blocked（updatedAt=1789722231）；不沿用16:33的旧计数，不把预算源码进展当成真实.NET构建。未创建工作输出、恢复归档或运行.NET构建。下一交付项仍为获准使用既定当前目录后的真实构建及原32项资源准入回归。
 
 **repository/local contract passed; live production acceptance pending**
 
@@ -355,9 +355,9 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 - 为避免用无关硬化、更多文档或未执行的新代码替代真实交付，goal工具已将同一目标更新为blocked（updatedAt=1789720420），objective/createdAt未改变，未标complete。没有运行restore/build/test、创建输出根或删除文件；本记录仅同步真实状态，不计作验收完成。
 - 最小解除请求仍只有第2.5节的 F:/kakou/artifacts/current 及其locked restore/Release构建/原32项限定回归写入：总预算2GiB、1.5GiB停止、不自动扩容；不包含运行设施、安装、证书、系统/SQL配置或历史恢复。获准后按新的恢复审计直接进入该执行项，不重做SDK/包盘点，不新建目标/助手。
 
-### 当前安全检查点：Goal实际active，预算检查源码和28项测试已落地
+### 当前安全检查点：预算检查已完成，真实构建等待输出范围授权
 
-- 最新get_goal实际返回原thread的active，updatedAt=1789721515，objective/createdAt未改；MAIN没有调用新建目标或恢复接口，不沿用旧blocked摘要。上一轮状态/文档同步不计交付进展。此前把等待输出目录概括为没有任何可推进源码项过宽：本轮在已有源码编辑范围内完成预算检查器，不借此开始未授权构建。
+- 恢复时get_goal曾返回原thread的active（updatedAt=1789721515）；之后第1轮完成只读预算检查器，第2轮与第3轮仅定点核对同一输出权限/根不存在事实，没有在途构建句柄。前轮归类no progress而非verified wait。新三轮均未获输出范围确认，有限源码准备项已完成，不再追加辅助工具替代真实构建；goal工具现已更新同一目标为blocked（updatedAt=1789722231），objective/createdAt未变、未新建目标、未标complete。该计数不借用SQL或16:33旧阻塞，状态同步不计交付进展。
 - 新增 F:/kakou/tools/ci/check_local_build_budget.py 与 F:/kakou/tools/ci/tests/test_local_build_budget.py；仅在既有源目录添加正式代码/回归，不新增工具安装根、输出根、临时fixture或归档。该脚本未接入或改动任何workflow；不替换既有Linux CI reserve Gate。
 - 功能测试先执行精确阈值用例，因实现尚不存在出现ModuleNotFoundError（新增功能未实现的RED，不是.NET产品失败复现）；实现后同一用例及全28项通过。测试完整命令：C:/Users/wands/AppData/Local/Programs/Python/Python312/python.exe -B -W error -X utf8 -m unittest -v tools.ci.tests.test_local_build_budget。所有目录、文件和读错均内存模拟；没有创建/清理真实fixture、调用真实预算目录扫描或启动子进程。覆盖固定预算、总/分项精确边界、跨目录累计、相对根/异常布局、链接/reparse、打开前复查、缺失Windows属性、特殊文件/异常大小、读错/文件消失、扫描项数/深度/时限及CLI非零拒绝，28 passed/0 skipped。
 - 本次通过仅证明只读预算决策源码及模拟边界，不证明系统配额、实时停止能力、真实SDK构建、fresh NuGet漏洞审计、原32项.NET回归或本机生产验收。真实目录仍不存在，保持第2.5节唯一输出授权请求；获准后直接将该读数接入自有构建控制并执行locked restore → Release build → 原32项回归，不再开启新一轮无关硬化或盘点。
