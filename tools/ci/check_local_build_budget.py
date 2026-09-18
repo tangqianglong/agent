@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Read-only, bounded snapshot of this checkout's artifacts/current build budget.
+
+Exit 0 permits the next observation/step; any other exit requires the build owner
+not to start, or to stop its own workload. No creation, deletion or process control
+is performed here. This is logical-size sampling, NOT an atomic snapshot, filesystem
+quota, allocated-block measurement or isolation boundary against hostile writers.
+The deadline is cooperative and cannot interrupt a blocked filesystem syscall.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import stat
+import time
+
+MIB = 1_048_576
+TOTAL_BUDGET_BYTES = 2048 * MIB
+STOP_AT_BYTES = 1536 * MIB
+ROLE_LIMITS = {"build": 1536 * MIB, "tmp": 256 * MIB, "home": 64 * MIB,
+               "nuget-http": 128 * MIB, "evidence": 64 * MIB}
+MAX_ENTRIES = 50_000
+MAX_DEPTH = 64
+MAX_SCAN_SECONDS = 5.0
+
+
+class _Unavailable(Exception):
+    pass
+
+
+def _kind(info) -> str:
+    attributes = info.st_file_attributes if os.name == "nt" else getattr(info, "st_file_attributes", 0)
+    if (type(info.st_mode) is not int or info.st_mode < 0
+            or type(attributes) is not int or attributes < 0
+            or attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+            or stat.S_ISLNK(info.st_mode)):
+        raise _Unavailable("unsafe-entry")
+    if stat.S_ISDIR(info.st_mode):
+        return "directory"
+    if stat.S_ISREG(info.st_mode):
+        return "file"
+    raise _Unavailable("unsafe-entry")
+
+
+def inspect_budget(root: Path) -> dict:
+    report = {
+        "schemaVersion": 1, "status": "unavailable", "reason": "observation-unavailable",
+        "measurementComplete": False, "observedBytes": 0, "filesObserved": 0,
+        "entriesObserved": 0, "totalBudgetBytes": TOTAL_BUDGET_BYTES,
+        "stopAtBytes": STOP_AT_BYTES,
+        "roles": {name: {"limitBytes": limit, "observedBytes": 0}
+                  for name, limit in ROLE_LIMITS.items()},
+    }
+    started = time.monotonic()
+
+    def check_scan_limit(depth: int) -> None:
+        if (report["entriesObserved"] > MAX_ENTRIES or depth > MAX_DEPTH
+                or time.monotonic() - started >= MAX_SCAN_SECONDS):
+            raise _Unavailable("scan-limit")
+
+    try:
+        if not root.is_absolute() or ".." in root.parts:
+            raise _Unavailable("invalid-root")
+        # Do not resolve links; reject them. Inspect only ancestor metadata, never
+        # enumerate ancestors or other roots. Repeat directory checks before open.
+        for ancestor in (*reversed(root.parents), root):
+            if _kind(ancestor.lstat()) != "directory":
+                raise _Unavailable("invalid-root")
+        pending = [(root, None, 0)]
+        seen_roles: set[str] = set()
+        while pending:
+            directory, role, depth = pending.pop()
+            check_scan_limit(depth)
+            if _kind(directory.lstat()) != "directory":
+                raise _Unavailable("unsafe-entry")
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    report["entriesObserved"] += 1
+                    check_scan_limit(depth)
+                    info = entry.stat(follow_symlinks=False)
+                    kind = _kind(info)
+                    child_role = role
+                    if role is None:
+                        if kind != "directory" or entry.name not in ROLE_LIMITS or entry.name in seen_roles:
+                            raise _Unavailable("unexpected-root-entry")
+                        child_role = entry.name
+                        seen_roles.add(child_role)
+                    if kind == "directory":
+                        pending.append((directory / entry.name, child_role, depth + 1))
+                        continue
+                    if type(info.st_size) is not int or info.st_size < 0:
+                        raise _Unavailable("invalid-file-size")
+                    report["observedBytes"] += info.st_size
+                    report["filesObserved"] += 1
+                    report["roles"][child_role]["observedBytes"] += info.st_size
+                    if report["observedBytes"] >= STOP_AT_BYTES:
+                        report.update(status="stop", reason="total-stop-threshold")
+                        return report
+                    if report["roles"][child_role]["observedBytes"] >= ROLE_LIMITS[child_role]:
+                        report.update(status="stop", reason="role-limit")
+                        return report
+        check_scan_limit(0)
+        report.update(status="continue", reason="within-budget", measurementComplete=True)
+    except _Unavailable as error:
+        report["reason"] = str(error)
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError):
+        # Partial observations are lower bounds, not a complete measurement. Do
+        # not leak filesystem paths/exception text or treat inaccessible as zero.
+        pass
+    return report
+
+
+class _Parser(argparse.ArgumentParser):
+    def error(self, message: str) -> None:
+        self.exit(2, "Local build budget arguments invalid. No configurable root or limits.\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = _Parser(description=__doc__, allow_abbrev=False)
+    parser.parse_args(argv)
+    root = Path(__file__).absolute().parents[2] / "artifacts" / "current"
+    report = inspect_budget(root)
+    print(json.dumps(report, sort_keys=True, separators=(",", ":")))
+    return 0 if report["status"] == "continue" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

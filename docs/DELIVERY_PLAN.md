@@ -1,6 +1,6 @@
 # Agent 本机生产交付计划
 
-更新：2026-09-18 UTC；唯一交付索引。本次文档修订基线 08a020cdd11208c2a1a7123b71c79a41963871ad，分支 codex/sql-fixture-cleanup-reliability。用户确认旧归档已删除并恢复原开发任务；MAIN已完成常规SDK/共享包定点核对及两项相关源码Gate（第2.5节），原持续Goal在恢复后曾实际回读active，2026-09-18 16:33北京时间完成新的三轮输出目录阻塞审计后已由goal工具更新为blocked（第7节），并非沿用旧SQL阻塞。下一项为当前源码真实构建及原32项资源准入回归，最小当前输出目录待确认；不恢复历史归档、不安装/改pin，不把检查或文档推送当成真实.NET任务交付。
+更新：2026-09-18；唯一交付索引。本次修订基线 5a47326eadf18dc3d8fac8e267fdbae5b3b65808，分支 codex/sql-fixture-cleanup-reliability。SDK/共享包检查已完成（第2.5节）。Goal工具本轮实际回读同一目标active（updatedAt=1789721515），16:33的blocked已成为历史；不推断恢复来源或把恢复视作输出目录授权。本轮新增只读当前构建预算检查器，28项内存模拟回归通过，未创建工作输出、恢复归档或运行.NET构建。下一交付项仍为当前源码真实构建及原32项资源准入回归；其输出目录范围尚待确认。
 
 **repository/local contract passed; live production acceptance pending**
 
@@ -17,7 +17,7 @@
 - R5：本次有限清理授权不扩展到其他操作：不启用虚拟化、不安装软件、不改服务/防火墙/DNS/证书、不访问证书存储或生成 PFX、不建立 SQL 库/身份、不做模型真实调用、不复制源码或建立新输出根。不新建主任务，不新增/重启辅助 Agent。
 - R6：2026-09-18用户再次明确核心交付验收：现有Agent完成一次受控真实.NET开发任务，读项目→改代码→构建/测试→修复→审查→用户确认成果。原本地安全/持久化/恢复要求作为该真实任务的必要边界保留，不扩张为全部云平台建设或用更多静态清单替代用户确认。
 
-- R7：2026-09-18最新用户原话：“好了，现在kakou-agent-generated-archive-20260902已经删除了，继续开始任务吧”。协调者报告 F:/kakou-agent-generated-archive-20260902 的os.path.lexists=False；MAIN不重复遍历或恢复该根。原主线/原目标继续，不新建目标、助手、会话、源码副本；不安装软件或改SDK pin/锁文件。只复用已查实的常规SDK/共享依赖，新增当前工作输出位置须先明确小预算并获准，不能捆绑28GiB运行设施或恢复历史轮次。约16:24北京时间协调者恢复同一持续Goal，MAIN随后get_goal已实查active；此前SQL blocked及三次计数不计入本次续跑。16:33的新输出目录阻塞状态见第7节。
+- R7：2026-09-18最新用户原话：“好了，现在kakou-agent-generated-archive-20260902已经删除了，继续开始任务吧”。协调者报告 F:/kakou-agent-generated-archive-20260902 的os.path.lexists=False；MAIN不重复遍历或恢复该根。原主线/原目标继续，不新建目标、助手、会话、源码副本；不安装软件或改SDK pin/锁文件。只复用已查实的常规SDK/共享依赖，新增当前工作输出位置须先明确小预算并获准，不能捆绑28GiB运行设施或恢复历史轮次。约16:24北京时间协调者恢复同一持续Goal，MAIN随后get_goal已实查active；此前SQL blocked及三次计数不计入本次续跑。16:33曾因输出目录边界标blocked；本轮工具再次回读active，最新源码进展和未解除的输出边界见第7节。
 
 状态：LOCAL-PASSED=指定本地检查通过；PENDING=尚未完成；AUTH-BLOCKED=操作尚未获准；HISTORICAL/UNVERIFIED=历史或不足以支持当前状态；NOT-FIRST-DEPLOYMENT=不属于此次本机方案，不表示该平台验收通过。没有整体 ACCEPTED。
 
@@ -123,6 +123,8 @@ NuGet direct/transitive audit：05:30:47.129754–05:30:47.338039首次子进程
 | F:/kakou/artifacts/current/evidence | 64MiB | 当前最小有界结果/失败证据，不按轮复制 |
 
 总预算2,147,483,648字节，达到1.5GiB即停止当前自有工作/后续命令，余0.5GiB用于收尾；执行前后及执行中按该单一根计量，禁止自动扩容或转移到其他根。这是应用级预算方案，未设置或声称具备系统硬配额；若无法保持预算则停下报告，不能自动删除受保护证据或安装配额工具。仅请求此根的创建和上述当前restore/build/限定回归写入，不捆绑28GiB运行设施、安装、证书、SQL/模型/系统配置或历史恢复。未获准前继续现有源码只读验收，不启动产生这些输出的命令。
+
+**预算读数源码已实现，实际监控/进程停止联动尚未实施：** F:/kakou/tools/ci/check_local_build_budget.py 固定观察当前checkout的 artifacts/current，CLI不允许另选根或放大预算；只读取元数据并向stdout报告，不创建目录、不读取文件内容、不删除、不终止进程。总量达到1.5GiB或任一子目录达到分配额返回stop；缺目录、读错、reparse/symlink、异常布局、超过50,000项/64层/协作式5秒扫描边界返回unavailable，二者均非零退出。部分读数明确measurementComplete=false，不当作完整测量。扫描是逻辑文件大小采样，不是磁盘占用/硬配额/原子快照或敌对写入隔离；5秒边界不能打断已阻塞的系统调用。获准构建前仍须由MAIN接上自有进程的监控与停止控制，不能把本检查器单次通过当作整个构建预算已保证。
 
 ## 3. 具体最小本地运行候选 L1（方案，尚未授权实施）
 
@@ -345,13 +347,20 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 - 尚未修改业务代码或产生新的构建输出；未安装、改锁/pin、恢复旧根、重复SQL查询或新增助手。本轮源码合同验收已有实际执行，不只是计划推送；下一项固定为当前源码构建及原32项回归。
 - 唯一待确认的本步骤操作是2GiB当前工作根及其restore/build/限定回归写入；请求已给出精确子目录和预算，不让用户重选平台，不因旧外部CI/历史blocked循环停工。文档/七份保护文件校验保持，workflow、Replay和NuGet策略不变。
 
-### 当前阻塞审计：唯一当前输出根尚未获准（2026-09-18 16:33北京时间）
+### 历史阻塞审计：唯一当前输出根尚未获准（2026-09-18 16:33北京时间）
 
 - 本次续跑的首次SDK/包检查及随后两次自动续跑均遇到同一输出目录边界；只计算本次三轮，不计旧SQL阻塞。上一轮为no progress，不是verified wait：没有在途构建或工具句柄。静态复核和状态回执不算交付进展。
 - 当前依据是用户恢复任务时明确保留“不要默默新建工具/输出根”的限制，以及协调者维护的 F:/kakou/AGENTS.md 第100–101行禁止new output roots；不是把本计划“尚未逐条批准”的文字当成用户拒绝，也不是沿用ASSIST-A/B服务访问限制。2GiB方案已提交，但未收到对该新增输出范围的确认；自动续跑通知未解除该具体限制。
 - 第三轮定点核验：AGENTS及PARALLEL_COORDINATION哈希未变，F:/kakou/artifacts/current仍不存在，工作区无tracked改动；不重扫SDK/包或归档、不重复SQL/云端账户检查。原32项回归仍待真实构建执行，既有Linux CI空闲空间检查不能代替Windows工作根预算监控。
 - 为避免用无关硬化、更多文档或未执行的新代码替代真实交付，goal工具已将同一目标更新为blocked（updatedAt=1789720420），objective/createdAt未改变，未标complete。没有运行restore/build/test、创建输出根或删除文件；本记录仅同步真实状态，不计作验收完成。
 - 最小解除请求仍只有第2.5节的 F:/kakou/artifacts/current 及其locked restore/Release构建/原32项限定回归写入：总预算2GiB、1.5GiB停止、不自动扩容；不包含运行设施、安装、证书、系统/SQL配置或历史恢复。获准后按新的恢复审计直接进入该执行项，不重做SDK/包盘点，不新建目标/助手。
+
+### 当前安全检查点：Goal实际active，预算检查源码和28项测试已落地
+
+- 最新get_goal实际返回原thread的active，updatedAt=1789721515，objective/createdAt未改；MAIN没有调用新建目标或恢复接口，不沿用旧blocked摘要。上一轮状态/文档同步不计交付进展。此前把等待输出目录概括为没有任何可推进源码项过宽：本轮在已有源码编辑范围内完成预算检查器，不借此开始未授权构建。
+- 新增 F:/kakou/tools/ci/check_local_build_budget.py 与 F:/kakou/tools/ci/tests/test_local_build_budget.py；仅在既有源目录添加正式代码/回归，不新增工具安装根、输出根、临时fixture或归档。该脚本未接入或改动任何workflow；不替换既有Linux CI reserve Gate。
+- 功能测试先执行精确阈值用例，因实现尚不存在出现ModuleNotFoundError（新增功能未实现的RED，不是.NET产品失败复现）；实现后同一用例及全28项通过。测试完整命令：C:/Users/wands/AppData/Local/Programs/Python/Python312/python.exe -B -W error -X utf8 -m unittest -v tools.ci.tests.test_local_build_budget。所有目录、文件和读错均内存模拟；没有创建/清理真实fixture、调用真实预算目录扫描或启动子进程。覆盖固定预算、总/分项精确边界、跨目录累计、相对根/异常布局、链接/reparse、打开前复查、缺失Windows属性、特殊文件/异常大小、读错/文件消失、扫描项数/深度/时限及CLI非零拒绝，28 passed/0 skipped。
+- 本次通过仅证明只读预算决策源码及模拟边界，不证明系统配额、实时停止能力、真实SDK构建、fresh NuGet漏洞审计、原32项.NET回归或本机生产验收。真实目录仍不存在，保持第2.5节唯一输出授权请求；获准后直接将该读数接入自有构建控制并执行locked restore → Release build → 原32项回归，不再开启新一轮无关硬化或盘点。
 
 ## 8. 不变量与索引
 
