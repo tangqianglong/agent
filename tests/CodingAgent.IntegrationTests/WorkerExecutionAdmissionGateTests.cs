@@ -23,6 +23,7 @@ public sealed class WorkerExecutionAdmissionGateTests
     [InlineData(DockerDaemonProbeStatus.TimedOut, false, "docker-daemon-probe-timeout")]
     [InlineData(DockerDaemonProbeStatus.InvalidResponse, false, "docker-daemon-invalid-response")]
     [InlineData(DockerDaemonProbeStatus.InvalidConfiguration, false, "docker-daemon-invalid-configuration")]
+    [InlineData(DockerDaemonProbeStatus.UnsupportedResourceLimits, false, "docker-daemon-resource-limits-unsupported")]
     public async Task CheckAsync_MapsProbeStatusToBoundedDecision(
         DockerDaemonProbeStatus status,
         bool expectedCanAcceptWork,

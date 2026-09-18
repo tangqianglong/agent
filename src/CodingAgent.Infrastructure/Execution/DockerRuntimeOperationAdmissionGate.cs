@@ -251,6 +251,8 @@ public sealed class DockerDaemonRuntimeOperationAdmissionGate(
                 DockerRuntimeOperationAdmissionDecision.Denied("docker-daemon-probe-timeout"),
             DockerDaemonProbeStatus.InvalidResponse =>
                 DockerRuntimeOperationAdmissionDecision.Denied("docker-daemon-invalid-response"),
+            DockerDaemonProbeStatus.UnsupportedResourceLimits =>
+                DockerRuntimeOperationAdmissionDecision.Denied("docker-daemon-resource-limits-unsupported"),
             DockerDaemonProbeStatus.InvalidConfiguration =>
                 DockerRuntimeOperationAdmissionDecision.Denied("docker-daemon-invalid-configuration"),
             _ => DockerRuntimeOperationAdmissionDecision.Denied("docker-daemon-unavailable")

@@ -742,6 +742,8 @@ internal sealed class DockerWorkerExecutionAdmissionGate(
                 WorkerExecutionAdmissionDecision.Denied("docker-daemon-probe-timeout", DeniedRetryDelay),
             DockerDaemonProbeStatus.InvalidResponse =>
                 WorkerExecutionAdmissionDecision.Denied("docker-daemon-invalid-response", DeniedRetryDelay),
+            DockerDaemonProbeStatus.UnsupportedResourceLimits =>
+                WorkerExecutionAdmissionDecision.Denied("docker-daemon-resource-limits-unsupported", DeniedRetryDelay),
             DockerDaemonProbeStatus.InvalidConfiguration =>
                 WorkerExecutionAdmissionDecision.Denied("docker-daemon-invalid-configuration", DeniedRetryDelay),
             _ => WorkerExecutionAdmissionDecision.Denied("docker-daemon-unavailable", DeniedRetryDelay)

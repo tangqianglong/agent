@@ -1,6 +1,6 @@
 # Agent 本机生产交付计划
 
-更新：2026-09-18 UTC；唯一交付索引。观察源码基线 226658e3906bd72a0d053a824ff4c550d8d489fd，分支 codex/sql-fixture-cleanup-reliability。本次只修订计划，不改变运行配置、业务代码、测试、workflow 或系统设置。
+更新：2026-09-18 UTC；唯一交付索引。当前有限修复基线 f7d7f06aad0f8fc04debf3b15fe641a01cafa3f1，分支 codex/sql-fixture-cleanup-reliability。先前已修订本机交付方案，本次补齐Docker资源能力准入的最小生产修复与测试；不改变运行配置、workflow、权限或系统设置。
 
 **repository/local contract passed; live production acceptance pending**
 
@@ -47,7 +47,42 @@
 
 05:00:46.880344-05:00:49.896511Z：缓存 NuGet direct/transitive audit exit0，23项目、0漏洞项，23份 assets 与批准基线及前后哈希一致；stdout5609字节、SHA256=65c46f3d83598c75c893bf85423c063f39ac4ec258777eb661265bbc8356771a，stderr0。漏洞源新鲜度未独立确认，不能替代 fresh locked restore/online audit。
 
-本次计划修订后的九项 Gate 与 diff 检查结果在第7节记录。此前11108选定回归未重跑，不加上本轮45来宣称新增完整覆盖。保留其集合 SHA256=f735e3d059c32f71f57f5ba150a34cfc6958a14599344628834d0f47a5e37427；业务修复255942099fecb472755e40eb907f9ca8c87fbee0的冻结RED8/30→同一GREEN38见 F:/kakou/docs/model-project-root-admission.md。
+上述45项与审计是首次本机方案修订时的证据；随后的资源准入修复和11108选定回归重跑见第2.3节，不将重叠集合相加宣称全套覆盖。原业务修复255942099fecb472755e40eb907f9ca8c87fbee0的冻结RED8/30→同一GREEN38见 F:/kakou/docs/model-project-root-admission.md。
+
+### 2.3 已关闭的本地合同缺口：Docker资源能力准入
+
+M1a/M2关键路径复核发现：原DockerDaemonProbe仅请求daemon ID。身份正确但缺少CPU/内存/swap/PID限制能力的daemon仍可被报告Verified，不能作为候选rootless执行面的充分准入条件。此为新用户事实下、既有源码/测试授权内的决定性推进；未操作SQL或真实Docker。
+
+- 最小生产修复：F:/kakou/src/CodingAgent.Infrastructure/Execution/DockerDaemonProbe.cs 的同一次有界docker info同时投影ID与MemoryLimit、SwapLimit、CpuCfsPeriod、CpuCfsQuota、PidsLimit。精确六属性、严格布尔和深度/输出上界拒绝缺项、重复、未知、歧义及旧ID-only响应；保留daemon pin、TLS/可执行文件验证、取消、超时、完整UTF-8输出和stderr拒绝。
+- 任一能力false返回追加状态UnsupportedResourceLimits，不改既有enum序号；runtime与worker准入均映射为有界拒绝码docker-daemon-resource-limits-unsupported，health为Unhealthy。不改缓存/lease/调度预算、不降级Host/rootful，不因未pin开发模式绕过资源要求。
+- 4份生产文件和6份测试文件被精确修改。既有假响应升级为新的完整对象，原断言/身份不删减；另补5项对象内空/控制字符/超长ID与未pin资源拒绝分支。冻结的32项复现区块未改，SHA256=496c39c8c5eac3a0f82c20c68467806034557854778cd554de745980d1495e83。新增用例使用内存替身，不创建PFX/证书、不接daemon/SQL；受影响既有执行后端夹具沿用批准scratch及其自有生命周期，不是磁盘清理授权。
+
+| 阶段（2026-09-18 UTC） | 实际结果 | 身份/证据边界 |
+| --- | --- | --- |
+| 原生产代码+冻结复现；05:17:25.476279–05:17:29.432974 | RED：0通过/32失败/0跳过，exit1；此前Release构建exit0、0警告/错误 | 32个身份SHA256=37d0f6e4c78f2608ec00c6019ebf999876a653f42f43b973b65b01885bfed9d0；stdout40942字节，SHA256=9920190a11ddd2109661b03e5e1adfbe3972e5990589df67f04a2098256778c3 |
+| 修复+同一冻结复现；05:29:07.438930–05:29:10.519524 | GREEN：32通过/0失败/0跳过，exit0；同一身份集合 | stdout5808字节，SHA256=185eaee501496351b4993dc5ba1caed62560c7742d7da124519b6baf314bf49b |
+| 最终受影响Unit；05:29:10.519524–05:29:18.962442 | 264通过/0失败/0跳过，exit0 | 身份SHA256=b21f2d16cf384de378a8836c02315bcacf4e18ed6268642cde2a60d128c2df01；stdout44598字节、f9c3a20873a77bf7c97bfb64728307ea1b42482354ad8f07283bc8a763c10e02 |
+| 受影响Integration；05:29:18.962442–05:29:21.580168 | 61通过/0失败/0跳过，exit0 | 身份SHA256=1cba1c33c80b01362ff0137302faeb7e0449e5fa7a00266168454140bc01fab8；stdout12154字节、88d602db2fe7bff519f3c6a9335360f5924e2f7a5d0921f7dea618d9eac4c9a4 |
+| 保留Unit选择器；05:29:21.580168–05:30:05.673928 | 10017通过/0失败/0跳过，exit0；原身份集合不变 | 选择器81dbc74bb7d930dad866724ff224472032703a657cd2fded8fdfe4afecdf8d35；身份9bdb8e7df67012f4ba5e46009c7248f398f98ae4269b21eac72dd82451e6ab6f |
+| 保留Integration选择器；05:30:05.697634–05:30:47.118285 | 1091通过/0失败/0跳过，exit0；原身份集合不变 | 选择器c784f68e1a026e9748461be1c2c8283dc331df9a93c4f78a4f12c0b6a8bd4ae3；身份2368a73256f594962137789c629b01a95471207237e71d657729bb23fd6e9099 |
+
+Unit/Integration项目均使用既有.NET 10.0.400、Release、--no-restore、-m:1、UseSharedCompilation=false构建，exit0、0警告/错误；最后Unit构建05:28:58.492174–05:29:07.438930，Integration构建05:21:12.445183–05:21:38.282410。测试统一--no-build --no-restore及console;verbosity=normal；复用原ArtifactsPath/TEMP/缓存，不写TRX/新日志根。11108并集身份SHA256=f735e3d059c32f71f57f5ba150a34cfc6958a14599344628834d0f47a5e37427。**这些都是选定回归，不是完整solution、真实SQL/Docker或历史Windows TLS修复证明；不将32/264/61/11108互相累加。**
+
+冻结32项选择器（SHA256=307cb614c3bfc086d36ac7a7601ca429f321bb537499815ef3a3cb1e6a9a89de）：
+
+    FullyQualifiedName~CodingAgent.UnitTests.DockerDaemonProbeTests.ProbeAsync_RejectsUnsupportedOrAmbiguousResourceEvidence|FullyQualifiedName~CodingAgent.UnitTests.DockerDaemonProbeTests.ProbeAsync_RequiresResourceEvidenceInsteadOfLegacyIdentityOnlyResponse|FullyQualifiedName~CodingAgent.UnitTests.DockerDaemonProbeTests.ProbeAsync_QueriesIdentityAndAllResourceCapabilitiesInOneBoundedInvocation
+
+受影响Unit选择器（SHA256=76d4cfb60f39cf412eb24b43d07c283e600a06bf9b5f820c2c1e3154c68f54a5）：
+
+    FullyQualifiedName~CodingAgent.UnitTests.DockerDaemonProbeTests.|FullyQualifiedName~CodingAgent.UnitTests.DockerDaemonProbeCancellationBoundaryTests.|FullyQualifiedName~CodingAgent.UnitTests.DockerRuntimeOperationAdmissionGateTests.|FullyQualifiedName~CodingAgent.UnitTests.ExecutionBackendTests.DockerEvidenceAdmission_
+
+受影响Integration选择器（SHA256=8cc7d951cbebe60703f38e59f70c2196017d7e02a2bc0e5f1bdde7709905c294）：
+
+    FullyQualifiedName~CodingAgent.IntegrationTests.DockerDaemonHealthCheckTests.|FullyQualifiedName~CodingAgent.IntegrationTests.WorkerExecutionAdmissionGateTests.
+
+NuGet direct/transitive audit：05:30:47.129754–05:30:47.338039首次子进程调用exit1，输出Value cannot be null（path1），没有有效审计结果。05:32:22.537456–05:32:25.686767在既有PowerShell执行环境中使用同一既有SDK、元数据command及explicitEnvironment重跑exit0：23项目、0漏洞包、stderr0；23份assets与批准基线及前后SHA256一致，stdout5609字节、SHA256=65c46f3d83598c75c893bf85423c063f39ac4ec258777eb661265bbc8356771a。未修改restore/audit策略、依赖或锁文件；仍是缓存审计，漏洞源新鲜度UNVERIFIED，不能代替在线锁定恢复/审计。
+
+一手核对（HTTP200，只读、不执行文档命令）：Docker rootless tips https://docs.docker.com/engine/security/rootless/tips/ ，542132字节、SHA256=cea677073c753857b585ae5bcd3306cd74c26bfd2b5279466d9ddc455604c5f5；Moby Info类型 https://raw.githubusercontent.com/moby/moby/master/api/types/system/info.go ，5707字节、SHA256=1a56684bb26042b2db36b834d69776e2e9252ce8f0bd5e2e2714defb5f2253da。模板使用Go字段CPUCfsPeriod/CPUCfsQuota，输出JSON键保留CpuCfsPeriod/CpuCfsQuota。官方rootless约束是本次缺口的依据，**所有能力报告true也只是必要条件，不证明cgroup实际委派与硬限额生效**；M2仍需真实容器CPU/内存/swap/PID压力及隔离测试，失败保持Frozen。
 
 ## 3. 具体最小本地运行候选 L1（方案，尚未授权实施）
 
@@ -97,7 +132,7 @@
 
 | 原要求/平台 | 本机首发适用性与关闭证据 | 当前状态/责任 |
 | --- | --- | --- |
-| GitHub源码版本管理 | 必需：显式文件提交、正常push、独立远端SHA回读；不需要云部署/容器release来存源码 | 226658e已核验；本次计划修订发布另记。MAIN负责，不改branch protection或凭据 |
+| GitHub源码版本管理 | 必需：显式文件提交、正常push、独立远端SHA回读；不需要云部署/容器release来存源码 | 本机方案f7d7f06aad0f8fc04debf3b15fe641a01cafa3f1已正常push并于05:13:03.241863Z独立回读确认；当前资源准入修复发布另记。MAIN负责，不改branch protection或凭据 |
 | GitHub Actions/托管CI | 保留支持能力及所有workflow；不是本地运行通用前置。托管CI若未运行，永远标UNVERIFIED，不能用本机日志声称Actions通过 | 历史计费问题仅阻塞托管CI支线；不再轮询，不要求先修账单才规划/验证本机 |
 | 构建、完整回归与供应链审计 | 首发必需：fresh locked restore+direct/transitive audit、构建、现有适用完整.NET/Python、扫描/依赖许可证、真SQL/Docker；保持原断言和身份，不能以选定45/11108代替 | 本轮仅45及缓存audit；完整本地命令/前提矩阵须保持原检查并在改执行方式前批准，未默改CI |
 | 安全/身份/隔离 | 首发必需：API/operator分权、mTLS、signed bindings/receipt、规范路径、deny-by-default、命令审批、限额、secret隔离、容器真实边界和错误输入fail closed | PENDING；本轮纯配置检查通过不是边界渗透/权限接受 |
@@ -117,7 +152,7 @@
 | ID/优先级 | 可交付结果与精确关闭条件 | 当前状态/下一动作/责任 | 条件工时与不确定性 |
 | --- | --- | --- | --- |
 | M0/P0 | 本机拓扑与资源/身份/存储配置可执行；不再待选云平台 | 首发本机已确认，L1建议与只读资源证据已形成；MAIN先请求SQL实例单条只读metadata授权，然后给配置差异；用户批准资源与变更而不是选云 | metadata获准后15-30分钟核验；VM/SQL支持性与可分配内存未知 |
-| M1a/P0 | 候选SHA完成保持原断言/身份的本地完整构建、测试、审计/扫描；真SQL/Docker零未解释skip | LOCAL-PASSED仅45配置检查+缓存audit；完整本地执行方式需精确方案，不改workflow；不依赖账单恢复才推进前置核验 | 前提齐全后运行时长待测；不从45/11108外推 |
+| M1a/P0 | 候选SHA完成保持原断言/身份的本地完整构建、测试、审计/扫描；真SQL/Docker零未解释skip | LOCAL-PASSED：第2.2节45配置检查、第2.3节资源准入RED/GREEN、受影响264/61及原11108选定回归、缓存audit；完整本地执行方式仍需精确方案，不改workflow、不等账单恢复 | 前提齐全后运行时长待测；不从45/11108外推 |
 | M1b/P0 | Windows历史20逐项原样复现与产品/环境归属，冻结RED最小修复同一GREEN；8个旧skip有原始身份/原因 | AUTH-BLOCKED仅受限PFX/store步骤，其他本地安全步骤继续；MAIN不换工具绕过 | 获准且环境就绪后30-60分钟首轮归属，修复未知 |
 | M2/P0 | 本机真实Agent任务+审批/拒绝/取消/隔离build-test-提交，跨进程重启恢复及SQL一致性 | PENDING；按第3节冻结上线顺序，需受保护配置与部署/任务授权 | 环境齐备后1-2工作日首次验收，缺陷另计 |
 | M3/P0 | 本地不可变制品来源、审计、摘要、独立验真与回滚记录；不能以源码push替代 | PENDING；MAIN提出本地制品接受与现有云发布链差异；未获准不执行替代发布或删Gate | 方案批准/工具齐备后0.5-1日；签收与扫描工具条件待核实 |
@@ -175,12 +210,14 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 
 ## 7. 本次执行回执与下一单步骤
 
-- 已接收并实际处理新事实：不重建主任务，不新增/重启助手；复核当前HEAD/工作区，完成限定本机资源探测、源码准入接线核对、45项无副作用配置测试和23项目缓存NuGet审计，修订本计划。
-- 本轮恢复后的先前读取为blocked；收口时get_goal真实回读已为active（同一thread 01a00e63-580f-7010-b0d6-68cf861c34d3）。未重建目标或调用complete/blocked；按新事实继续工作，不沿用旧阻塞计数，也不把计划交付标为整个目标完成。
-- 2026-09-18T05:09:39.905494-05:09:42.340356Z九项静态Gate全部exit0/stderr0：文本卫生（1761文件）、SDK身份、NuGet恢复边界、production-validation shell、release shell、Replay、release生产Gate、Kubernetes、Azure verifier。源脚本均在F:/kakou/tools/ci，采用既有Python3.12的-B -W error -X utf8；不等于执行云平台验收或完整CI。此后仅修改本计划的候选拓扑与回执，提交前再校验最终文档。
-- 最终diff/显式提交范围及远端SHA回读在本轮交付回执中给出；本文件不预写未发生的push/CI成功。业务源码/测试、workflow、Replay与NuGet策略没有变更。
+- 本机首发/GitHub版本管理事实已进入第3–5节具体拓扑、资源和验收映射；未创建主任务或新增/重启助手，不重复助手静态盘点。
+- 同一goal当前真实回读active，thread 01a00e63-580f-7010-b0d6-68cf861c34d3；新事实后已完成具体修复与验证，不沿用旧blocked计数，也未将目标标为complete。不能以未经授权的SQL子项阻塞代替整个目标状态判断。
+- 本次只推进资源准入这一有限关键缺口，证据见第2.3节。已落实最小生产修复和测试，不把方案、静态清单或模拟测试计作现场部署通过。未连接SQL、安装VM/Docker、修改网络/服务/证书、读取secret、调用付费模型、扫描/清理磁盘或创建输出根。
+- 2026-09-18T05:35:06.977372–05:35:09.375728Z，九项静态Gate全部exit0/stderr0：文本卫生、SDK身份、NuGet恢复边界、production-validation shell、release shell、Replay、release生产Gate、Kubernetes、Azure verifier；git diff --check亦exit0。沿用既有Python3.12 -B -W error -X utf8及批准环境。不是完整CI或云/真实运行验收；此后只补充本回执，最终文本卫生再验证。
+- 保护回读：两份助手报告及五个未跟踪文件SHA256均与交接一致；A=d6e647012efe29ed5632a33ef48f3a470995bd0f8c83f46bb47d8c99e8722fd7、B=6a5a57af36ebade33a6c62bd7ff26b8a064522bcad656ebf551619c21114d210，未变更。
+- 显式提交仅4份生产文件、6份测试文件、本计划及F:/kakou/docs/production-deployment.md中与本修复直接相关的准入协议说明；协调文件、助手报告和继承未跟踪文件不改不提交。workflow、Replay、NuGet策略与依赖没有变更。最终commit/push及独立远端SHA回读在交付回执提供，未知云CI保持UNVERIFIED，不轮询旧计费阻塞。
 
-**下一单步骤：验证现有SQL实例能否作为本机独立持久化宿主，而不是再问部署平台。** 本轮已做完可在现有权限下的配置准入；下一步最小授权请求仅为只读本机实例metadata，先确认版别，再讨论建库/资源。
+**下一单步骤：验证现有SQL实例能否作为本机独立持久化宿主，而不是再问部署平台。** 现有授权内已完成配置合同检查及Docker资源准入修复，下一决定性环境步骤仍缺**此前提出、尚未收到批准的单条SQL只读metadata权限**。先确认版别，再讨论建库/资源；自动续跑、方案接收或测试通过都不是SQL授权。
 
 拟请求允许使用现有Windows身份经本机shared-memory连接 master，5秒连接/查询限时，只运行：
 
@@ -188,7 +225,7 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 
 该命令**本轮未执行**；固定已定位的ODBC sqlcmd绝对路径，-X1禁用启动脚本/不安全命令并遇到禁用项报错退出，-x禁用脚本变量替换；不执行SQLCMDINI或从环境引入额外脚本。不读用户/CRM数据库，不枚举业务表、不修改SQL、不索取凭据。只捕获有界内存stdout/stderr，不写-o日志/新输出根。参考微软官方sqlcmd说明：https://learn.microsoft.com/en-us/sql/tools/sqlcmd/sqlcmd-utility 。shared-memory metadata不是生产TLS连通证明；若连接不可用就记录失败，不启用协议/改权限/改连接方式重试。只有这条授权到位才做此步；后续Hyper-V/重启/运行根、数据库创建、证书、模型调用与部署分别给精确配置和单独授权，不把只读许可扩成一揽子实施许可。
 
-本轮为本机交付取得新事实与局部验证，不宣称Agent已部署或可正式上线。所有下一步均沿用现有checkout/工具与保护边界。
+本轮为本机交付取得新事实并关闭资源能力准入的本地合同缺口，不宣称Agent已部署或可正式上线。所有下一步均沿用现有checkout/工具与保护边界。
 
 ## 8. 不变量与索引
 

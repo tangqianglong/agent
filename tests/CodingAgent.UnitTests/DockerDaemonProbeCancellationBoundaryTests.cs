@@ -248,7 +248,11 @@ public sealed class DockerDaemonProbeCancellationBoundaryTests(ITestOutputHelper
     private static CommandResult Success() => new()
     {
         Status = CommandExecutionStatus.Succeeded, ExitCode = 0,
-        StandardOutput = JsonSerializer.Serialize(DaemonId)
+        StandardOutput = JsonSerializer.Serialize(new
+        {
+            ID = DaemonId, MemoryLimit = true, SwapLimit = true,
+            CpuCfsPeriod = true, CpuCfsQuota = true, PidsLimit = true
+        })
     };
 
     private static DockerDaemonProbeStatus Map(DockerDaemonTlsPeerIdentityProbeStatus status) => status switch

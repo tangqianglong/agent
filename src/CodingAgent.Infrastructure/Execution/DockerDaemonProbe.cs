@@ -14,7 +14,8 @@ public enum DockerDaemonProbeStatus
     Unavailable,
     TimedOut,
     InvalidResponse,
-    InvalidConfiguration
+    InvalidConfiguration,
+    UnsupportedResourceLimits
 }
 
 /// <summary>
@@ -31,7 +32,9 @@ public sealed class DockerDaemonProbe : IDockerDaemonProbe
 {
     internal const int MaximumProbeOutputLength = 4096;
     internal static readonly IReadOnlyList<string> ProbeArguments =
-        ["info", "--format", "{{json .ID}}"];
+        ["info", "--format", """{"ID":{{json .ID}},"MemoryLimit":{{json .MemoryLimit}},"SwapLimit":{{json .SwapLimit}},"CpuCfsPeriod":{{json .CPUCfsPeriod}},"CpuCfsQuota":{{json .CPUCfsQuota}},"PidsLimit":{{json .PidsLimit}}}"""];
+    private static readonly string[] RequiredResourceCapabilities =
+        ["MemoryLimit", "SwapLimit", "CpuCfsPeriod", "CpuCfsQuota", "PidsLimit"];
 
     private readonly AgentExecutionOptions _executionOptions;
     private readonly DockerClientInvocationPolicy _clientInvocationPolicy;
@@ -147,9 +150,26 @@ public sealed class DockerDaemonProbe : IDockerDaemonProbe
             return new DockerDaemonProbeResult(DockerDaemonProbeStatus.InvalidResponse);
 
         string? actualDaemonId;
+        var supportsResourceLimits = true;
         try
         {
-            actualDaemonId = JsonSerializer.Deserialize<string>(result.StandardOutput);
+            using var document = JsonDocument.Parse(
+                result.StandardOutput, new JsonDocumentOptions { MaxDepth = 4 });
+            var root = document.RootElement;
+            // Exact shape plus every required property rejects duplicate, missing and unknown fields.
+            // An ID-only response cannot establish that rootless or rootful cgroups enforce our flags.
+            if (root.ValueKind != JsonValueKind.Object ||
+                root.EnumerateObject().Count() != RequiredResourceCapabilities.Length + 1 ||
+                !root.TryGetProperty("ID", out var identity) || identity.ValueKind != JsonValueKind.String)
+                return new DockerDaemonProbeResult(DockerDaemonProbeStatus.InvalidResponse);
+            actualDaemonId = identity.GetString();
+            foreach (var name in RequiredResourceCapabilities)
+            {
+                if (!root.TryGetProperty(name, out var capability) ||
+                    capability.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+                    return new DockerDaemonProbeResult(DockerDaemonProbeStatus.InvalidResponse);
+                supportsResourceLimits &= capability.GetBoolean();
+            }
         }
         catch (JsonException)
         {
@@ -158,12 +178,14 @@ public sealed class DockerDaemonProbe : IDockerDaemonProbe
 
         if (!AgentExecutionOptions.IsValidDockerDaemonId(actualDaemonId))
             return new DockerDaemonProbeResult(DockerDaemonProbeStatus.InvalidResponse);
+        if (!string.IsNullOrEmpty(_executionOptions.DockerExpectedDaemonId) &&
+            !string.Equals(actualDaemonId, _executionOptions.DockerExpectedDaemonId, StringComparison.Ordinal))
+            return new DockerDaemonProbeResult(DockerDaemonProbeStatus.IdentityMismatch);
+        if (!supportsResourceLimits)
+            return new DockerDaemonProbeResult(DockerDaemonProbeStatus.UnsupportedResourceLimits);
         if (string.IsNullOrEmpty(_executionOptions.DockerExpectedDaemonId))
             return new DockerDaemonProbeResult(DockerDaemonProbeStatus.Unverified);
 
-        return new DockerDaemonProbeResult(
-            string.Equals(actualDaemonId, _executionOptions.DockerExpectedDaemonId, StringComparison.Ordinal)
-                ? DockerDaemonProbeStatus.Verified
-                : DockerDaemonProbeStatus.IdentityMismatch);
+        return new DockerDaemonProbeResult(DockerDaemonProbeStatus.Verified);
     }
 }

@@ -18,6 +18,7 @@ public sealed class DockerDaemonHealthCheckTests
     [InlineData(DockerDaemonProbeStatus.TimedOut, HealthStatus.Unhealthy)]
     [InlineData(DockerDaemonProbeStatus.InvalidResponse, HealthStatus.Unhealthy)]
     [InlineData(DockerDaemonProbeStatus.InvalidConfiguration, HealthStatus.Unhealthy)]
+    [InlineData(DockerDaemonProbeStatus.UnsupportedResourceLimits, HealthStatus.Unhealthy)]
     public async Task CheckHealthAsync_MapsProbeStatusWithoutDisclosingIdentity(
         DockerDaemonProbeStatus probeStatus,
         HealthStatus expectedHealthStatus)

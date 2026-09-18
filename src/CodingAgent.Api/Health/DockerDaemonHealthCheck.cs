@@ -38,6 +38,8 @@ internal sealed class DockerDaemonHealthCheck(
                 HealthCheckResult.Unhealthy("Docker daemon identity probe timed out."),
             "docker-daemon-invalid-response" =>
                 HealthCheckResult.Unhealthy("Docker daemon returned an invalid identity response."),
+            "docker-daemon-resource-limits-unsupported" =>
+                HealthCheckResult.Unhealthy("Docker daemon cannot enforce the required resource limits."),
             "docker-daemon-invalid-configuration" =>
                 HealthCheckResult.Unhealthy("Docker daemon identity probe configuration is invalid."),
             _ when decision.CanAcceptWork =>

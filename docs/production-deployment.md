@@ -728,7 +728,9 @@ Worker 的 composite admission 固定先执行 deployment-route gate，再执行
 
 `DockerExpectedDaemonId` 与 `DockerInstanceId` 不得互换：前者 pin daemon data-root，后者划分 Agent controller ownership namespace。Moby 当前把 Engine ID 保存在 daemon data-root 的 `engine-id` 文件中；新值通常为 UUID，但旧文件按原始字符串读取，因此实现故意只限制非空、最多 256 字符和无控制字符，不规定 UUID、大小写、冒号或空格 grammar。部署系统应从已经通过 mTLS 认证的目标 endpoint 读取并人工/审批绑定解码后的原始值；不要把 `{{json .ID}}` 输出的 JSON 引号写进配置，也不要在首次运行时自动信任 actual ID。
 
-Worker probe 使用与执行 backend 相同的 `DockerExecutable` 和进程环境，执行 argv 形式的 `docker info --format {{json .ID}}`；只有退出成功、stderr 为空、stdout 在 4096 字符内、完整 JSON 顶层是合法非空字符串且 exact match 时才为 verified。ID、stderr、endpoint 和 TLS 路径不会进入 health response；unexpected exception 日志也只记录异常类型。
+Worker probe 使用与执行 backend 相同的 `DockerExecutable` 和进程环境。2026-09-18起，同一次 argv 形式的 `docker info --format` 投影严格六属性JSON对象：`ID`、`MemoryLimit`、`SwapLimit`、`CpuCfsPeriod`、`CpuCfsQuota`、`PidsLimit`；Go模板中的CPU字段为 `.CPUCfsPeriod` / `.CPUCfsQuota`。只有退出成功、stderr为空、stdout不超过4096字符、ID合法且exact match，并且五个资源能力均为JSON布尔true才为verified。缺项、重复、额外字段、错误类型或旧ID-only响应为invalid；任一能力false为 `docker-daemon-resource-limits-unsupported`，readiness为unhealthy，claim/operation拒绝。ID、stderr、endpoint和TLS路径不会进入health response；unexpected exception日志也只记录异常类型。
+
+资源能力报告是必要准入条件，不能替代真实cgroup委派与CPU/内存/swap/PID硬限额压力验收；能力全部true不代表资源隔离已验收。rootless候选部署须核验cgroup v2/systemd及控制器实际生效，不可降级禁用门禁或回退Host/rootful。有限修复证据与本机部署边界见 `F:/kakou/docs/DELIVERY_PLAN.md` 第2.3节。
 
 该 probe 有三条控制路径：
 

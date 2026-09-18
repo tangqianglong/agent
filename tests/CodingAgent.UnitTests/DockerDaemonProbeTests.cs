@@ -12,7 +12,7 @@ public sealed class DockerDaemonProbeTests
     public async Task ProbeAsync_ExactIdentityMatchIsVerifiedAndUsesBoundedInfoCommand()
     {
         const string daemonId = "01234567-89ab-cdef-0123-456789abcdef";
-        var runner = new RecordingProcessRunner(Success(JsonSerializer.Serialize(daemonId)));
+        var runner = new RecordingProcessRunner(Success(SupportedInfo(daemonId)));
         var options = ValidOptions(daemonId);
         var probe = CreateProbe(options, runner);
 
@@ -46,7 +46,7 @@ public sealed class DockerDaemonProbeTests
         const string daemonId = "01234567-89ab-cdef-0123-456789abcdef";
         var peerProbe = new RecordingTlsPeerProbe(DockerDaemonTlsPeerIdentityProbeStatus.Verified);
         var runner = new RecordingProcessRunner(
-            Success(JsonSerializer.Serialize(daemonId)),
+            Success(SupportedInfo(daemonId)),
             () => Assert.Equal(1, peerProbe.CallCount));
         var probe = CreateProbe(
             ValidOptions(daemonId, pinnedPeerIdentity: true),
@@ -69,7 +69,7 @@ public sealed class DockerDaemonProbeTests
         int peerStatusValue,
         DockerDaemonProbeStatus expectedStatus)
     {
-        var runner = new RecordingProcessRunner(Success(JsonSerializer.Serialize("expected-daemon")));
+        var runner = new RecordingProcessRunner(Success(SupportedInfo("expected-daemon")));
         var peerProbe = new RecordingTlsPeerProbe(
             (DockerDaemonTlsPeerIdentityProbeStatus)peerStatusValue);
         var probe = CreateProbe(
@@ -87,7 +87,7 @@ public sealed class DockerDaemonProbeTests
     [Fact]
     public async Task ProbeAsync_CallerCancellationDuringTlsPeerVerificationPropagatesWithoutDockerCli()
     {
-        var runner = new RecordingProcessRunner(Success(JsonSerializer.Serialize("expected-daemon")));
+        var runner = new RecordingProcessRunner(Success(SupportedInfo("expected-daemon")));
         var peerProbe = new CancellationAwareTlsPeerProbe();
         var probe = CreateProbe(
             ValidOptions("expected-daemon", pinnedPeerIdentity: true),
@@ -106,7 +106,7 @@ public sealed class DockerDaemonProbeTests
     [Fact]
     public async Task ProbeAsync_ExecutableIdentityVerificationFailureDoesNotInvokeDockerCli()
     {
-        var runner = new RecordingProcessRunner(Success(JsonSerializer.Serialize("expected-daemon")));
+        var runner = new RecordingProcessRunner(Success(SupportedInfo("expected-daemon")));
         var provider = new FixedDockerExecutableIdentityProvider(
             failure: new InvalidOperationException("Docker executable identity verification failed."));
         var probe = CreateProbe(ValidOptions("expected-daemon"), runner, provider);
@@ -120,7 +120,7 @@ public sealed class DockerDaemonProbeTests
     [Fact]
     public async Task ProbeAsync_DifferentIdentityFailsClosedWithoutReturningEitherIdentity()
     {
-        var runner = new RecordingProcessRunner(Success(JsonSerializer.Serialize("actual-daemon")));
+        var runner = new RecordingProcessRunner(Success(SupportedInfo("actual-daemon")));
         var probe = CreateProbe(ValidOptions("expected-daemon"), runner);
 
         var result = await probe.ProbeAsync();
@@ -133,7 +133,7 @@ public sealed class DockerDaemonProbeTests
     [Fact]
     public async Task ProbeAsync_ReachableDaemonWithoutPinnedIdentityIsUnverified()
     {
-        var runner = new RecordingProcessRunner(Success(JsonSerializer.Serialize("daemon-a")));
+        var runner = new RecordingProcessRunner(Success(SupportedInfo("daemon-a")));
         var options = ValidOptions(string.Empty);
         var probe = CreateProbe(options, runner);
 
@@ -160,7 +160,7 @@ public sealed class DockerDaemonProbeTests
     [Fact]
     public async Task ProbeAsync_ExitZeroWithStderrFailsClosed()
     {
-        var commandResult = Success(JsonSerializer.Serialize("expected-daemon"));
+        var commandResult = Success(SupportedInfo("expected-daemon"));
         commandResult.StandardError = "daemon API warning";
         var runner = new RecordingProcessRunner(commandResult);
         var probe = CreateProbe(ValidOptions("expected-daemon"), runner);
@@ -211,7 +211,7 @@ public sealed class DockerDaemonProbeTests
         int timeoutSeconds,
         string expectedDaemonId)
     {
-        var runner = new RecordingProcessRunner(Success(JsonSerializer.Serialize("expected-daemon")));
+        var runner = new RecordingProcessRunner(Success(SupportedInfo("expected-daemon")));
         var probe = CreateProbe(ValidOptions(expectedDaemonId, timeoutSeconds), runner);
 
         var result = await probe.ProbeAsync();
@@ -223,7 +223,7 @@ public sealed class DockerDaemonProbeTests
     [Fact]
     public async Task ProbeAsync_PartialExplicitClientProfileFailsBeforeDockerCli()
     {
-        var runner = new RecordingProcessRunner(Success(JsonSerializer.Serialize("expected-daemon")));
+        var runner = new RecordingProcessRunner(Success(SupportedInfo("expected-daemon")));
         var options = new AgentExecutionOptions
         {
             Backend = "Docker",
@@ -258,6 +258,139 @@ public sealed class DockerDaemonProbeTests
         await Assert.ThrowsAsync<OperationCanceledException>(() => probe.ProbeAsync(cancellation.Token));
     }
 
+    [Theory]
+    [InlineData("")]
+    [InlineData("line\nbreak")]
+    [InlineData("identity\0suffix")]
+    public async Task ProbeAsync_UnsafeIdentityInsideCapabilityResponseFailsClosed(string daemonId)
+    {
+        var runner = new RecordingProcessRunner(Success(SupportedInfo(daemonId)));
+        var result = await CreateProbe(ValidOptions("expected-daemon"), runner).ProbeAsync();
+
+        Assert.Equal(DockerDaemonProbeStatus.InvalidResponse, result.Status);
+    }
+
+    [Fact]
+    public async Task ProbeAsync_OverlongIdentityInsideCapabilityResponseFailsClosed()
+    {
+        var daemonId = new string('a', AgentExecutionOptions.MaximumDockerDaemonIdLength + 1);
+        var runner = new RecordingProcessRunner(Success(SupportedInfo(daemonId)));
+        var result = await CreateProbe(ValidOptions("expected-daemon"), runner).ProbeAsync();
+
+        Assert.Equal(DockerDaemonProbeStatus.InvalidResponse, result.Status);
+    }
+
+    [Fact]
+    public async Task ProbeAsync_UnpinnedIdentityDoesNotBypassResourceRequirements()
+    {
+        var response = SupportedInfo("daemon-a").Replace("\"MemoryLimit\":true", "\"MemoryLimit\":false", StringComparison.Ordinal);
+        var runner = new RecordingProcessRunner(Success(response));
+        var result = await CreateProbe(ValidOptions(string.Empty), runner).ProbeAsync();
+
+        Assert.Equal(DockerDaemonProbeStatus.UnsupportedResourceLimits, result.Status);
+    }
+
+    public static IEnumerable<object[]> UnsupportedResourceResponses()
+    {
+        foreach (var field in new[] { "MemoryLimit", "SwapLimit", "CpuCfsPeriod", "CpuCfsQuota", "PidsLimit" })
+        foreach (var mutation in new[] { "false", "missing", "null", "string", "number", "duplicate" })
+            yield return [field, mutation];
+    }
+
+    [Theory]
+    [MemberData(nameof(UnsupportedResourceResponses))]
+    public async Task ProbeAsync_RejectsUnsupportedOrAmbiguousResourceEvidence(string field, string mutation)
+    {
+        const string daemonId = "resource-admission-daemon";
+        var values = new Dictionary<string, object?>
+        {
+            ["ID"] = daemonId,
+            ["MemoryLimit"] = true,
+            ["SwapLimit"] = true,
+            ["CpuCfsPeriod"] = true,
+            ["CpuCfsQuota"] = true,
+            ["PidsLimit"] = true
+        };
+        if (mutation == "missing")
+            values.Remove(field);
+        else
+            values[field] = mutation switch
+            {
+                "false" => false,
+                "null" => null,
+                "string" => "true",
+                "number" => 1,
+                _ => true
+            };
+        var response = JsonSerializer.Serialize(values);
+        if (mutation == "duplicate")
+            response = response.Insert(1, $"\"{field}\":false,");
+        var runner = new ResourceInfoRunner(daemonId, response);
+        var result = await CreateProbe(ValidOptions(daemonId), runner).ProbeAsync();
+
+        Assert.Equal(mutation == "false" ? "UnsupportedResourceLimits" : "InvalidResponse", result.Status.ToString());
+        Assert.Equal(1, runner.Calls);
+        Assert.DoesNotContain(daemonId, result.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ProbeAsync_RequiresResourceEvidenceInsteadOfLegacyIdentityOnlyResponse()
+    {
+        const string daemonId = "resource-admission-daemon";
+        var runner = new ResourceInfoRunner(daemonId, JsonSerializer.Serialize(daemonId));
+        var result = await CreateProbe(ValidOptions(daemonId), runner).ProbeAsync();
+
+        Assert.Equal(DockerDaemonProbeStatus.InvalidResponse, result.Status);
+        Assert.Equal(1, runner.Calls);
+    }
+
+    [Fact]
+    public async Task ProbeAsync_QueriesIdentityAndAllResourceCapabilitiesInOneBoundedInvocation()
+    {
+        const string daemonId = "resource-admission-daemon";
+        var response = JsonSerializer.Serialize(new
+        {
+            ID = daemonId, MemoryLimit = true, SwapLimit = true,
+            CpuCfsPeriod = true, CpuCfsQuota = true, PidsLimit = true
+        });
+        var runner = new ResourceInfoRunner(daemonId, response);
+        var result = await CreateProbe(ValidOptions(daemonId), runner).ProbeAsync();
+
+        Assert.Equal(DockerDaemonProbeStatus.Verified, result.Status);
+        Assert.Equal(1, runner.Calls);
+        Assert.Equal(ResourceInfoRunner.RequiredFormat, runner.Format);
+    }
+
+    // The substitute models both the old ID-only CLI projection and the new capability projection.
+    // Thus a daemon with missing controllers is reachable and correctly pinned in the RED case.
+    private sealed class ResourceInfoRunner(string daemonId, string resourceResponse) : IProcessRunner
+    {
+        public const string RequiredFormat = """{"ID":{{json .ID}},"MemoryLimit":{{json .MemoryLimit}},"SwapLimit":{{json .SwapLimit}},"CpuCfsPeriod":{{json .CPUCfsPeriod}},"CpuCfsQuota":{{json .CPUCfsQuota}},"PidsLimit":{{json .PidsLimit}}}""";
+        public int Calls { get; private set; }
+        public string? Format { get; private set; }
+
+        public Task<CommandResult> RunAsync(
+            ProcessInvocation invocation,
+            ShellCommand logicalCommand,
+            Func<CancellationToken, Task>? cleanup,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Calls++;
+            Format = invocation.Arguments.Last();
+            Assert.Equal(new[] { "info", "--format" }, invocation.Arguments.Skip(DockerClientInvocationPolicy.ExplicitGlobalArgumentCount).Take(2));
+            Assert.True(invocation.RequireCompleteOutput);
+            Assert.True(invocation.RequireUtf8Output);
+            Assert.True(invocation.ClearEnvironment);
+            Assert.Equal(TimeSpan.FromSeconds(3), logicalCommand.Timeout);
+            Assert.Null(cleanup);
+            Assert.Contains(Format, new[] { "{{json .ID}}", RequiredFormat });
+            return Task.FromResult(Success(Format == "{{json .ID}}"
+                ? JsonSerializer.Serialize(daemonId)
+                : resourceResponse));
+        }
+    }
+
     private static DockerDaemonProbe CreateProbe(
         AgentExecutionOptions options,
         IProcessRunner runner,
@@ -288,6 +421,12 @@ public sealed class DockerDaemonProbeTests
             DockerExpectedServerPublicKeySpkiSha256 = pinnedPeerIdentity ? new string('f', 64) : string.Empty,
             DockerProbeTimeoutSeconds = timeoutSeconds
         };
+
+    private static string SupportedInfo(string daemonId) => JsonSerializer.Serialize(new
+    {
+        ID = daemonId, MemoryLimit = true, SwapLimit = true,
+        CpuCfsPeriod = true, CpuCfsQuota = true, PidsLimit = true
+    });
 
     private static CommandResult Success(string output) => new()
     {

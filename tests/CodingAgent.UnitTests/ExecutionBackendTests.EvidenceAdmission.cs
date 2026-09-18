@@ -150,7 +150,7 @@ public sealed partial class ExecutionBackendTests
     [InlineData("missing-exit")]
     public async Task DockerEvidenceAdmission_DaemonProbeRejectsUnreliableSuccess(string defect)
     {
-        var response = Success("\"expected-daemon\"");
+        var response = Success("""{"ID":"expected-daemon","MemoryLimit":true,"SwapLimit":true,"CpuCfsPeriod":true,"CpuCfsQuota":true,"PidsLimit":true}""");
         TaintEvidence(response, defect);
         var runner = new RecordingProcessRunner(response);
 
@@ -167,7 +167,7 @@ public sealed partial class ExecutionBackendTests
     [InlineData(CommandExecutionStatus.TimedOut, DockerDaemonProbeStatus.TimedOut)]
     public async Task DockerEvidenceAdmission_DaemonProbePreservesNonSuccessMapping(CommandExecutionStatus status, DockerDaemonProbeStatus expected)
     {
-        var response = Success("\"expected-daemon\"");
+        var response = Success("""{"ID":"expected-daemon","MemoryLimit":true,"SwapLimit":true,"CpuCfsPeriod":true,"CpuCfsQuota":true,"PidsLimit":true}""");
         response.Status = status;
         var runner = new RecordingProcessRunner(response);
         Assert.Equal(expected, (await EvidenceProbe(runner).ProbeAsync()).Status);
@@ -202,7 +202,7 @@ public sealed partial class ExecutionBackendTests
         Assert.Equal(2, runner.Invocations.Count);
         Assert.All(runner.Invocations, AssertEvidenceInvocation);
 
-        var probeRunner = new RecordingProcessRunner(Success("\"expected-daemon\""));
+        var probeRunner = new RecordingProcessRunner(Success("""{"ID":"expected-daemon","MemoryLimit":true,"SwapLimit":true,"CpuCfsPeriod":true,"CpuCfsQuota":true,"PidsLimit":true}"""));
         Assert.Equal(DockerDaemonProbeStatus.Unverified, (await EvidenceProbe(probeRunner).ProbeAsync()).Status);
         AssertEvidenceInvocation(Assert.Single(probeRunner.Invocations));
     }
