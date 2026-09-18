@@ -1,6 +1,6 @@
 # Agent 本机生产交付计划
 
-更新：2026-09-18 UTC；唯一交付索引。观察源码 ee9ea0b27a1ff3697ddf93e7543e73ecd23d9eb7，分支 codex/sql-fixture-cleanup-reliability。Docker资源准入修复与M3方案已交付；本次仅完成固定SQL只读metadata查询的权限归属纠错与一次实际检查（第2.4/7节），不修改业务代码、测试、workflow、运行配置或系统设置。
+更新：2026-09-18 UTC；唯一交付索引。本次文档修订基线 16bb322cbeffdf1a753afcb6cd3f8cc5bcad4f53，分支 codex/sql-fixture-cleanup-reliability。Docker资源准入修复、M3方案及SQL metadata权限纠错/一次实查为既有成果；本次仅记录用户新增的有限清理授权与MAIN保留路径（第6/7节），不修改业务代码、测试、workflow、运行配置或系统设置，不重复SQL查询。
 
 **repository/local contract passed; live production acceptance pending**
 
@@ -13,8 +13,8 @@
 - R1：首次交付运行在这台 Windows 本机；GitHub 仅保存源码版本。不再让用户选择云平台，不把 GitHub Actions 的历史计费问题当成本机交付的通用前置条件。
 - R2：生产安全、隔离、SQL 持久化、真实模型调用、审批、取消、恢复、可观测性、回归与实际运行证据继续保留。NuGet direct/transitive audit、fail-closed 和 Replay 身份不得削弱。
 - R3：旧“最终不留本地源码”与本机部署/活动开发有冲突，显式待澄清。建议解释为“保留一份活动源码与必要运行文件；版本历史放 GitHub，不制造各版本副本/备份”。本次不擅自认为旧要求已满足，也不删除 F:/kakou 或 .git；该保留问题不阻塞当前只读验证及计划修订。
-- R4：不碰用户/CRM；归档上限仍为十进制 10,000,000,000 字节。不得借运行目录分类把既有归档改名来规避上限。既有归档扫描/清理拒绝仍有效。
-- R5：本次不是新授权：不启用虚拟化、不安装软件、不改服务/防火墙/DNS/证书、不访问证书存储或生成 PFX、不建立 SQL 库/身份、不做模型真实调用、不复制源码或建立新输出根。不新建主任务，不新增/重启辅助 Agent。
+- R4：不碰用户/CRM；归档上限仍为十进制 10,000,000,000 字节，不得改名/迁移规避。2026-09-18新增有限授权：协调会话独占清理执行，先只读盘点 F:/kakou-agent-generated-archive-20260902；完成保留路径约定后，仅删除可证明由Agent生成且已不用的临时测试项目/用例/输出。正式回归测试、未闭环失败证据、活动输出/缓存/运行态、用户/CRM数据、来源不明文件和五个继承未跟踪文件不在授权内。MAIN不并行盘点或删除，不新增扫描/备份根；具体既有拒绝与执行限制仍须遵守，不能再把全部生成物清理一概写成未授权。
+- R5：本次有限清理授权不扩展到其他操作：不启用虚拟化、不安装软件、不改服务/防火墙/DNS/证书、不访问证书存储或生成 PFX、不建立 SQL 库/身份、不做模型真实调用、不复制源码或建立新输出根。不新建主任务，不新增/重启辅助 Agent。
 - R6：2026-09-18用户再次明确核心交付验收：现有Agent完成一次受控真实.NET开发任务，读项目→改代码→构建/测试→修复→审查→用户确认成果。原本地安全/持久化/恢复要求作为该真实任务的必要边界保留，不扩张为全部云平台建设或用更多静态清单替代用户确认。
 
 状态：LOCAL-PASSED=指定本地检查通过；PENDING=尚未完成；AUTH-BLOCKED=操作尚未获准；HISTORICAL/UNVERIFIED=历史或不足以支持当前状态；NOT-FIRST-DEPLOYMENT=不属于此次本机方案，不表示该平台验收通过。没有整体 ACCEPTED。
@@ -183,7 +183,7 @@ NuGet direct/transitive audit：05:30:47.129754–05:30:47.338039首次子进程
 | GHCR/云发布 | NOT-FIRST-DEPLOYMENT：GitHub只存版本，不因push源码触发人工release/tag/image发布；本地运行制品仍要绑定源SHA与不可变摘要、审计与可回滚 | PENDING本地制品接受；release-image现有自动规则不关闭/改触发器，不伪造其结果 |
 | Sigstore/云attestation | 当前云OIDC/GHCR发布链不属于首发；不是取消本地制品来源/摘要/签名要求。拟议本地受保护签收记录/独立验证如与现有接受合同不同，先明确差异并批准，未实现前不关闭供应链项 | 当前云签名未执行；本地制品签收方案仍PENDING，不能用git commit或local-pem业务receipt顶替OCI签名 |
 | Windows历史20 TLS+8 skip | 历史失败、跳过与原身份不能消失；如部分代码在候选Linux运行面不承载，仍需明确平台归属/影响，不以换平台、纯解析或本地新绿灯证明修复 | 见第6节，权限限制未解除；此问题不再作为阻止所有本地计划/无副作用测试的理由 |
-| 本地源码/归档 | 活动checkout保留，不新建版本副本；旧不留源码冲突待一次澄清。归档10GB仍需合法盘点与获准清理 | 容量UNATTESTED；不删、不扫；新运行根只是待批准提案 |
+| 本地源码/归档 | 活动checkout保留，不新建版本副本；旧不留源码冲突待澄清。协调会话独占已知归档根的盘点/有限清理，范围见R4及B-STORAGE | 容量UNATTESTED；MAIN未盘点/删除，已提供最小已知保留清单；未确认废弃目录。新运行根仍是待批准提案 |
 
 ## 5. 有限里程碑、责任与关闭条件
 
@@ -195,7 +195,7 @@ NuGet direct/transitive audit：05:30:47.129754–05:30:47.338039首次子进程
 | M2/P0 | 本机真实Agent任务+审批/拒绝/取消/隔离build-test-提交，跨进程重启恢复及SQL一致性 | PENDING；按第3节冻结上线顺序，需受保护配置与部署/任务授权 | 环境齐备后1-2工作日首次验收，缺陷另计 |
 | M3/P0 | 本地不可变制品来源、审计、摘要、独立验真与回滚记录；不能以源码push替代 | PENDING；第3.4节已形成基于源码的精确差异/实现授权草案，尚未批准/实现/实机验真；不执行替代发布或删Gate | 方案批准/工具齐备后0.5-1日；签收与扫描工具条件待核实 |
 | M4/P0 | 本机日志/指标/告警、资源负载、freeze/drain、重启/异常终止、独立备份恢复与回滚达到现有适用阈值 | PENDING；需要限定演练窗口，不操作用户/CRM、共享服务或用户文件 | 环境齐备后1-3工作日首次演练；不是HA承诺 |
-| M5/P0存储 | 活动源码保留冲突有明确结论；归档<=10,000,000,000字节且只有获准自有内容被整理；运行预算经批准 | 旧删除/扫描限制有效；无新根/复制。资源预算不等于容量已合规 | 只读盘点获准后15-30分钟初查；删除另批，当前不能估计 |
+| M5/P0存储 | 活动源码保留冲突有明确结论；归档<=10,000,000,000字节；仅清理可证明自有且废弃的临时产物，保护项完整；运行预算经批准 | 有限授权已具备，协调会话唯一执行；先盘点并完成保留路径约定，逐项核实来源/用途/依赖。容量UNATTESTED；MAIN不清理，不新增根/复制 | 下一步由协调会话形成精确候选清单并核对保留依赖；范围内不加设逐命令审批，具体拒绝仍有效。耗时依盘点结果，不预报回收量 |
 
 工时不含授权/资源等待，不能相加承诺发布日期。只有实际证据改变下一步才算进展，不靠重复查询、commit数或扩大测试数字。
 
@@ -240,13 +240,31 @@ F:/kakou/docs/ASSIST_TEST_BASELINE.md 与 F:/kakou/docs/ASSIST_DEPLOYMENT_PREFLI
 
 production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003efa4db1894；九job均ubuntu-24.04，无Windows CI；无filter完整solution+mandatory SQL及四needs聚合Gate等原义保留。九项本地静态Gate不是全.NET/Python/Docker/CodeQL/制品验收。
 
-### B-STORAGE与拒绝范围
+### B-STORAGE与有限清理授权
 
-归档容量仍UNATTESTED；只读卷空闲不是归档盘点。保护 F:/kakou/AGENTS.md、F:/kakou/docs/PARALLEL_COORDINATION.md 与三份继承未跟踪文件，不混入提交或删除。
+2026-09-18新增用户要求仅覆盖可证明由Agent生成且已不用的临时测试用例/项目/输出。协调会话为此次唯一清理执行者，先只读盘点既有根 F:/kakou-agent-generated-archive-20260902；用户交接称尚未删除，且在保留路径约定完成前不删除。MAIN仅核对已知依赖/证据引用、提供保留清单并维护本计划，不并行扫描、清理或新增扫描/备份根。用户已授权该限定范围，不能自行再加“全部删除逐命令另批”；但明确拒绝、执行限制、路径约定和逐项来源/用途核验不可绕过。
+
+归档容量仍UNATTESTED，上限10,000,000,000字节；卷空闲不等于归档合规。正式回归测试、未闭环失败证据、活动输出/缓存/运行态、用户/CRM数据、来源不明文件和五个继承未跟踪文件均排除。五个文件为 F:/kakou/AGENTS.md、F:/kakou/docs/PARALLEL_COORDINATION.md、F:/kakou/tests/CodingAgent.IntegrationTests/DurableAgentJobManagerTests.LeaseDeadline.cs、F:/kakou/tools/experimental/otlp-http-worker/secure-http-worker.cjs、F:/kakou/tools/experimental/otlp-http-worker/test_control_frames.py，不混入提交或删除；活动checkout和两份助手报告亦保留。
+
+**MAIN安全检查点的最小已知保留清单：** 以下工具/构建/缓存路径来自定点读取的 F:/kakou-agent-generated-archive-20260902/organization-reports/round700-process-environment-bounds-20260915/NUGET-AUDIT-CACHED-ASSETS-FINAL.json 中的command/explicitEnvironment。它们是已知复用配置及后续构建/审计依赖，不是“当前有进程占用”的证明；在替代依赖经验证前保留，不因本轮无构建进程就认定已无用。
+
+| 需保留的精确路径 | 已知构建/证据依赖 |
+| --- | --- |
+| F:/kakou-agent-generated-archive-20260902/toolchains-and-workdirs/active-toolcache/dotnet-10.0.400-round380 | 现用SDK与dotnet.exe，后续构建/审计工具链 |
+| F:/kakou-agent-generated-archive-20260902/build-test-and-runtime-generated/r440b | ArtifactsPath；构建输出/assets，既有no-build/no-restore复用依赖 |
+| F:/kakou-agent-generated-archive-20260902/build-test-and-runtime-generated/r469i | DOTNET_CLI_HOME，既有CLI环境依赖 |
+| F:/kakou-agent-generated-archive-20260902/runtime-scratch/r469t | TEMP/TMP/ASPNETCORE_TEMP；仍在配置中的scratch，不整体视为废弃 |
+| F:/kakou-agent-generated-archive-20260902/nuget-restore-and-cache/r337p | NUGET_PACKAGES；现有locked restore/build包依赖 |
+| F:/kakou-agent-generated-archive-20260902/nuget-restore-and-cache/r469h | NUGET_HTTP_CACHE_PATH；既有缓存审计输入，不能声称fresh audit |
+| F:/kakou-agent-generated-archive-20260902/nuget-restore-and-cache/r469plugins | NUGET_PLUGINS_CACHE_PATH；既有NuGet环境依赖 |
+| F:/kakou-agent-generated-archive-20260902/organization-reports/round700-process-environment-bounds-20260915 | NUGET-AUDIT-CACHED-ASSETS-FINAL.json、STATIC-GATES-FINAL.json等命令/环境/assets与静态Gate基线 |
+| F:/kakou-agent-generated-archive-20260902/gate-and-test-evidence/round552-operator-tls-validation-authority-20260909 | FINAL-RESULT-COMPARISON-UNSEALED.json及未闭环Windows TLS/SQL/workflow跳过证据，见本节既有归属 |
+
+**明确确认废弃的生成目录：无。** 该表不是整个根的盘点，也不是表外全部可删；round543释放超时等未闭环历史证据仍保护，未核实精确目录不能猜。时间久、名称含temp/round、暂无进程均不足以证明废弃。协调会话可继续在同一根内逐项核实，形成精确候选目录/来源/无依赖依据并完成路径约定；删除前核对绝对目标确在获准根内、排除reparse越界和活动依赖，不跟随链接删除。保留清单不是永久冻结整个归档；后续有证据证明可移除的项再按同一约定处理，不另造备份或移动垃圾冒充清理。
 
 此前关闭的lease预算/定时器/fenced持久化、source-lease调度、strict-json worker、OTLP/model-catalog monotonic、浏览器deadline、Windows TLS私有存储/PFX、operator SQL revocation、auditvalidator等范围未因新拓扑事实重开。没有新助手、source copy、输出根、系统设置或权限变更。
 
-## 7. 既有回执与本次权限核对结果
+## 7. 既有回执与当前清理边界
 
 - 本机首发/GitHub版本管理事实已进入第3–5节具体拓扑、资源和验收映射；未创建主任务或新增/重启助手，不重复助手静态盘点。
 - 前轮修复/计划提交时goal曾为active；随后MAIN把自行加设的SQL逐命令审批门槛误作明确授权阻塞，连续三次核查后将同一goal标blocked。第2.4节已纠正归属并推进一次实际查询；本次工具仍回读blocked，未伪称恢复、未新建目标、未宣称complete。thread仍为01a00e63-580f-7010-b0d6-68cf861c34d3。
@@ -257,7 +275,9 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 - 前轮M3计划修订：续跑前一轮归类为progress，不是verified wait；当时没有待等待的live进程句柄。只读确认原生包/OCI信任差异并修订第3.4节，修正第4节过时的回归摘要，不实施新增发布profile或系统配置。业务/测试/依赖未变，不重复重构建或把旧结果伪装成新执行；第2.3节缓存NuGet审计作为历史证据保留，本次没有执行新的漏洞审计，fresh审计仍待环境批准。此次只显式提交本计划。
 - 前轮M3计划修订验证：2026-09-18T05:46:19.842687–05:46:22.207527Z，上述九项静态Gate全部exit0、stderr0；文本卫生覆盖1761文件，NuGet恢复边界核对23项目/23锁文件，Replay/既有release/平台合同均未改。05:46:22.233315Z，git diff --check exit0、无输出。运行前后七份保护文件SHA256均与交接一致，暂存区为空且唯一tracked差异为本计划；无构建、.NET测试、SQL/Docker/签名/部署执行，也未写新证据文件或输出根。记录本回执后再验证最终文本与diff，随后仅普通commit/push并独立回读远端SHA，不查询Actions账户。
 
-**本次决定性步骤已执行：纠正固定SQL metadata查询的权限归属，并一次读取实例版本/版别。** 未找到针对MAIN该查询的明确禁令；之前“尚未单独批准”不能构成用户拒绝，第2.4节记录核对依据及实际结果。不是把自动续跑或工具宽权限视为新增授权，也不放开PFX/证书存储、安装、重启、建库、业务数据、删除、计费或workflow变更。
+### 上轮：SQL metadata权限纠错
+
+**该轮决定性步骤已执行：纠正固定SQL metadata查询的权限归属，并一次读取实例版本/版别。** 未找到针对MAIN该查询的明确禁令；之前“尚未单独批准”不能构成用户拒绝，第2.4节记录核对依据及实际结果。不是把自动续跑或工具宽权限视为新增授权，也不放开PFX/证书存储、安装、重启、建库、业务数据、删除、计费或workflow变更。
 
 实际使用现有Windows身份经本机shared-memory连接master，5秒连接/查询限时，仅执行一次原定命令：
 
@@ -266,6 +286,13 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 该命令**本轮已执行且exit0**，精确结果及时间见第2.4节。固定ODBC sqlcmd绝对路径，-X1/-x保留，没有启动额外脚本、读取SQLCMDINI内容、读取用户/CRM数据库、枚举业务表、修改SQL或索取凭据；输出只在有界内存和本会话中，未生成日志根。参考微软官方sqlcmd说明：https://learn.microsoft.com/en-us/sql/tools/sqlcmd/sqlcmd-utility 。shared-memory metadata不是生产TLS连通证明；不再重复这项查询。后续Hyper-V/重启/运行根、数据库创建、证书、模型调用与部署仍须按具体操作判断授权并提交精确差异，不以本次只读检查扩成一揽子实施许可。
 
 本次实际关闭的是SQL版本/版别事实缺口，并纠正错误的权限阻塞归属；M3仅方案完成，资源能力准入代码/测试是第2.3节前轮成果。没有宣称Agent已部署、完成真实.NET任务或可正式上线。下一有限工作是用已有实例/资源事实编制受控.NET任务所需的精确配置差异，不再请求重复的metadata权限、不新增云平台建设。本轮到此停止服务访问，只维护本计划；不改协作文件、助手报告、业务源码/测试或运行配置。
+
+### 本轮：有限清理授权与保留路径交接
+
+- 仅维护本计划中的R4/R5、存储验收行、M5和B-STORAGE；定点引用既有环境/证据，不重新盘点归档，不重复SQL metadata，不运行构建/测试/恢复或旧绿灯Gate，不改业务代码/配置。MAIN无在途构建/查询进程；协调会话仍是唯一清理执行者。
+- 提供上述九个保留路径及依赖，未确认任何废弃生成目录；MAIN本轮删除0文件/0字节，没有测量归档大小，不宣称清理完成或容量合规。后续需协调会话核实候选路径后推进，不把这份最小保留表视为表外删除许可。
+- 仅做文档UTF-8/LF/noBOM、尾随空白及git diff --check验证，显式仅提交本计划；保护文件不编辑/暂存。无新根、源码副本、助手、证书/服务/SQL/模型/计费/workflow操作。
+- 同一goal工具仍回读blocked；未创建目标、未伪称恢复或完成。这一历史状态不妨碍执行本次已授权文档交接；生产验收仍pending。
 
 ## 8. 不变量与索引
 
