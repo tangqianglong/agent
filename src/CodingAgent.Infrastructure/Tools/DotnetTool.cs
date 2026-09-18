@@ -564,7 +564,11 @@ public sealed class DotnetTool : IDotnetTool
             if (source is null) throw new IOException("codingagent.json exceeded the file byte limit.");
             cancellationToken.ThrowIfCancellationRequested();
             var configuration = JsonSerializer.Deserialize<CodingAgentQualityConfiguration>(
-                source.Content, new JsonSerializerOptions(JsonSerializerDefaults.Web))
+                source.Content, new JsonSerializerOptions(JsonSerializerDefaults.Web)
+                {
+                    // Reject repeated mapped members, including casing/escape aliases, before any dispatch.
+                    AllowDuplicateProperties = false
+                })
                 ?? throw new InvalidOperationException("codingagent.json 不能为空。");
             cancellationToken.ThrowIfCancellationRequested();
             if (configuration.RequiredGates is null)
