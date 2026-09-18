@@ -1,6 +1,6 @@
 # Agent 本机生产交付计划
 
-更新：2026-09-18 UTC；唯一交付索引。观察源码 e16c2951cba254096212c12d0dd9a8ac71c6e8e4，分支 codex/sql-fixture-cleanup-reliability。Docker资源准入有限修复已交付（第2.3节，修复前基线f7d7f06）；本次仅补齐M3本机制品验收差异及待授权方案（第3.4节），不修改业务代码、测试、workflow、运行配置或系统设置。
+更新：2026-09-18 UTC；唯一交付索引。观察源码 ee9ea0b27a1ff3697ddf93e7543e73ecd23d9eb7，分支 codex/sql-fixture-cleanup-reliability。Docker资源准入修复与M3方案已交付；本次仅完成固定SQL只读metadata查询的权限归属纠错与一次实际检查（第2.4/7节），不修改业务代码、测试、workflow、运行配置或系统设置。
 
 **repository/local contract passed; live production acceptance pending**
 
@@ -15,12 +15,13 @@
 - R3：旧“最终不留本地源码”与本机部署/活动开发有冲突，显式待澄清。建议解释为“保留一份活动源码与必要运行文件；版本历史放 GitHub，不制造各版本副本/备份”。本次不擅自认为旧要求已满足，也不删除 F:/kakou 或 .git；该保留问题不阻塞当前只读验证及计划修订。
 - R4：不碰用户/CRM；归档上限仍为十进制 10,000,000,000 字节。不得借运行目录分类把既有归档改名来规避上限。既有归档扫描/清理拒绝仍有效。
 - R5：本次不是新授权：不启用虚拟化、不安装软件、不改服务/防火墙/DNS/证书、不访问证书存储或生成 PFX、不建立 SQL 库/身份、不做模型真实调用、不复制源码或建立新输出根。不新建主任务，不新增/重启辅助 Agent。
+- R6：2026-09-18用户再次明确核心交付验收：现有Agent完成一次受控真实.NET开发任务，读项目→改代码→构建/测试→修复→审查→用户确认成果。原本地安全/持久化/恢复要求作为该真实任务的必要边界保留，不扩张为全部云平台建设或用更多静态清单替代用户确认。
 
 状态：LOCAL-PASSED=指定本地检查通过；PENDING=尚未完成；AUTH-BLOCKED=操作尚未获准；HISTORICAL/UNVERIFIED=历史或不足以支持当前状态；NOT-FIRST-DEPLOYMENT=不属于此次本机方案，不表示该平台验收通过。没有整体 ACCEPTED。
 
 此前 heartbeat 罗列的云平台现场要求在第4节逐项重映射；不能把“不适用首发”写成“通过”，也不删除相关源码、测试、策略或 workflow。现有强制检查的执行方式如需适配本机，先给精确差异与授权方案，不静默改变。
 
-## 2. 本机事实与本轮已执行证据
+## 2. 本机事实与分阶段实际执行证据
 
 ### 2.1 只读资源探测
 
@@ -29,7 +30,7 @@
 - Windows 11 专业版，10.0.26200，64位，20 个逻辑处理器；物理内存 34,138,931,200 字节（约31.79 GiB），采样空闲 10,313,183,232 字节（约9.61 GiB）。空闲值是瞬时采样，不是已获分配的额度。
 - F: 容量 193,367,576,576 字节，采样空闲 46,459,678,720 字节（约43.27 GiB）。这里只读卷统计，没有遍历归档；归档是否低于10GB仍 UNATTESTED。
 - 固件虚拟化能力字段为 true，HypervisorPresent=false。未证明 SLAT/全部 Hyper-V 功能就绪，也未启用组件或重启。
-- MSSQLSERVER 服务 Running/Auto，SQLCMD 已在 PATH。这不证明实例版本/edition、许可证、Agent专用库、TLS、TCP端口或权限可用；没有连接 SQL、读取用户数据库、操作 CRM 或更改服务。
+- 初始探测确认MSSQLSERVER服务Running/Auto、SQLCMD已在PATH，当时没有连接SQL。随后第2.4节的单次metadata查询确认版本16.0.1200.5、Express Edition (64-bit)、EngineEdition=4；不证明许可证/补丁适用性、Agent专用库、生产TLS、TCP端口、最小权限或容量可用。没有读取用户数据库、操作CRM或更改服务。
 - Docker 不在 PATH，两个标准 Docker Desktop 文件路径不存在；不冒充全盘搜索证明“绝对没有 Docker”。wsl --list --verbose exit1 的 UTF-16 原文明确“未安装适用于 Linux 的 Windows 子系统”；没有执行它提示的安装命令。
 - Git 与既有 .NET 工具可定位。验证仍使用原批准 .NET 10.0.400、Python 3.12、缓存/TEMP/ArtifactsPath，不切换 PATH 上另一 SDK。
 
@@ -84,6 +85,16 @@ NuGet direct/transitive audit：05:30:47.129754–05:30:47.338039首次子进程
 
 一手核对（HTTP200，只读、不执行文档命令）：Docker rootless tips https://docs.docker.com/engine/security/rootless/tips/ ，542132字节、SHA256=cea677073c753857b585ae5bcd3306cd74c26bfd2b5279466d9ddc455604c5f5；Moby Info类型 https://raw.githubusercontent.com/moby/moby/master/api/types/system/info.go ，5707字节、SHA256=1a56684bb26042b2db36b834d69776e2e9252ce8f0bd5e2e2714defb5f2253da。模板使用Go字段CPUCfsPeriod/CPUCfsQuota，输出JSON键保留CpuCfsPeriod/CpuCfsQuota。官方rootless约束是本次缺口的依据，**所有能力报告true也只是必要条件，不证明cgroup实际委派与硬限额生效**；M2仍需真实容器CPU/内存/swap/PID压力及隔离测试，失败保持Frozen。
 
+### 2.4 固定SQL元数据检查：权限归属纠错及一次实际执行
+
+用户要求核对第7节查询究竟受哪条明确拒绝约束，而非自动重开所有限制。核对当前可见用户原话、上级规则、F:/kakou/AGENTS.md及F:/kakou/docs/PARALLEL_COORDINATION.md后，没有找到禁止MAIN执行该固定SERVERPROPERTY只读查询的具体条款。AGENTS的ASSIST-B不得操作live services及协调文件:18的助手不得运行线上请求只约束辅助角色；不应套到MAIN。用户的部署限制针对计费、权限扩大、workflow变更、证书/PFX、安装/重启、建库、用户/CRM业务数据、删除/复制/新输出根等，仍全部有效。
+
+此前第7节将“没有单独逐条批准”写成查询必须等待的权限，是MAIN自行加设的门槛，不是已经证实的用户拒绝；据此连续三次报告阻塞并将goal标blocked的归属判断不准确，现明确纠正。结论并非“没有拒绝就一律授权”：用户既有本机交付及技术方案职责覆盖这一必要且有界的元数据前置检查，命令只读固定三个SERVERPROPERTY，不修改系统/数据库，不使用其他身份，也不读取业务数据。环境的approval_policy=never仅是工具执行规则，本身不授予业务权限。
+
+2026-09-18T06:04:23.855785–06:04:23.891152Z，使用第7节原定sqlcmd路径、原定参数/查询、现有Windows身份，经lpc:localhost连接master一次，**exit0、stderr0、无超时/输出溢出**。返回ProductVersion=16.0.1200.5；Edition=Express Edition (64-bit)；EngineEdition=4。stdout819字节，SHA256=5f6fb0125d7e7c52dd173588da35a32aa562d24fb3f03ebe966627049a41d5cc；执行文件SHA256=7220b526ab97b0a5b30ed7b09c497ab7fad39141090f8801d68691c38ff248da。
+
+只运行一次固定SELECT；连接/查询各5秒上限，外层15秒，stdout/stderr各16KiB有界内存捕获。没有重试、更换工具/身份/协议、提权、启用TCP、建库、配置变更、写-o日志或新输出根。结果只关闭“实例版本/版别未知”这项事实缺口及错误的逐命令审批阻塞，不能关闭SQL生产接受、M0整体、M2真实任务或任何其他现场Gate。goal工具核对仍为blocked；本次有实际进展不等于工具状态已恢复，也没有新建/替换目标。
+
 ## 3. 具体最小本地运行候选 L1（方案，尚未授权实施）
 
 **推荐一台本机 Linux 隔离运行虚拟机，而不是云平台/Kubernetes集群；Windows继续作为用户入口与现有SQL候选宿主。** VM内API/Worker采用分身份、分网络命名空间的systemd服务；只保留一个专用rootless沙箱Docker daemon，collector为独立服务。此为待适配核验的具体方案，不是已有一键部署脚本。虚拟机启用/创建必须另获批准，不声称原生Windows双进程已可直接上线，也不通过更换平台给历史Windows TLS问题洗绿。
@@ -96,7 +107,7 @@ NuGet direct/transitive audit：05:30:47.129754–05:30:47.338039首次子进程
 | --- | --- | --- |
 | Windows入口 | 本机浏览器/客户端→仅loopback的受限转发→VM内API；拟议宿主端口18080（API）/18443（operator），不是现已监听的端口 | 不开放公网或LAN；转发/防火墙均未创建；API credential与operator mTLS不可关闭，宿主TLS终止/回环威胁模型须在配置批准前确定 |
 | API与Worker | 同一VM内coding-agent-api/worker两个独立systemd服务，分别用非root专用身份及预建网络命名空间；同一批准构建版本分别 AgentHost__Role=Api、Worker，ASPNETCORE_ENVIRONMENT=Production | 两个角色内部都保持8080/8081；operator为8443。Program与AgentOperatorListenerSecurity默认ListenAnyIP，原生Windows同一网络空间并排启动会争用固定端口；不靠ASPNETCORE_URLS覆盖或改合同绕开。Worker和管理端口不映射到LAN |
-| SQL | 优先核验现有Windows MSSQLSERVER能否承载独立 CodingAgentLocal 数据库；未获准前不连接/建库/复用CRM身份 | jobs/events/conversations/journal/lease/fence/ledger仍SQL Server；API/Worker/operator/migration按既有角色分权；Encrypt、TrustServerCertificate=False、固定AppName/连接池/timeout等原合同保留；实例edition/兼容性、独立备份与资源隔离未确认 |
+| SQL | 现有Windows MSSQLSERVER单次metadata已确认16.0.1200.5 / Express Edition (64-bit)；能否承载独立CodingAgentLocal仍需适配与预算核验，不建库、不复用CRM身份 | jobs/events/conversations/journal/lease/fence/ledger仍SQL Server；API/Worker/operator/migration按既有角色分权；Encrypt、TrustServerCertificate=False、固定AppName/连接池/timeout等原合同保留；版本/edition已知，生产适用性、兼容性、独立备份与资源隔离未确认 |
 | 执行面 | VM内唯一专用rootless sandbox Docker daemon，独立sandboxd身份，不承载API/Worker/collector；Worker仅用明确TLS端点、固定daemon/证书pin；不挂原始docker.sock，不用DinD/privileged | 只给sandbox挂批准的任务工作区/受限cache，不挂F盘、用户/CRM、API凭据或私钥；daemon OS身份无权读控制面secret。Worker与daemon看到同一规范Linux工作区；映射UID/ACL、锁、rename及回收必须真验证，不用chmod777补通 |
 | 任务隔离 | 延续镜像digest固定、非root容器用户、只读root、network=none、capability/verb/路径白名单和审批；预恢复依赖也按原网络策略 | daemon控制能力仍视为高权限，不向sandbox暴露TLS私钥/2376；必须cgroup v2+systemd且cpu/memory/pids控制器实际委派并生效，拒绝资源限制被忽略。单VM仍共享内核，不冒充多租户强隔离或已通过边界测试 |
 | 签名与身份 | 使用仓库已支持的 DeveloperReceiptAuthentication.Provider=local-pem、固定公钥trust bundle与signed source/deployment binding；API使用现有scoped credentials | 不需要Azure Key Vault或云OIDC才能选local-pem；这与OCI发布签名不同。仍需批准的密钥路径/ACL/轮换，不创建密钥，不写入git或聊天，不伪造expected摘要 |
@@ -119,9 +130,9 @@ NuGet direct/transitive audit：05:30:47.129754–05:30:47.338039首次子进程
 - Windows版本/固件字段仅支持进入虚拟化适配核验，不能证明已可启动VM。Microsoft Hyper-V官方硬件要求页已只读获取（HTTP200，55766字节，SHA256=e01543b0fd1ea29280929fb92ab9a97e33e487351b0725bc3495efe9c1673cee）；其中Windows 11 Pro适用不等于本机SLAT/组件/容量已验收。参考入口：https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/host-hardware-requirements 。首轮Docker请求未得到正文；收口复核已获取Docker官方dockerd参考（HTTP200，663884字节，SHA256=965b899ce83f6acfb8c6c80ff2c05a8a1188d7843e04e6d1ee22f36d51dfc13a），据此排除同宿主多daemon首发建议。
 - 一手支持性参考（2026-09-18读取，只证明机制文档，不证明本机适配通过）：https://docs.docker.com/reference/cli/dockerd/ 的Run multiple daemons；https://docs.docker.com/engine/security/rootless/ 及 https://docs.docker.com/engine/security/rootless/tips/ 的TLS端点/资源限制；systemd官方源 https://raw.githubusercontent.com/systemd/systemd/main/man/systemd.exec.xml 的NetworkNamespacePath。rootless的CPU/内存/PID限制需要cgroup v2/systemd及控制器委派，不能以默认支持作假设；未执行文档中的任何安装/修改/删除命令。
 
-### 3.3 获准后实施顺序（本轮全部未执行）
+### 3.3 实施顺序（只读metadata已执行，其余配置/部署未实施）
 
-1. 确认现有SQL的版别/支持性及Agent专用库、身份、磁盘与恢复预算；明确VM资源和本地运行根。**先进行第7节单条只读metadata查询审批，不把它扩为建库授权。**
+1. 现有SQL版本/版别已由第2.4节固定metadata检查确认，不再等待该查询的重复批准。后续形成针对该实例的专库/身份/容量/恢复精确配置提案，结合既定VM资源和运行根给出变更边界；本次不继续访问SQL，不把元数据检查扩为建库或配置授权。
 2. 单独批准Hyper-V组件/可能的重启、受限虚拟网络、VM与运行根；不把WSL/Docker Desktop安装列为隐藏步骤。虚拟化层适配与资源验证失败则停，不自动换产品或启用云。
 3. 给出API/Worker/SQL/collector/daemon全部精确配置差异、本机DNS/端口/ACL方案及所需证书动作，逐项获准；现有代码默认Production文件是需填写的fail-closed模板，不是可直接启动的完整配置。
 4. 在批准环境运行原锁定依赖恢复、构建、完整.NET/Python与真实SQL/Docker验收；原workflow保持不动。本地执行迁移矩阵必须先审阅，禁止把九个静态脚本当全套或扩大排除。
@@ -151,7 +162,7 @@ NuGet direct/transitive audit：05:30:47.129754–05:30:47.338039首次子进程
 
 新增registry、两个隔离builder及证据所需空间尚未测得；第3.2节28GiB只是起步运行预算，**没有证明包含构建缓存/分发副本**。不能自动扩容、另建输出根或利用版本槽绕过归档10GB。正式配置申请必须给出逐目录预算及可用空间证据；只复用当前checkout/工具，任何候选制品输出位置须先批准，不生成源码副本。
 
-**最小变更授权草案（尚未请求执行）：** 允许MAIN仅在仓库新增独立local-native-v1验收入口、schema与冻结负例/正例测试；保留所有既有workflow、发布Gate、默认拒绝与Replay合同，不执行build/publish/install/sign或修改本机配置。入口的严格绑定、独立信任、负例拒绝及原合同回归先由本地测试证明，再单独申请受保护验真环境/公钥记录与实机试跑。该授权不能扩大为放行无签名包、跳过旧失败或自动接受现有缓存。当前没有收到这项批准，**不开始实现替代发布链**；下一优先环境动作仍是第7节已限定的SQL只读metadata，不重复询问部署平台。
+**最小变更授权草案（尚未请求执行）：** 允许MAIN仅在仓库新增独立local-native-v1验收入口、schema与冻结负例/正例测试；保留所有既有workflow、发布Gate、默认拒绝与Replay合同，不执行build/publish/install/sign或修改本机配置。入口的严格绑定、独立信任、负例拒绝及原合同回归先由本地测试证明，再单独申请受保护验真环境/公钥记录与实机试跑。该授权不能扩大为放行无签名包、跳过旧失败或自动接受现有缓存。当前没有收到这项批准，**不开始实现替代发布链**；第7节固定SQL元数据检查现已一次完成；下一步围绕已有实例事实与受控.NET任务形成必要配置差异，不重复询问部署平台或扩大云发布建设。
 
 核对记录：Dockerfile SHA256=f5f9f131aca9479e1247b192e262121c56487f42c1f38f4822e3d7794e468431；release-image.yml=9d9df8479af0833c45a8791b9e07430604e261f182cc6f5899a4bc7afe4d7064；writer身份实现=48b4dc05a8af6aeee248a5024502f5d9f61b9971b76acb8fa0da5efa133e9ec0。读取官方.NET deployment说明和仓库现用cosign v3.1.3的sign-blob/verify-blob文档仅证明工具机制，不证明本机信任链成立；HTTP200，文档SHA256依次为3ad80a94270d4c4455dee24969a840bac042aabf7b8bae3241c18876b4d71cdd、f9da9619db8e310a6ce890311537e4952bbacea86e43cdf0f7005c080e16dd52、8cbce9529bb345eceb73867765907d6dda34e1f6b2ffd599e90fd4aa9e277ab7。官方入口：https://learn.microsoft.com/en-us/dotnet/core/deploying/ ，https://raw.githubusercontent.com/sigstore/cosign/v3.1.3/doc/cosign_sign-blob.md ，https://raw.githubusercontent.com/sigstore/cosign/v3.1.3/doc/cosign_verify-blob.md 。
 
@@ -178,7 +189,7 @@ NuGet direct/transitive audit：05:30:47.129754–05:30:47.338039首次子进程
 
 | ID/优先级 | 可交付结果与精确关闭条件 | 当前状态/下一动作/责任 | 条件工时与不确定性 |
 | --- | --- | --- | --- |
-| M0/P0 | 本机拓扑与资源/身份/存储配置可执行；不再待选云平台 | 首发本机已确认，L1建议与只读资源证据已形成；MAIN先请求SQL实例单条只读metadata授权，然后给配置差异；用户批准资源与变更而不是选云 | metadata获准后15-30分钟核验；VM/SQL支持性与可分配内存未知 |
+| M0/P0 | 本机拓扑与资源/身份/存储配置可执行；不再待选云平台 | 版本/版别子项LOCAL-PASSED：第2.4节一次只读查询成功，错误的逐命令审批门槛已纠正；整体仍PENDING。MAIN下一步按已知Express实例和受控.NET任务形成必要配置差异，不部署/建库 | metadata检查已完成；配置提案约30-60分钟，资源/实例生产适用性与容量未确认，实施另批 |
 | M1a/P0 | 候选SHA完成保持原断言/身份的本地完整构建、测试、审计/扫描；真SQL/Docker零未解释skip | LOCAL-PASSED：第2.2节45配置检查、第2.3节资源准入RED/GREEN、受影响264/61及原11108选定回归、缓存audit；完整本地执行方式仍需精确方案，不改workflow、不等账单恢复 | 前提齐全后运行时长待测；不从45/11108外推 |
 | M1b/P0 | Windows历史20逐项原样复现与产品/环境归属，冻结RED最小修复同一GREEN；8个旧skip有原始身份/原因 | AUTH-BLOCKED仅受限PFX/store步骤，其他本地安全步骤继续；MAIN不换工具绕过 | 获准且环境就绪后30-60分钟首轮归属，修复未知 |
 | M2/P0 | 本机真实Agent任务+审批/拒绝/取消/隔离build-test-提交，跨进程重启恢复及SQL一致性 | PENDING；按第3节冻结上线顺序，需受保护配置与部署/任务授权 | 环境齐备后1-2工作日首次验收，缺陷另计 |
@@ -235,26 +246,26 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 
 此前关闭的lease预算/定时器/fenced持久化、source-lease调度、strict-json worker、OTLP/model-catalog monotonic、浏览器deadline、Windows TLS私有存储/PFX、operator SQL revocation、auditvalidator等范围未因新拓扑事实重开。没有新助手、source copy、输出根、系统设置或权限变更。
 
-## 7. 本次执行回执与下一单步骤
+## 7. 既有回执与本次权限核对结果
 
 - 本机首发/GitHub版本管理事实已进入第3–5节具体拓扑、资源和验收映射；未创建主任务或新增/重启助手，不重复助手静态盘点。
-- 同一goal当前真实回读active，thread 01a00e63-580f-7010-b0d6-68cf861c34d3；新事实后已完成具体修复与验证，不沿用旧blocked计数，也未将目标标为complete。不能以未经授权的SQL子项阻塞代替整个目标状态判断。
+- 前轮修复/计划提交时goal曾为active；随后MAIN把自行加设的SQL逐命令审批门槛误作明确授权阻塞，连续三次核查后将同一goal标blocked。第2.4节已纠正归属并推进一次实际查询；本次工具仍回读blocked，未伪称恢复、未新建目标、未宣称complete。thread仍为01a00e63-580f-7010-b0d6-68cf861c34d3。
 - 上个有限修复只推进资源准入缺口，证据见第2.3节。已落实最小生产修复和测试，不把方案、静态清单或模拟测试计作现场部署通过。未连接SQL、安装VM/Docker、修改网络/服务/证书、读取secret、调用付费模型、扫描/清理磁盘或创建输出根。
 - 上个资源准入修复轮：2026-09-18T05:35:06.977372–05:35:09.375728Z，九项静态Gate全部exit0/stderr0：文本卫生、SDK身份、NuGet恢复边界、production-validation shell、release shell、Replay、release生产Gate、Kubernetes、Azure verifier；git diff --check亦exit0。沿用既有Python3.12 -B -W error -X utf8及批准环境。最终文本卫生1761文件通过；不是完整CI或云/真实运行验收。
 - 保护回读：两份助手报告及五个未跟踪文件SHA256均与交接一致；A=d6e647012efe29ed5632a33ef48f3a470995bd0f8c83f46bb47d8c99e8722fd7、B=6a5a57af36ebade33a6c62bd7ff26b8a064522bcad656ebf551619c21114d210，未变更。
 - e16c295已仅提交4份生产文件、6份测试文件和两份相关文档；05:36:21.8155105Z普通push完成，05:36:23.3592007Z独立远端回读一致。协调文件、助手报告和继承未跟踪文件未改未提交。workflow、Replay、NuGet策略与依赖没有变更；未知云CI保持UNVERIFIED，不轮询旧计费阻塞。
-- 本次续跑前一轮归类为progress，不是verified wait；当前没有待等待的live进程句柄。本次只读确认原生包/OCI信任差异并修订第3.4节，修正第4节过时的回归摘要，不实施新增发布profile或系统配置。业务/测试/依赖未变，不重复重构建或把旧结果伪装成新执行；第2.3节缓存NuGet审计作为历史证据保留，本次没有执行新的漏洞审计，fresh审计仍待环境批准。此次只显式提交本计划。
-- 本次计划修订验证：2026-09-18T05:46:19.842687–05:46:22.207527Z，上述九项静态Gate全部exit0、stderr0；文本卫生覆盖1761文件，NuGet恢复边界核对23项目/23锁文件，Replay/既有release/平台合同均未改。05:46:22.233315Z，git diff --check exit0、无输出。运行前后七份保护文件SHA256均与交接一致，暂存区为空且唯一tracked差异为本计划；无构建、.NET测试、SQL/Docker/签名/部署执行，也未写新证据文件或输出根。记录本回执后再验证最终文本与diff，随后仅普通commit/push并独立回读远端SHA，不查询Actions账户。
+- 前轮M3计划修订：续跑前一轮归类为progress，不是verified wait；当时没有待等待的live进程句柄。只读确认原生包/OCI信任差异并修订第3.4节，修正第4节过时的回归摘要，不实施新增发布profile或系统配置。业务/测试/依赖未变，不重复重构建或把旧结果伪装成新执行；第2.3节缓存NuGet审计作为历史证据保留，本次没有执行新的漏洞审计，fresh审计仍待环境批准。此次只显式提交本计划。
+- 前轮M3计划修订验证：2026-09-18T05:46:19.842687–05:46:22.207527Z，上述九项静态Gate全部exit0、stderr0；文本卫生覆盖1761文件，NuGet恢复边界核对23项目/23锁文件，Replay/既有release/平台合同均未改。05:46:22.233315Z，git diff --check exit0、无输出。运行前后七份保护文件SHA256均与交接一致，暂存区为空且唯一tracked差异为本计划；无构建、.NET测试、SQL/Docker/签名/部署执行，也未写新证据文件或输出根。记录本回执后再验证最终文本与diff，随后仅普通commit/push并独立回读远端SHA，不查询Actions账户。
 
-**下一单步骤：验证现有SQL实例能否作为本机独立持久化宿主，而不是再问部署平台。** 现有授权内已完成配置合同检查及Docker资源准入修复，下一决定性环境步骤仍缺**此前提出、尚未收到批准的单条SQL只读metadata权限**。先确认版别，再讨论建库/资源；自动续跑、方案接收或测试通过都不是SQL授权。
+**本次决定性步骤已执行：纠正固定SQL metadata查询的权限归属，并一次读取实例版本/版别。** 未找到针对MAIN该查询的明确禁令；之前“尚未单独批准”不能构成用户拒绝，第2.4节记录核对依据及实际结果。不是把自动续跑或工具宽权限视为新增授权，也不放开PFX/证书存储、安装、重启、建库、业务数据、删除、计费或workflow变更。
 
-拟请求允许使用现有Windows身份经本机shared-memory连接 master，5秒连接/查询限时，只运行：
+实际使用现有Windows身份经本机shared-memory连接master，5秒连接/查询限时，仅执行一次原定命令：
 
     & 'C:\Program Files\Microsoft SQL Server\Client SDK\ODBC\170\Tools\Binn\SQLCMD.EXE' -X1 -x -S lpc:localhost -E -d master -l 5 -t 5 -b -Q "SET NOCOUNT ON; SELECT CONVERT(nvarchar(128), SERVERPROPERTY('ProductVersion')) AS ProductVersion, CONVERT(nvarchar(128), SERVERPROPERTY('Edition')) AS Edition, CONVERT(int, SERVERPROPERTY('EngineEdition')) AS EngineEdition;"
 
-该命令**本轮未执行**；固定已定位的ODBC sqlcmd绝对路径，-X1禁用启动脚本/不安全命令并遇到禁用项报错退出，-x禁用脚本变量替换；不执行SQLCMDINI或从环境引入额外脚本。不读用户/CRM数据库，不枚举业务表、不修改SQL、不索取凭据。只捕获有界内存stdout/stderr，不写-o日志/新输出根。参考微软官方sqlcmd说明：https://learn.microsoft.com/en-us/sql/tools/sqlcmd/sqlcmd-utility 。shared-memory metadata不是生产TLS连通证明；若连接不可用就记录失败，不启用协议/改权限/改连接方式重试。只有这条授权到位才做此步；后续Hyper-V/重启/运行根、数据库创建、证书、模型调用与部署分别给精确配置和单独授权，不把只读许可扩成一揽子实施许可。
+该命令**本轮已执行且exit0**，精确结果及时间见第2.4节。固定ODBC sqlcmd绝对路径，-X1/-x保留，没有启动额外脚本、读取SQLCMDINI内容、读取用户/CRM数据库、枚举业务表、修改SQL或索取凭据；输出只在有界内存和本会话中，未生成日志根。参考微软官方sqlcmd说明：https://learn.microsoft.com/en-us/sql/tools/sqlcmd/sqlcmd-utility 。shared-memory metadata不是生产TLS连通证明；不再重复这项查询。后续Hyper-V/重启/运行根、数据库创建、证书、模型调用与部署仍须按具体操作判断授权并提交精确差异，不以本次只读检查扩成一揽子实施许可。
 
-本次关闭的是M3方案差异不明确的问题，不是M3验收本身；资源能力准入的代码/测试修复是第2.3节已交付的前一轮成果。没有宣称Agent已部署或可正式上线。下一环境动作只等待上述单条SQL只读metadata授权；后续部署权限仍分别审批，不把自动续跑当作授权。所有下一步均沿用现有checkout/工具与保护边界。
+本次实际关闭的是SQL版本/版别事实缺口，并纠正错误的权限阻塞归属；M3仅方案完成，资源能力准入代码/测试是第2.3节前轮成果。没有宣称Agent已部署、完成真实.NET任务或可正式上线。下一有限工作是用已有实例/资源事实编制受控.NET任务所需的精确配置差异，不再请求重复的metadata权限、不新增云平台建设。本轮到此停止服务访问，只维护本计划；不改协作文件、助手报告、业务源码/测试或运行配置。
 
 ## 8. 不变量与索引
 
