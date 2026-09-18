@@ -38,6 +38,58 @@ public sealed class SqlServerConnectionStringProductionPolicyTests
     }
 
     [Theory]
+    [InlineData(AgentHostRole.Api)]
+    [InlineData(AgentHostRole.Worker)]
+    public void ValidateConfiguration_AcceptsBoundedLocalProfiles(AgentHostRole role)
+    {
+        // Configuration-only: no DNS, SQL connection, certificate or host startup.
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(CreateBoundedLocalProfiles(role))
+            .Build();
+        var policy = new SqlServerConnectionStringProductionPolicy(configuration, role, isProduction: true);
+
+        policy.ValidateConfiguration();
+    }
+
+    [Theory]
+    [InlineData(AgentHostRole.Api, AgentHostRole.Worker, "CodingAgent.Api")]
+    [InlineData(AgentHostRole.Worker, AgentHostRole.Api, "CodingAgent.Worker")]
+    public void ValidateConfiguration_RejectsSwappedLocalRuntimeProfiles(
+        AgentHostRole role,
+        AgentHostRole otherRole,
+        string expectedApplicationName)
+    {
+        var values = CreateBoundedLocalProfiles(role);
+        values["ConnectionStrings:CodingAgent"] =
+            CreateBoundedLocalProfiles(otherRole)["ConnectionStrings:CodingAgent"];
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+        var policy = new SqlServerConnectionStringProductionPolicy(configuration, role, isProduction: true);
+
+        var exception = Assert.Throws<OptionsValidationException>(policy.ValidateConfiguration);
+
+        Assert.Collection(exception.Failures, failure => Assert.Equal(
+            $"Production ConnectionStrings:CodingAgent requires Application Name={expectedApplicationName}.",
+            failure));
+        Assert.DoesNotContain("agent-sql.internal.invalid", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("local-profile-test-only", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ValidateConfiguration_LocalApiStillRequiresSeparateCommandApprovalProfile()
+    {
+        var values = CreateBoundedLocalProfiles(AgentHostRole.Api);
+        values.Remove("ConnectionStrings:CodingAgentCommandApprovalOperator");
+        var configuration = new ConfigurationBuilder().AddInMemoryCollection(values).Build();
+        var policy = new SqlServerConnectionStringProductionPolicy(
+            configuration, AgentHostRole.Api, isProduction: true);
+
+        var exception = Assert.Throws<OptionsValidationException>(policy.ValidateConfiguration);
+
+        Assert.Collection(exception.Failures, failure => Assert.Equal(
+            "Production requires ConnectionStrings:CodingAgentCommandApprovalOperator.", failure));
+    }
+
+    [Theory]
     [InlineData("Encrypt", "False", "requires Encrypt")]
     [InlineData("TrustServerCertificate", "True", "TrustServerCertificate=False")]
     [InlineData("Connect Timeout", "0", "Connect Timeout between")]
@@ -176,5 +228,39 @@ public sealed class SqlServerConnectionStringProductionPolicyTests
             isProduction: false);
 
         policy.ValidateConfiguration();
+    }
+
+    private static Dictionary<string, string?> CreateBoundedLocalProfiles(AgentHostRole role)
+    {
+        var (userId, applicationName) = role switch
+        {
+            AgentHostRole.Api => ("coding_agent_local_api", "CodingAgent.Api"),
+            AgentHostRole.Worker => ("coding_agent_local_worker", "CodingAgent.Worker"),
+            _ => throw new ArgumentOutOfRangeException(nameof(role))
+        };
+        var values = new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:CodingAgent"] = CreateBoundedLocalProfile(userId, applicationName)
+        };
+        if (role == AgentHostRole.Api)
+        {
+            values["ConnectionStrings:CodingAgentCommandApprovalOperator"] = CreateBoundedLocalProfile(
+                "coding_agent_local_command_approval", "CodingAgent.CommandApprovalOperator");
+        }
+
+        return values;
+    }
+
+    private static string CreateBoundedLocalProfile(string userId, string applicationName)
+    {
+        // Reserved hostname and dummy credentials are not a deployable connection string.
+        const string profile =
+            "Server=tcp:agent-sql.internal.invalid,14330;Database=CodingAgentLocal;" +
+            "Password=local-profile-test-only;Encrypt=True;TrustServerCertificate=False;" +
+            "Connect Timeout=5;Connect Retry Count=0;MultiSubnetFailover=True;ApplicationIntent=ReadWrite;" +
+            "Pooling=True;Min Pool Size=0;Max Pool Size=16;Load Balance Timeout=300;" +
+            "Multiple Active Result Sets=False;Enlist=False;Persist Security Info=False;";
+        // Keep the explicit keyword spellings required by the production contract.
+        return profile + $"User Id={userId};Application Name={applicationName};";
     }
 }
