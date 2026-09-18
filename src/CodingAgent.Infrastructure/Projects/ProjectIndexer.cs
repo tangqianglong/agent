@@ -38,6 +38,7 @@ public sealed class ProjectIndexer : IProjectIndexer
     public async Task<ProjectIndex> BuildIndexAsync(string projectPath, CancellationToken cancellationToken)
     {
         var index = new ProjectIndex { ProjectPath = SafePathGuard.ValidateExistingDirectory(projectPath) };
+        SensitiveFilePolicy.EnsureProjectRootAllowedForModelRead(index.ProjectPath);
         var totalCharacters = 0;
         foreach (var file in EnumerateFiles(index.ProjectPath, cancellationToken))
         {

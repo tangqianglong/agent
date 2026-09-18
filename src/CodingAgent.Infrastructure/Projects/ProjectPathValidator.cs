@@ -22,6 +22,7 @@ public sealed class ProjectPathValidator(AgentSecurityOptions options) : IProjec
         if (allowedRoot is null)
             throw new UnauthorizedAccessException($"项目路径不在允许的工作区根目录中：{normalized}");
 
+        SensitiveFilePolicy.EnsureProjectRootAllowedForModelRead(normalized);
         var validatedAllowedRoot = SafePathGuard.ValidateExistingDirectory(allowedRoot);
         SafePathGuard.EnsureContainedPath(validatedAllowedRoot, normalized, targetMustExist: true);
         return SafePathGuard.ValidateExistingDirectory(normalized);

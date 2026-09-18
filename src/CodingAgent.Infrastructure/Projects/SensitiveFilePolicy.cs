@@ -43,6 +43,18 @@ internal static class SensitiveFilePolicy
     private static readonly IReadOnlySet<string> SensitiveDirectoryNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     { ".git", ".aws", ".azure", ".gcloud", ".kube", ".docker", ".oci", ".secrets", ".credentials", "secrets", "credentials" };
 
+    public static void EnsureProjectRootAllowedForModelRead(string projectRoot)
+    {
+        // Relative file rules lose their reserved ancestor when callers rebase the project.
+        // Check the full lexical ancestry, including ancestors above the workspace allowlist.
+        for (var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(projectRoot));
+             directory is not null; directory = Path.GetDirectoryName(directory))
+        {
+            if (SensitiveDirectoryNames.Contains(Path.GetFileName(directory)))
+                throw new UnauthorizedAccessException("Project root is inside a reserved metadata or credential directory.");
+        }
+    }
+
     public static bool IsSensitive(string projectRoot, string fullPath)
     {
         var normalizedRoot = Path.GetFullPath(projectRoot);
