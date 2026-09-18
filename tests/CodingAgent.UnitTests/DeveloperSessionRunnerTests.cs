@@ -3138,7 +3138,7 @@ public sealed partial class DeveloperSessionRunnerTests
                 }
             }
             DeveloperCommandVerificationReceipt? commandVerification = null;
-            if (action is BuildAction or TestAction &&
+            if (success && action is (BuildAction or TestAction) &&
                 command is not null &&
                 commandOperation is not null &&
                 !string.IsNullOrWhiteSpace(session.DurableIdentitySha256))

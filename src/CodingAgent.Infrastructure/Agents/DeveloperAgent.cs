@@ -938,6 +938,17 @@ Only a scheduler-issued command receipt with Succeeded status, exit code 0, and 
             throw new DeveloperSessionStepIntegrityException(
                 $"Developer round {completion.RoundNo} is not contiguous with the reconstructed cursor.");
 
+        // Reject structurally impossible verification before replaying any journal mutation.
+        // Snapshot-coherence checks still run after reconstruction; failure/receipt
+        // incompatibility needs no workspace and must not wait for that second pass.
+        if (finishVerificationPolicy is
+                FinishVerificationPolicy.WorkspaceSnapshotCoherentAfterLatestMutationV5 or
+                FinishVerificationPolicy.AuthenticatedWorkspaceSnapshotCoherentAfterLatestMutationV6 &&
+            action is BuildAction or TestAction &&
+            !observation.Success && observation.CommandVerification is not null)
+            throw new DeveloperSessionStepIntegrityException(
+                $"Failed Developer command round {completion.RoundNo} unexpectedly contains a verification receipt.");
+
         var expectedDurableRepeated = string.Equals(
             completion.ActionPayload,
             previousDurableActionPayload,
