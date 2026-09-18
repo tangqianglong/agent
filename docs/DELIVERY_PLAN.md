@@ -1,6 +1,6 @@
 # Agent 本机生产交付计划
 
-更新：2026-09-18；唯一交付索引。本次执行源码基线 fac0ebbc68e4037feb9ab2704c723287d37d48a8，分支 codex/sql-fixture-cleanup-reliability。用户已明确“允许”第2.5节当前输出目录及2GiB预算；MAIN已核实同一持续Goal为active（updatedAt=1789722371），不再沿用输出授权blocked结论。北京时间17:09:40–17:10:15已实际完成锁定恢复、Release构建及原32项资源准入回归，全部exit0；构建0警告/0错误，测试32 passed/0 failed/0 skipped。当前输出194,877,381字节（约185.85MiB），没有恢复归档、安装软件或扩容。精确证据及范围见第2.6节；完整回归和真实Agent任务仍未验收。
+更新：2026-09-18；唯一交付索引。当前验证基线2afa2333333a415b10bf6825ad9064cf871626dc；Unit构建基线fac0ebbc68e4037feb9ab2704c723287d37d48a8，两者仅本计划不同，分支codex/sql-fixture-cleanup-reliability。同一持续Goal实查active（updatedAt=1789724049），没有新建/替换目标。北京时间17:20:51–17:31:33已完成19项目Integration图locked restore/Release build、原61项入口集成回归、全23项目direct/transitive漏洞审计及原264项受影响Unit回归；全部exit0、构建0警告/错误、测试无失败/跳过。32项首轮复现包含在264内，不能重复计数。当前输出565,900,795字节（约539.69MiB），继续使用已批准的单一当前目录及2GiB预算，无归档恢复、安装或扩容。第2.7节仅关闭同一资源准入修复的受影响回归与当前审计；完整回归和真实Agent任务仍未验收。
 
 **repository/local contract passed; live production acceptance pending**
 
@@ -19,7 +19,7 @@
 
 - R7：2026-09-18最新用户原话：“好了，现在kakou-agent-generated-archive-20260902已经删除了，继续开始任务吧”。协调者报告 F:/kakou-agent-generated-archive-20260902 的os.path.lexists=False；MAIN不重复遍历或恢复该根。原主线/原目标继续，不新建目标、助手、会话、源码副本；不安装软件或改SDK pin/锁文件。只复用已查实的常规SDK/共享依赖，新增当前工作输出位置须先明确小预算并获准，不能捆绑28GiB运行设施或恢复历史轮次。约16:24北京时间协调者恢复同一持续Goal，MAIN随后get_goal已实查active；此前SQL blocked及三次计数不计入本次续跑。16:33曾因输出目录边界标blocked；后续预算源码阶段17:03曾再标blocked。当前用户已明确批准R8范围，工具回读active；历史计数及未批准结论不再作为本轮阻塞。
 
-- R8：2026-09-18用户针对唯一当前输出提案明确回复“允许”。仅创建/使用 F:/kakou/artifacts/current 及第2.5节五个角色目录，2GiB总预算、1.5GiB停止线、不自动扩容，执行当前locked restore → Release build → 原32项资源准入回归。此授权已实际使用，不再重复索取；不包含28GiB运行设施、额外输出根、安装/证书/系统/SQL/模型配置、删除或旧归档恢复。
+- R8：2026-09-18用户针对唯一当前输出提案明确回复“允许”。仅创建/使用 F:/kakou/artifacts/current 及第2.5节五个角色目录，2GiB总预算、1.5GiB停止线、不自动扩容；首次已执行locked restore → Release build → 原32项资源准入回归。同一继续开发请求下，同一修复的后续非现场受影响验证沿用该根与预算，第2.7节已执行61/264与23项目audit，不另加逐命令审批门槛；这不是完整套件/现场副作用的一揽子放行。此目录授权不再重复索取；不包含28GiB运行设施、额外输出根、安装/证书/系统/SQL/模型配置、删除或旧归档恢复。
 
 状态：LOCAL-PASSED=指定本地检查通过；PENDING=尚未完成；AUTH-BLOCKED=操作尚未获准；HISTORICAL/UNVERIFIED=历史或不足以支持当前状态；NOT-FIRST-DEPLOYMENT=不属于此次本机方案，不表示该平台验收通过。没有整体 ACCEPTED。
 
@@ -161,7 +161,29 @@ $common = @('-p:ArtifactsPath=F:/kakou/artifacts/current/build', '-p:UseSharedCo
 - 写入最小校验摘要后最后一次完整读数：总194,877,381字节，build=194,124,911，evidence=78,622，nuget-http=673,848，home/tmp=0；848文件/1092项，低于1,610,612,736停止线和每角色额度。这是逻辑文件大小采样，不是物理占用/释放空间/硬配额。
 - F:/kakou/artifacts/current/evidence/resource-admission-verification.json保存命令证据及12份assets的SHA256，文件6130字节、SHA256=ead583159ef9deab14501f6cdd720f404d334b60f07dfa20f035d4fd2676e8f3。当前最小输出仍用于后续同源验证，予以保留；没有宣布可删目录，本轮删除0。五个继承未跟踪文件及两份助手报告7/7哈希未变，未暂存它们。
 
-只关闭“当前SDK/共享包可以完成真实锁定恢复/Release构建，以及原32项资源准入合同在新输出中重跑通过”。旧受影响264/61、11108选定回归仍仅有历史摘要；本次没有重跑它们、全套回归、Windows TLS/PFX、SQL/Docker现场、模型调用或Agent受控真实任务。workflow、SDK pin、锁文件、Replay tuple未改，GitHub云端CI未查询/未执行，不用本地绿灯洗掉其历史状态。
+本小节首次检查点只关闭“当前SDK/共享包可以完成真实锁定恢复/Release构建，以及原32项资源准入合同在新输出中重跑通过”。当时264/61、11108选定回归仍仅有历史摘要；后续264/61及全23项目audit的当前执行见第2.7节，不倒改本次32项记录。两阶段均没有执行全套回归、Windows TLS/PFX、SQL/Docker现场、模型调用或Agent受控真实任务。workflow、SDK pin、锁文件、Replay tuple未改，GitHub云端CI未查询/未执行，不用本地绿灯洗掉其历史状态。
+
+### 2.7 同一修复的受影响回归与23项目审计（LOCAL-PASSED，仅该范围）
+
+沿用已批准的当前根、五角色预算、现有SDK/共享包及第2.6节进程级环境；没有新增副本、输出根或安装。执行前定点复核原两个Integration类及初始化/发现逻辑、四类Unit选择器的真实副作用，再原样使用第2.3节选择器；未调整断言、排除、deadline或Replay。Unit复用第2.6节构建；Integration当前重构建。两个构建基线仅DELIVERY_PLAN不同，但不能因此冒充单一不可变生产制品或完整套件通过。
+
+| 实际步骤（2026-09-18 UTC） | 结果 | 当前证据前缀（均位于 F:/kakou/artifacts/current/evidence） |
+| --- | --- | --- |
+| Integration图locked restore；09:20:51.051–09:20:52.594 | exit0；19项目，11还原/8已最新；1.541秒 | admission-integration-restore.json及同名stdout/stderr.log |
+| 同一图Release/no-restore；09:20:52.661–09:21:52.280 | exit0；0警告/0错误；59.618秒 | admission-integration-build.json及同名stdout/stderr.log |
+| 原61项入口Integration；09:21:52.355–09:22:14.613 | 61 passed/0 failed/0 skipped；22.258秒外层，测试报告15秒；health=11、worker=50 | admission-integration-61.json、stdout/stderr.log、.trx |
+| solution全部23项目漏洞audit；09:23:24.072–09:23:26.905 | exit0/stderr0；精确23项目；0 reported vulnerable packages；2.830秒 | nuget-audit-23.json、nuget-audit-23.stdout.json及stderr.log |
+| 原264项受影响Unit；09:31:23.221–09:31:33.175 | 264 passed/0 failed/0 skipped；9.952秒外层，测试报告7秒；no-build/no-restore | resource-affected-unit-264.json、stdout/stderr.log、.trx |
+
+- 精确argv在各步骤json内，ArtifactsPath始终 F:/kakou/artifacts/current/build；Integration恢复/构建的策略与第2.6节相同。audit实际命令为 C:/Program Files/dotnet/dotnet.exe list F:/kakou/CodingAgent.slnx package --vulnerable --include-transitive --format json --no-restore，进程级ArtifactsPath/Configuration=Release指向当前输出，不使用已删除归档。
+- 独立解析全部TRX：61身份SHA256=1cba1c33c80b01362ff0137302faeb7e0449e5fa7a00266168454140bc01fab8，264身份=b21f2d16cf384de378a8836c02315bcacf4e18ed6268642cde2a60d128c2df01，均匹配第2.3节保存的历史摘要。规范化为UTF-8编码的排序testName逐行连接、无末尾换行；不是按计数猜测。原32身份也匹配且逐项包含在264内，本次受影响集合共325个不同用例，不报357项覆盖。历史归档原件仍不可用。
+- 当前61 TRX SHA256=00ba53e99796dba664b01d7b112e00d7f6989c44454e8ebc98732b60634d674b；264 TRX=592df6308da5075f4ac25cc092394775598502f3e7b577efff8488c0e0b46560。两选择器SHA256仍分别为8cc7d951cbebe60703f38e59f70c2196017d7e02a2bc0e5f1bdde7709905c294、76d4cfb60f39cf412eb24b43d07c283e600a06bf9b5f820c2c1e3154c68f54a5。
+- 23份当前assets逐份lockedMode=true、audit=true/all/low、warnings-as-errors及NU1900–NU1905完整，logs为空；前12份资产哈希未被Integration恢复改动，全部23份在audit前后未变。审计JSON项目集合与solution精确相同，只有nuget.org源；stdout5609字节、SHA256=65c46f3d83598c75c893bf85423c063f39ac4ec258777eb661265bbc8356771a。该字节摘要虽与历史all-clear相同，但这是本次真实新执行，不是引用旧结果。复用首轮空缓存取回的漏洞索引（@updated=2026-09-17T23:30:27.3920932Z），不声称本步骤再次独立刷新网络源或重新验真全部已提取包签名。
+- 发现阶段ArchiveSymbolicLinkTheoryAttribute会在批准tmp创建GUID scratch/link、探测能力并清理自身fixture；Unit现有fixture也使用批准scratch生命周期，其中一条假证据用例启动powershell仅输出固定合成字节。因此不声称零文件/子进程副作用；所选测试体没有真实Docker/SQL连接、API启动、PFX/store/模型操作。这不是另行磁盘清理授权，本轮独立清理/删除为0。
+- 三个本轮budget jsonl保存69次完整within-budget采样（56+4+9）；五个步骤自有PID均已观察退出，没有全局shutdown。未触发或验证Kill分支，不是系统硬配额。写入最小校验摘要后的完整读数为565,900,795字节：build=564,570,592，evidence=656,355，nuget-http=673,848，home/tmp=0；2,370文件/2,898项，低于1,610,612,736停止线及各角色额度；这是逻辑大小，不是物理占用或回收量。
+- 最小校验摘要 F:/kakou/artifacts/current/evidence/admission-regression-verification.json，16,403字节，SHA256=4a7b8d2f21f45bc607ae63e52bbd5d62ce10d3bc91ebeadda6499e9d867b8c1f，记录命令/结果文件哈希、23份assets、测试身份及限制。第一次摘要包装因可选哈希清单误写不存在的Directory.Packages.props，在写入前停止；只纠正文件清单，没有重跑产品测试或改配置。五个继承未跟踪文件与两份助手报告7/7哈希未变且不暂存。
+
+本次没有新改业务源码：真实验收的是已提交资源准入修复，不为“有代码改动”制造无关补丁。M1a仅本子项LOCAL-PASSED；原11108选择回归尚未在当前输出重跑，完整套件、20项历史TLS失败、8项历史skip身份、现场安全/恢复与M2真实Agent开发闭环仍pending。下一有限项转到第3.3节第1项：定点核对已有SQL引导/迁移与四角色连接模板，形成受控.NET任务所需专库/身份的最小配置差异；只在现有源码与本计划内工作，不再查询metadata、不连接/建库、不实施证书/系统/模型变更，也不重复这些绿灯。
 
 ## 3. 具体最小本地运行候选 L1（方案，尚未授权实施）
 
@@ -258,12 +280,12 @@ $common = @('-p:ArtifactsPath=F:/kakou/artifacts/current/build', '-p:UseSharedCo
 | ID/优先级 | 可交付结果与精确关闭条件 | 当前状态/下一动作/责任 | 条件工时与不确定性 |
 | --- | --- | --- | --- |
 | M0/P0 | 本机拓扑与资源/身份/存储配置可执行；不再待选云平台 | 版本/版别子项LOCAL-PASSED：第2.4节一次只读查询成功，错误的逐命令审批门槛已纠正；整体仍PENDING。MAIN下一步按已知Express实例和受控.NET任务形成必要配置差异，不部署/建库 | metadata检查已完成；配置提案约30-60分钟，资源/实例生产适用性与容量未确认，实施另批 |
-| M1a/P0 | 候选SHA完成保持原断言/身份的本地完整构建、测试、审计/扫描；真SQL/Docker零未解释skip | PENDING整体；当前LOCAL-PASSED子项：第2.6节12项目locked restore/Release build、fresh feed audit及32资源准入回归。第2.2/2.3节45、264/61、11108与旧缓存audit仅保留历史摘要，旧原件不可用；不外推完整通过。下一项复用当前输出核对原61入口集成选择器的实际副作用/最小执行差异，再按既有边界推进；不重做助手清单、不改workflow、不等账单恢复 | 前提齐全后运行时长待测；不从45/11108外推 |
+| M1a/P0 | 候选SHA完成保持原断言/身份的本地完整构建、测试、审计/扫描；真SQL/Docker零未解释skip | PENDING整体；第2.6/2.7节当前LOCAL-PASSED：Unit 12/Integration 19项目图locked restore/Release build、原32及受影响264/61、全23项目direct/transitive audit；32包含于264。45/11108与旧证据仍HISTORICAL，不能外推全套通过。资源准入修复受影响回归已收口，下一有限项转到M0精确专库/身份配置差异以推进M2；不重跑绿灯、不改workflow、不等账单恢复 | 完整回归需先复核受限副作用/原执行边界，时长待测，不从325/11108外推 |
 | M1b/P0 | Windows历史20逐项原样复现与产品/环境归属，冻结RED最小修复同一GREEN；8个旧skip有原始身份/原因 | AUTH-BLOCKED仅受限PFX/store步骤，其他本地安全步骤继续；MAIN不换工具绕过 | 获准且环境就绪后30-60分钟首轮归属，修复未知 |
 | M2/P0 | 本机真实Agent任务+审批/拒绝/取消/隔离build-test-提交，跨进程重启恢复及SQL一致性 | PENDING；按第3节冻结上线顺序，需受保护配置与部署/任务授权 | 环境齐备后1-2工作日首次验收，缺陷另计 |
 | M3/P0 | 本地不可变制品来源、审计、摘要、独立验真与回滚记录；不能以源码push替代 | PENDING；第3.4节已形成基于源码的精确差异/实现授权草案，尚未批准/实现/实机验真；不执行替代发布或删Gate | 方案批准/工具齐备后0.5-1日；签收与扫描工具条件待核实 |
 | M4/P0 | 本机日志/指标/告警、资源负载、freeze/drain、重启/异常终止、独立备份恢复与回滚达到现有适用阈值 | PENDING；需要限定演练窗口，不操作用户/CRM、共享服务或用户文件 | 环境齐备后1-3工作日首次演练；不是HA承诺 |
-| M5/P0存储 | 活动源码保留冲突有明确结论；归档<=10,000,000,000字节；仅清理可证明自有且废弃的临时产物，保护项完整；运行预算经批准 | 旧根已由用户删除，助手未删除或重建；不能再复用旧输出。2GiB当前工作目录已批准，构建/32回归已完成，最新完整采样185.85MiB；历史具体执行层限制不因此解除 | 此目录权限子项已关闭，不再索取重复授权；其他运行设施与活动源码旧要求冲突仍待处理，不捆绑恢复历史。协调者清理范围保持独立，不预报回收量 |
+| M5/P0存储 | 活动源码保留冲突有明确结论；归档<=10,000,000,000字节；仅清理可证明自有且废弃的临时产物，保护项完整；运行预算经批准 | 旧根已由用户删除，助手未删除或重建；不能再复用旧输出。2GiB当前工作目录已批准，第2.6/2.7节真实构建/回归/audit已完成，最新完整采样539.69MiB；历史具体执行层限制不因此解除 | 此目录权限子项已关闭，不再索取重复授权；当前输出用于后续验收须保留，未宣布废弃目录；其他运行设施与活动源码旧要求冲突仍待处理，不捆绑恢复历史。协调者清理范围保持独立，不预报回收量 |
 
 工时不含授权/资源等待，不能相加承诺发布日期。只有实际证据改变下一步才算进展，不靠重复查询、commit数或扩大测试数字。
 
@@ -399,12 +421,12 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 - 功能测试先执行精确阈值用例，因实现尚不存在出现ModuleNotFoundError（新增功能未实现的RED，不是.NET产品失败复现）；实现后同一用例及全28项通过。测试完整命令：C:/Users/wands/AppData/Local/Programs/Python/Python312/python.exe -B -W error -X utf8 -m unittest -v tools.ci.tests.test_local_build_budget。所有目录、文件和读错均内存模拟；没有创建/清理真实fixture、调用真实预算目录扫描或启动子进程。覆盖固定预算、总/分项精确边界、跨目录累计、相对根/异常布局、链接/reparse、打开前复查、缺失Windows属性、特殊文件/异常大小、读错/文件消失、扫描项数/深度/时限及CLI非零拒绝，28 passed/0 skipped。
 - 本次通过仅证明只读预算决策源码及模拟边界，不证明系统配额、实时停止能力、真实SDK构建、fresh NuGet漏洞审计、原32项.NET回归或本机生产验收。真实目录仍不存在，保持第2.5节唯一输出授权请求；获准后直接将该读数接入自有构建控制并执行locked restore → Release build → 原32项回归，不再开启新一轮无关硬化或盘点。
 
-### 当前安全检查点：授权已执行，锁定恢复/构建/32项回归通过
+### 当前安全检查点：原264/61受影响回归与全23项目audit已实测
 
-- 当前同一持续Goal回读active（updatedAt=1789722371），本轮没有新建/替换目标或将其标complete。第2.6节是真实执行进展，不是仅消息送达/文档修订；不沿用之前输出授权blocked摘要，也不重新索取同一许可。
-- 自有restore/build/test已退出，当前输出只在 F:/kakou/artifacts/current 的五个角色下；保留当前build/assets、最小审计输入与证据，不恢复归档，不删除文件，不改变协作方清理范围。
-- 下一有限交付项为M1a原61项入口集成回归：先直接核对既有两个测试类及初始化代码是否包含受限副作用，沿用第2.3节冻结选择器；不重做A/B报告，不重新SDK/包盘点或重跑当前32绿灯。IntegrationTests不在本次已执行的12项目图内，其重构建/执行不能伪称本次通过，也不能把输出目录许可扩为PFX/SQL/Docker/模型/系统配置的一揽子授权。该项与M2真实Agent开发闭环及用户成果确认分开记录。
-- 现有业务代码没有因通过而作无意义修改；本轮代码验收依赖当前已提交资源准入修复与预算检查器。完整回归、历史TLS/skip、真实本机任务与安全/恢复接受仍pending；repository/local contract passed; live production acceptance pending。
+- 同一持续Goal本轮回读active（updatedAt=1789724049）；没有创建/替换目标或将其标complete/blocked。第2.7节为真实执行，不是消息送达或静态清单；不沿用旧输出授权阻塞，不新增逐命令审批循环。
+- 自有restore/build/test/audit五个主步骤均已退出；当前只保留 F:/kakou/artifacts/current/build、tmp、home、nuget-http、evidence 以及 C:/Users/wands/.nuget/packages 共享依赖。当前根完整采样539.69MiB；不恢复旧归档、不另建根、不执行独立清理。现有SDK/Python/Git常规安装路径沿用第2.5节，不制造工具副本。
+- 下一单项是M0→M2必要接线：只读现有SQL引导/迁移和API/Worker/operator/migration配置来源，在本计划形成专用CodingAgentLocal库/四角色身份的精确差异与最小实施授权边界，预计30–60分钟源码核对。已有metadata不重复查询；不访问用户/CRM，不建库/账户、不改服务/证书/网络或调用模型；配置若证实产品缺陷才进入最小修复及同一回归，不先扩张云平台或新硬化。
+- 本轮没有为记改动而改业务代码，旧32结果保留，264/61原身份验证通过且没有重复覆盖计数。原11108/完整回归、Windows历史TLS/skip、实际Agent任务及用户成果确认仍pending；repository/local contract passed; live production acceptance pending。
 
 ## 8. 不变量与索引
 
