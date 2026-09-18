@@ -1,6 +1,6 @@
 # Agent 本机生产交付计划
 
-更新：2026-09-18 UTC；唯一交付索引。当前有限修复基线 f7d7f06aad0f8fc04debf3b15fe641a01cafa3f1，分支 codex/sql-fixture-cleanup-reliability。先前已修订本机交付方案，本次补齐Docker资源能力准入的最小生产修复与测试；不改变运行配置、workflow、权限或系统设置。
+更新：2026-09-18 UTC；唯一交付索引。观察源码 e16c2951cba254096212c12d0dd9a8ac71c6e8e4，分支 codex/sql-fixture-cleanup-reliability。Docker资源准入有限修复已交付（第2.3节，修复前基线f7d7f06）；本次仅补齐M3本机制品验收差异及待授权方案（第3.4节），不修改业务代码、测试、workflow、运行配置或系统设置。
 
 **repository/local contract passed; live production acceptance pending**
 
@@ -128,13 +128,40 @@ NuGet direct/transitive audit：05:30:47.129754–05:30:47.338039首次子进程
 5. 使用同SHA不可变本地制品、批准的独立migration身份建立专库；启API/Worker/collector时提交保持Frozen。验证依赖、权限、健康和观测后才由operator批准Open。
 6. 只对获准的小型验收项目跑一次真实模型任务：提交→审批→隔离改动→build/test→受控提交；再验证拒绝/取消、重启恢复、重复幂等、租约/fence、故障与备份恢复。达到第4节全部本地接受项才可签收；失败记录真实身份与原始结果，不转成模拟通过。
 
+### 3.4 本机制品验收差异：M3精确提案（未批准、未实施）
+
+本次限定核对e16c295源码，未重做助手清单，也未运行打包/签名/发布。结论：**可规划本机原生服务包，但现有云镜像发布证明不能直接套用；发布信任适配是尚未关闭的必要项，不是要求用户恢复Actions计费。**
+
+已核对的直接依据：
+
+- F:/kakou/Dockerfile:45–81的publish是framework-dependent输出；105–115还装入Docker CLI、四个预检工具（source identity、result、cleanup、Replay）、Replay manifest、SQL schema和operator TLS脚本，运行层另有ASP.NET runtime/Git/系统依赖。仅复制CodingAgent.Api.dll或/out，不能视为等价运行包。此处读取脚本清单，不授权执行任何TLS/证书操作。
+- F:/kakou/.github/workflows/release-image.yml:611、877、1306、1394、1465–1482、1556分别约束无缓存独立重构建digest相等、漏洞扫描、SBOM、来源验真、签名身份和最后promotion。1428/1445明确deny-self-hosted-runners，签名issuer为GitHub Actions、identity为精确release workflow/ref。不能把本机进程伪装成GitHub job，不能删这些参数，不能用本地验签结果改写外部CI状态。
+- F:/kakou/src/CodingAgent.Application/ActionJournal/AgentWriterArtifactIdentityCalculator.cs:20–65已有部署文件树身份；拒绝symlink/reparse及漂移，但该哈希不认证发布者、不证明审批/漏洞扫描。它可继续用于原生目录的writer/Replay核对，**不代替发布签名、OCI digest或现有业务receipt**，无需改变Replay tuple。
+
+建议新增明确命名的独立本地验收profile local-native-v1；此名字只是提案，不存在已交付入口。现有release-image.yml及其Gate保持原样、适用时仍执行。以下全部是实施前必须批准的差异和验收要求：
+
+| 边界 | 本机最小实现提案与拒绝条件 |
+| --- | --- |
+| 应用运行包 | 同一冻结源SHA、锁文件、SDK和明确Linux/架构生成API/Worker共用的只读应用树，另带四预检工具、Replay manifest和schema。framework-dependent包须绑定已安装ASP.NET runtime、Git、Docker CLI及OS依赖的精确版本/内容身份与SBOM；不能把容器base-image digest当成宿主运行时已核验。服务单元、环境/端口、身份及文件ACL也纳入审批清单，secret内容不入包/git。 |
+| 沙箱分发 | 保留Dockerfile.sandbox、精确name@sha256及PullPolicy=never，不以裸SDK镜像、可变tag或仅image ID替代。不要假设docker load后必然保留所需RepoDigest；必须在目标daemon独立解析同一canonical digest并执行mandatory lifecycle。若没有已受信的可用分发点，候选为同VM独立非root身份的内部TLS registry服务（仅builder/daemon可达，不在sandbox daemon内托管、不向LAN/任务开放），而非GHCR或第二个Docker daemon；实现、TLS/DNS/端口/预算均另批。 |
+| 构建与扫描 | 保留两次隔离、无缓存构建及确定性输出比较；本机两个目录不是已证明的隔离builder。执行fresh locked restore与NuGet true/all/low直接/传递审计，保留原完整适用测试/真实SQL与Docker、扫描/许可证及SBOM要求。现有Trivy HIGH,CRITICAL/exit1/ignore-unfixed策略及未修复项原始报告不得静默改写；原生运行依赖与沙箱必须分别覆盖，缓存审计不能顶替fresh输入。 |
+| 本地证据封装 | 提议独立schema coding-agent-local-release/v1，绑定source SHA、change ID、目标OS/架构、release序号/有效期、工具身份、规范成员路径/长度/SHA256、writer树身份、sandbox OCI digest、两次build结果、全部适用Gate的状态/证据摘要和批准的回滚目标。缺项、未知/重复字段、路径穿越/链接、散列漂移、过期或未获准的序号一律拒绝；不得伪造GitHub run/attempt或将其现有custody manifest当本地格式使用。 |
+| 发布者与独立验真 | 提议本地受保护发布公钥锚定的签名bundle，签名身份与业务receipt signer分离；期望公钥/验证器摘要必须从独立批准记录取得，不能从候选包自举。候选工作区/构建身份无权修改独立验真工具、信任记录或签名材料。使用cosign等工具需固定版本/二进制来源，并逐项保留签名与时间/透明日志证据核验；不得增加insecure-ignore类参数使离线材料通过。缺少所需bundle/trust/proof就拒绝，任何密钥使用、外网签名/透明日志提交另行授权。 |
+| 安装与回滚 | 验真通过后才进入批准的不可变版本槽，freeze/drain和Replay/SQL迁移准入仍适用；失败不启动Open。运行用户不能改制品/信任材料，回滚也必须重新验真且通过原数据/Replay兼容合同。没有此链条前，commit/push或启动成功都不构成本地制品接受。 |
+
+新增registry、两个隔离builder及证据所需空间尚未测得；第3.2节28GiB只是起步运行预算，**没有证明包含构建缓存/分发副本**。不能自动扩容、另建输出根或利用版本槽绕过归档10GB。正式配置申请必须给出逐目录预算及可用空间证据；只复用当前checkout/工具，任何候选制品输出位置须先批准，不生成源码副本。
+
+**最小变更授权草案（尚未请求执行）：** 允许MAIN仅在仓库新增独立local-native-v1验收入口、schema与冻结负例/正例测试；保留所有既有workflow、发布Gate、默认拒绝与Replay合同，不执行build/publish/install/sign或修改本机配置。入口的严格绑定、独立信任、负例拒绝及原合同回归先由本地测试证明，再单独申请受保护验真环境/公钥记录与实机试跑。该授权不能扩大为放行无签名包、跳过旧失败或自动接受现有缓存。当前没有收到这项批准，**不开始实现替代发布链**；下一优先环境动作仍是第7节已限定的SQL只读metadata，不重复询问部署平台。
+
+核对记录：Dockerfile SHA256=f5f9f131aca9479e1247b192e262121c56487f42c1f38f4822e3d7794e468431；release-image.yml=9d9df8479af0833c45a8791b9e07430604e261f182cc6f5899a4bc7afe4d7064；writer身份实现=48b4dc05a8af6aeee248a5024502f5d9f61b9971b76acb8fa0da5efa133e9ec0。读取官方.NET deployment说明和仓库现用cosign v3.1.3的sign-blob/verify-blob文档仅证明工具机制，不证明本机信任链成立；HTTP200，文档SHA256依次为3ad80a94270d4c4455dee24969a840bac042aabf7b8bae3241c18876b4d71cdd、f9da9619db8e310a6ce890311537e4952bbacea86e43cdf0f7005c080e16dd52、8cbce9529bb345eceb73867765907d6dda34e1f6b2ffd599e90fd4aa9e277ab7。官方入口：https://learn.microsoft.com/en-us/dotnet/core/deploying/ ，https://raw.githubusercontent.com/sigstore/cosign/v3.1.3/doc/cosign_sign-blob.md ，https://raw.githubusercontent.com/sigstore/cosign/v3.1.3/doc/cosign_verify-blob.md 。
+
 ## 4. 原验收要求逐项映射（不削弱安全目标）
 
 | 原要求/平台 | 本机首发适用性与关闭证据 | 当前状态/责任 |
 | --- | --- | --- |
-| GitHub源码版本管理 | 必需：显式文件提交、正常push、独立远端SHA回读；不需要云部署/容器release来存源码 | 本机方案f7d7f06aad0f8fc04debf3b15fe641a01cafa3f1已正常push并于05:13:03.241863Z独立回读确认；当前资源准入修复发布另记。MAIN负责，不改branch protection或凭据 |
+| GitHub源码版本管理 | 必需：显式文件提交、正常push、独立远端SHA回读；不需要云部署/容器release来存源码 | 本机方案f7d7f06与资源准入修复e16c295均已正常push；e16c295独立远端回读于05:36:23.3592007Z一致。本次只改交付计划，发布回执另记。MAIN负责，不改branch protection或凭据 |
 | GitHub Actions/托管CI | 保留支持能力及所有workflow；不是本地运行通用前置。托管CI若未运行，永远标UNVERIFIED，不能用本机日志声称Actions通过 | 历史计费问题仅阻塞托管CI支线；不再轮询，不要求先修账单才规划/验证本机 |
-| 构建、完整回归与供应链审计 | 首发必需：fresh locked restore+direct/transitive audit、构建、现有适用完整.NET/Python、扫描/依赖许可证、真SQL/Docker；保持原断言和身份，不能以选定45/11108代替 | 本轮仅45及缓存audit；完整本地命令/前提矩阵须保持原检查并在改执行方式前批准，未默改CI |
+| 构建、完整回归与供应链审计 | 首发必需：fresh locked restore+direct/transitive audit、构建、现有适用完整.NET/Python、扫描/依赖许可证、真SQL/Docker；保持原断言和身份，不能以选定45/11108代替 | 第2.2/2.3节记录45配置检查、资源准入RED/GREEN、264/61及原11108选定回归与缓存audit；完整本地命令/前提矩阵仍须批准，不冒充全套或默改CI |
 | 安全/身份/隔离 | 首发必需：API/operator分权、mTLS、signed bindings/receipt、规范路径、deny-by-default、命令审批、限额、secret隔离、容器真实边界和错误输入fail closed | PENDING；本轮纯配置检查通过不是边界渗透/权限接受 |
 | SQL/持久化/故障恢复 | 首发必需：专库migration、最小角色、提交Frozen/Open CAS、jobs/events/lease/fence/idempotency/ledger、崩溃重启、独立备份恢复与拒绝越权 | PENDING；SQL服务Running不是验收。多节点HA不作为单机HA承诺，单机恢复/数据完整性绝不省略 |
 | 模型真实调用 | 首发必需：获准provider/model完成真实任务；认证/TLS/预算/取消/429/5xx/坏响应/脱敏逐项验证，保留Replay | PENDING；需受保护配置记录位置，不索取聊天secret |
@@ -155,7 +182,7 @@ NuGet direct/transitive audit：05:30:47.129754–05:30:47.338039首次子进程
 | M1a/P0 | 候选SHA完成保持原断言/身份的本地完整构建、测试、审计/扫描；真SQL/Docker零未解释skip | LOCAL-PASSED：第2.2节45配置检查、第2.3节资源准入RED/GREEN、受影响264/61及原11108选定回归、缓存audit；完整本地执行方式仍需精确方案，不改workflow、不等账单恢复 | 前提齐全后运行时长待测；不从45/11108外推 |
 | M1b/P0 | Windows历史20逐项原样复现与产品/环境归属，冻结RED最小修复同一GREEN；8个旧skip有原始身份/原因 | AUTH-BLOCKED仅受限PFX/store步骤，其他本地安全步骤继续；MAIN不换工具绕过 | 获准且环境就绪后30-60分钟首轮归属，修复未知 |
 | M2/P0 | 本机真实Agent任务+审批/拒绝/取消/隔离build-test-提交，跨进程重启恢复及SQL一致性 | PENDING；按第3节冻结上线顺序，需受保护配置与部署/任务授权 | 环境齐备后1-2工作日首次验收，缺陷另计 |
-| M3/P0 | 本地不可变制品来源、审计、摘要、独立验真与回滚记录；不能以源码push替代 | PENDING；MAIN提出本地制品接受与现有云发布链差异；未获准不执行替代发布或删Gate | 方案批准/工具齐备后0.5-1日；签收与扫描工具条件待核实 |
+| M3/P0 | 本地不可变制品来源、审计、摘要、独立验真与回滚记录；不能以源码push替代 | PENDING；第3.4节已形成基于源码的精确差异/实现授权草案，尚未批准/实现/实机验真；不执行替代发布或删Gate | 方案批准/工具齐备后0.5-1日；签收与扫描工具条件待核实 |
 | M4/P0 | 本机日志/指标/告警、资源负载、freeze/drain、重启/异常终止、独立备份恢复与回滚达到现有适用阈值 | PENDING；需要限定演练窗口，不操作用户/CRM、共享服务或用户文件 | 环境齐备后1-3工作日首次演练；不是HA承诺 |
 | M5/P0存储 | 活动源码保留冲突有明确结论；归档<=10,000,000,000字节且只有获准自有内容被整理；运行预算经批准 | 旧删除/扫描限制有效；无新根/复制。资源预算不等于容量已合规 | 只读盘点获准后15-30分钟初查；删除另批，当前不能估计 |
 
@@ -212,10 +239,12 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 
 - 本机首发/GitHub版本管理事实已进入第3–5节具体拓扑、资源和验收映射；未创建主任务或新增/重启助手，不重复助手静态盘点。
 - 同一goal当前真实回读active，thread 01a00e63-580f-7010-b0d6-68cf861c34d3；新事实后已完成具体修复与验证，不沿用旧blocked计数，也未将目标标为complete。不能以未经授权的SQL子项阻塞代替整个目标状态判断。
-- 本次只推进资源准入这一有限关键缺口，证据见第2.3节。已落实最小生产修复和测试，不把方案、静态清单或模拟测试计作现场部署通过。未连接SQL、安装VM/Docker、修改网络/服务/证书、读取secret、调用付费模型、扫描/清理磁盘或创建输出根。
-- 2026-09-18T05:35:06.977372–05:35:09.375728Z，九项静态Gate全部exit0/stderr0：文本卫生、SDK身份、NuGet恢复边界、production-validation shell、release shell、Replay、release生产Gate、Kubernetes、Azure verifier；git diff --check亦exit0。沿用既有Python3.12 -B -W error -X utf8及批准环境。不是完整CI或云/真实运行验收；此后只补充本回执，最终文本卫生再验证。
+- 上个有限修复只推进资源准入缺口，证据见第2.3节。已落实最小生产修复和测试，不把方案、静态清单或模拟测试计作现场部署通过。未连接SQL、安装VM/Docker、修改网络/服务/证书、读取secret、调用付费模型、扫描/清理磁盘或创建输出根。
+- 上个资源准入修复轮：2026-09-18T05:35:06.977372–05:35:09.375728Z，九项静态Gate全部exit0/stderr0：文本卫生、SDK身份、NuGet恢复边界、production-validation shell、release shell、Replay、release生产Gate、Kubernetes、Azure verifier；git diff --check亦exit0。沿用既有Python3.12 -B -W error -X utf8及批准环境。最终文本卫生1761文件通过；不是完整CI或云/真实运行验收。
 - 保护回读：两份助手报告及五个未跟踪文件SHA256均与交接一致；A=d6e647012efe29ed5632a33ef48f3a470995bd0f8c83f46bb47d8c99e8722fd7、B=6a5a57af36ebade33a6c62bd7ff26b8a064522bcad656ebf551619c21114d210，未变更。
-- 显式提交仅4份生产文件、6份测试文件、本计划及F:/kakou/docs/production-deployment.md中与本修复直接相关的准入协议说明；协调文件、助手报告和继承未跟踪文件不改不提交。workflow、Replay、NuGet策略与依赖没有变更。最终commit/push及独立远端SHA回读在交付回执提供，未知云CI保持UNVERIFIED，不轮询旧计费阻塞。
+- e16c295已仅提交4份生产文件、6份测试文件和两份相关文档；05:36:21.8155105Z普通push完成，05:36:23.3592007Z独立远端回读一致。协调文件、助手报告和继承未跟踪文件未改未提交。workflow、Replay、NuGet策略与依赖没有变更；未知云CI保持UNVERIFIED，不轮询旧计费阻塞。
+- 本次续跑前一轮归类为progress，不是verified wait；当前没有待等待的live进程句柄。本次只读确认原生包/OCI信任差异并修订第3.4节，修正第4节过时的回归摘要，不实施新增发布profile或系统配置。业务/测试/依赖未变，不重复重构建或把旧结果伪装成新执行；第2.3节缓存NuGet审计作为历史证据保留，本次没有执行新的漏洞审计，fresh审计仍待环境批准。此次只显式提交本计划。
+- 本次计划修订验证：2026-09-18T05:46:19.842687–05:46:22.207527Z，上述九项静态Gate全部exit0、stderr0；文本卫生覆盖1761文件，NuGet恢复边界核对23项目/23锁文件，Replay/既有release/平台合同均未改。05:46:22.233315Z，git diff --check exit0、无输出。运行前后七份保护文件SHA256均与交接一致，暂存区为空且唯一tracked差异为本计划；无构建、.NET测试、SQL/Docker/签名/部署执行，也未写新证据文件或输出根。记录本回执后再验证最终文本与diff，随后仅普通commit/push并独立回读远端SHA，不查询Actions账户。
 
 **下一单步骤：验证现有SQL实例能否作为本机独立持久化宿主，而不是再问部署平台。** 现有授权内已完成配置合同检查及Docker资源准入修复，下一决定性环境步骤仍缺**此前提出、尚未收到批准的单条SQL只读metadata权限**。先确认版别，再讨论建库/资源；自动续跑、方案接收或测试通过都不是SQL授权。
 
@@ -225,7 +254,7 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 
 该命令**本轮未执行**；固定已定位的ODBC sqlcmd绝对路径，-X1禁用启动脚本/不安全命令并遇到禁用项报错退出，-x禁用脚本变量替换；不执行SQLCMDINI或从环境引入额外脚本。不读用户/CRM数据库，不枚举业务表、不修改SQL、不索取凭据。只捕获有界内存stdout/stderr，不写-o日志/新输出根。参考微软官方sqlcmd说明：https://learn.microsoft.com/en-us/sql/tools/sqlcmd/sqlcmd-utility 。shared-memory metadata不是生产TLS连通证明；若连接不可用就记录失败，不启用协议/改权限/改连接方式重试。只有这条授权到位才做此步；后续Hyper-V/重启/运行根、数据库创建、证书、模型调用与部署分别给精确配置和单独授权，不把只读许可扩成一揽子实施许可。
 
-本轮为本机交付取得新事实并关闭资源能力准入的本地合同缺口，不宣称Agent已部署或可正式上线。所有下一步均沿用现有checkout/工具与保护边界。
+本次关闭的是M3方案差异不明确的问题，不是M3验收本身；资源能力准入的代码/测试修复是第2.3节已交付的前一轮成果。没有宣称Agent已部署或可正式上线。下一环境动作只等待上述单条SQL只读metadata授权；后续部署权限仍分别审批，不把自动续跑当作授权。所有下一步均沿用现有checkout/工具与保护边界。
 
 ## 8. 不变量与索引
 
