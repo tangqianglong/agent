@@ -1,6 +1,6 @@
 # Agent 本机生产交付计划
 
-更新：2026-09-18；唯一交付索引，分支codex/sql-fixture-cleanup-reliability。同一持续Goal实查active（本轮读取updatedAt=1789724639），没有新建/替换目标。当前有限项已完成SQL部署源码映射及连接profile实测：基线d31b9d2fe5f8c6c22a28a025cf1c0d65ac03f8dd加第2.8节测试文件摘要，Release构建0警告/错误，同一连接策略类最终29 passed/0 failed/0 skipped。原24项未改断言；初稿新增5项的测试模板序列化错误已修正，保留首跑失败证据，不称为产品缺陷修复。方案补齐独立submission-admission主体，至少五身份、Frozen→CAS开放顺序见第3.3.1节；没有运行SQL或改系统。第2.6/2.7节32/264/61与全23项目audit证据保持，未重复跑绿灯；本轮23份assets/锁文件及七份保护文件摘要未变。当前输出566,106,208字节（约539.88MiB），仍在原2GiB预算/1.5GiB停止线内。完整回归和真实Agent任务未验收，下一有限项是现有认证模式/TCP监听复用检查，不再重复版本查询或云账单轮询。
+更新：2026-09-18；唯一交付索引，分支codex/sql-fixture-cleanup-reliability。同一持续Goal实查active（本轮最后读取updatedAt=1789725703），未新建/替换或宣称完成。源码基线1640ae6c0886d7776a9af93db3a8d52a013496aa。本轮已实际完成一次SQL认证模式、服务PID监听及指定TCP注册表值的只读复用检查（第2.9节）：混合认证已启用；常规TCP配置Enabled=0，现有监听快照仅回环57894，类型未判定。无需更改认证模式，但尚无可供拟议Linux隔离环境使用的已验证TCP端点；不直接开启全部网卡监听。第2.8节29项profile测试、第2.6/2.7节32/264/61与全23项目audit保持原范围证据，本轮未重跑或刷新audit。当前完整输出采样566,115,160字节（约539.89MiB），仍在原2GiB预算/1.5GiB停止线内。下一项仅定点核对既有Hyper-V组件/资源/虚拟网络元数据，以确定SQL绑定目标；不安装、启用、重启或新建运行根。完整回归、真实Agent任务、部署与恢复仍待验收。
 
 **repository/local contract passed; live production acceptance pending**
 
@@ -194,7 +194,18 @@ $common = @('-p:ArtifactsPath=F:/kakou/artifacts/current/build', '-p:UseSharedCo
 - 汇总 F:/kakou/artifacts/current/evidence/local-sql-profile-verification.json，30113字节、SHA256=04ac56ab864c4560990f05daa8c5cf082b6cd5823821bebf29d86ee8452ecd37；包含两次实际结果、source/evidence/asset/protected摘要、限定PID退出核对和预算采样。两次构建及测试的四个自有PID均已不存在；测试body仅内存配置，discovery沿用既有scratch symlink能力探测/自清理，不属于SQL/证书/模型运行。
 - 保持第2.7节全23项目direct/transitive audit的0已报告漏洞证据；本轮逐一核对23份project.assets.json和23个packages.lock.json未改变，global.json/NuGet.Config/Directory.Build.props、共享helper、生产SQL策略和七份保护文件不变。未再执行audit/刷新feed，仍是@updated=2026-09-17T23:30:27.3920932Z那次缓存证据，不宣称独立fresh审计或全缓存签名重验。
 - 汇总写入后完整预算采样566,106,208字节（539.88MiB），build=564,582,320、evidence=850,040、nuget-http=673,848、tmp/home=0逻辑字节；monitor无拒绝、kill分支未触发且不是硬配额。当前输出/包缓存仍为活动依赖，未声明可删；没有独立清理、旧归档恢复、系统或workflow变更。
-- M0仅关闭“本地SQL连接配置/五主体映射”的源码合同子项；实际认证/TCP/TLS、专库和真实角色权限、迁移/CAS、完整回归、历史TLS/skip、受控Agent任务及用户确认仍pending。下一步见第3.3.2节，不能以本轮连接字符串解析成功冒充已部署。
+- 本节当轮仅关闭“本地SQL连接配置/五主体映射”的源码合同子项；当时未核实的认证/TCP现状现已在第2.9节取得只读事实，但实际TCP/TLS连通、专库和角色权限、迁移/CAS、完整回归、历史TLS/skip、受控Agent任务及用户确认仍pending。下一步见第3.3.2节，不能以连接字符串解析成功冒充已部署。
+
+### 2.9 现有SQL认证及TCP复用实查（只读事实已确认，运行连通未验收）
+
+- 2026-09-18T09:57:59.572708Z起，沿用已知SQLCMD及当前Windows身份，以lpc:localhost/master执行一次SERVERPROPERTY('IsIntegratedSecurityOnly')标量SELECT；exit0、stderr=0，结果0。按Microsoft SERVERPROPERTY定义，这表示Windows与SQL Server混合认证已经启用；不再申请启用mixed mode或为认证模式重启，也不据此声称专用SQL登录已创建/可用。未重复版本/版别查询。
+- 同一有限步骤定点读取MSSQLSERVER前后PID及其Listen状态TCP端点；09:58:01.361583Z完成，PID6188稳定、服务Running，只有::1:57894和127.0.0.1:57894。未查询端点类型，既不称其为业务TDS，也不称其为已确认DAC；此快照未证明固定持久端口、TLS或VM可达性。
+- 09:59:29.4755235Z，仅对64位注册表中已知默认实例映射及指定TCP值作补充只读：Instance Names/SQL的MSSQLSERVER→MSSQL16.MSSQLSERVER；该实例SuperSocketNetLib/Tcp的Enabled=0、ListenOnAllIPs=1；IPAll的TcpDynamicPorts为空、TcpPort=1433。配置值与前项实时监听是两种证据；1433不能写成正在监听。未枚举其他实例/IPn、证书/凭据键或用户/CRM数据，未写注册表。
+- 复用结论：认证模式本身可保留；常规TCP尚未启用，无法把回环快照当成已可连接的跨VM业务端点。不能在ListenOnAllIPs=1下直接开启TCP；必须先确定隔离网络/宿主绑定地址，再审阅仅批准接口的精确差异及共享实例重启影响。IPAll现存1433优先于测试占位14330进入候选评估，不宣称1433空闲、路由或TLS已通过；启用/端口变更后的重启是独立授权动作，未执行。
+- 证据1：F:/kakou/artifacts/current/evidence/local-sql-reuse-preflight.json，6370字节，SHA256=03efae6ae2ff013ee1e73359d0e3fc1ee872d1478b94587fad09370b4603b1fa；含实际命令、时间、退出码、stdout/stderr及摘要、PID稳定监听结果。SQL连接/查询各5秒、外层15秒，服务/监听外层20秒，stdout/stderr各16KiB上限；无重试或改身份。两个自有子进程由控制器wait取得退出码，无待轮询句柄；未额外查询退出后的PID是否存在。
+- 证据2：F:/kakou/artifacts/current/evidence/local-sql-tcp-configuration.json，2582字节，SHA256=88ed708abf63200a797e230bb8d03805f23667ad46a72cd492e5af1dd03a4531；明确标注注册表结果为成功tool输出转录，不伪称原始字节日志或再次执行查询。精确注册表路径/值名/只读边界均在该文件。
+- 本轮没有源码/测试/锁/pin/配置改动，没有restore/build/test/audit新执行。23份已审计assets、既有源码/锁/保护摘要经复核不变；继续引用第2.7/2.8节限定证据，不把复用检查写成fresh audit或生产SQL测试通过。新增证据仅8952字节，完整预算采样566,115,160字节（build564,582,320、evidence858,992、nuget-http673,848、tmp/home为0逻辑字节）。不新增根、独立清理、恢复旧归档或关闭Gate。
+- 一手机制依据：Microsoft SERVERPROPERTY、Enable or disable a server network protocol、Configure SQL Server to listen on a specific TCP port；精确官方URL保存在证据2。本轮核对了混合认证取值、Listen All/IPAll与逐IP配置的区别、协议/端口应用须重启。文档只支持机制解释，不替代真实SQL认证、TLS、角色权限和Agent运行验收；下一单项见第3.3.2节。
 
 ## 3. 具体最小本地运行候选 L1（方案，尚未授权实施）
 
@@ -233,7 +244,7 @@ $common = @('-p:ArtifactsPath=F:/kakou/artifacts/current/build', '-p:UseSharedCo
 
 ### 3.3 实施顺序（只读metadata已执行，其余配置/部署未实施）
 
-1. 现有SQL版本/版别已由第2.4节确认，不重复查询；专库、连接参数与至少五主体的源码映射已收口于第3.3.1节。下一个现场事实仅是现有认证模式/TCP端点是否可复用，按第3.3.2节有限检查；本轮没有连接SQL，也不把metadata检查扩为建库、证书或配置变更授权。
+1. 现有SQL版本/版别见第2.4节，五主体/profile合同见第2.8/3.3.1节；第2.9节已实查混合认证开启、常规TCP配置禁用及回环监听快照，不重复查询。下一步按第3.3.2节只读核对既有虚拟化/网络前提，再形成SQL限定绑定地址的变更草案；该metadata访问不授权建库、证书、服务或网络改动。
 2. 单独批准Hyper-V组件/可能的重启、受限虚拟网络、VM与运行根；不把WSL/Docker Desktop安装列为隐藏步骤。虚拟化层适配与资源验证失败则停，不自动换产品或启用云。
 3. 给出API/Worker/SQL/collector/daemon全部精确配置差异、本机DNS/端口/ACL方案及所需证书动作，逐项获准；现有代码默认Production文件是需填写的fail-closed模板，不是可直接启动的完整配置。
 4. 在批准环境运行原锁定依赖恢复、构建、完整.NET/Python与真实SQL/Docker验收；原workflow保持不动。本地执行迁移矩阵必须先审阅，禁止把九个静态脚本当全套或扩大排除。
@@ -254,7 +265,7 @@ $common = @('-p:ArtifactsPath=F:/kakou/artifacts/current/build', '-p:UseSharedCo
 
 依据：F:/kakou/src/CodingAgent.Api/Journal/SqlServerRuntimePermissionValidator.cs 与 F:/kakou/src/CodingAgent.Api/CommandApprovals/SqlServerCommandApprovalOperatorPermissionValidator.cs 的精确角色令牌校验；SQL Server非Azure支持分支的服务器角色令牌应仅public。F:/kakou/docs/sql-server-schema.sql:25–28允许EngineEdition=4，:11518起定义既有角色，但不创建数据库/login/user。该源码兼容性不是Express容量、权限、TLS或运行验收通过。command_approval_security_admin、llm_token_ledger_auditor、llm_token_reservation_operator、commit_retention_operator/auditor在对应绑定/轮换、审计/恢复操作时仍须独立按需身份；首次流程若需要这些操作，必须先补相应主体，不能把“至少五个”解释成已覆盖全部运维权限或把它们混入runtime。
 
-**可复测的连接参数方案：** API/Worker及command-approval分别配置，当前三个profile只使用保留的假主机名和测试密码，未创建真实秘密。部署时必须替换为已确认的SQL DNS及固定TCP端口；候选14330未探测、未监听、未证明空闲。优先核对可复用的现有端点，不为这个候选数值自动重配共享实例。共同参数如下，追加上表对应Application Name以及已批准的认证材料：
+**可复测的连接参数方案：** API/Worker及command-approval分别配置，当前三个profile只使用保留的假主机名和测试密码，未创建真实秘密。部署时必须替换为已确认的SQL DNS及固定TCP端口；14330只是内存测试占位值，不是实际端点或部署要求。第2.9节已读到当前IPAll保存1433但TCP禁用；优先评估该现存端口与批准接口，不把保存值写成监听/空闲/连通证明，也不为测试占位数值重配共享实例。共同参数如下，追加上表对应Application Name以及已批准的认证材料：
 
 ```text
 Server=tcp:<approved-sql-dns>,<approved-fixed-port>;Database=CodingAgentLocal;
@@ -267,16 +278,20 @@ Multiple Active Result Sets=False;Enlist=False;Persist Security Info=False;
 - 上述是单行连接字符串的展示换行，不是可直接部署的密钥文件。Max Pool Size=16按每个连接池计算，不是整个实例的连接总额；Connect Timeout=5是建连超时，不替代现有命令/事务预算。禁止用先前metadata的lpc连接代替此TCP运行方案。
 - F:/kakou/src/CodingAgent.Api/Configuration/SqlServerConnectionStringProductionPolicy.cs:94–97已要求显式Server/Database；不新增重复验证。既有策略要求显式关键字拼写，不能把模板交给SqlConnectionStringBuilder重序列化后假定仍满足该合同。本轮仅修正新增测试模板的拼写，没修改生产验证器、共享测试helper或任何原断言。
 - MultiSubnetFailover=True保留。Microsoft当前英文SqlClient一手文档说明单IP TCP目标可使用此设置；不按旧的本地化片段制造“单机模式必须关闭”的缺陷。2026-09-18定点读取HTTP200、59697字节、SHA256=ff4575afc7484dcea1be3ce833e54b29d7c3e54373b724d9a2b5aa52894bc7f4；参考：https://learn.microsoft.com/en-us/sql/connect/ado-net/sql/sqlclient-support-high-availability-disaster-recovery?view=sql-server-ver17 。文档不证明本机TCP/证书连通，也不提供HA能力。
-- Linux服务使用SQL登录仅是待认证模式确认的候选；本轮未查新metadata。若实例只启用Windows认证，不擅开mixed mode/重启，也不暗中引入Kerberos基础设施。TLS DNS匹配/信任仍未知，禁止TrustServerCertificate=True或更改证书/PFX/store绕过。
+- 第2.9节已经确认实例支持SQL登录认证，无需改变现有混合认证模式或引入Kerberos；专用login/user仍未创建、未验证，不使用共享CRM身份补通。TCP/TLS DNS匹配/信任仍未验收，禁止TrustServerCertificate=True、lpc替代生产TCP或更改证书/PFX/store绕过。
 - 专库起步容量提案为data初始128MiB/上限1GiB、log初始64MiB/上限512MiB、各64MiB增量；这是待SQL管理员核对位置/可用空间/负载后的新配置预算，不是已分配空间或性能承诺，不包含在2GiB构建目录授权内。专用备份位置/保留与M4恢复阈值须单独批准，不改共享SQL内存/CRM库、不把备份落入当前构建输出。本轮没有新建SQL文件或目录。
 
 **首次开闸顺序不能省略：** schema在目标库创建agent schema及角色/对象，初始ControlId=1、Mode=Frozen、Version=1；bootstrap全零摘要只标识初始化。migration不能自动Open。依赖/健康/权限/恢复条件验证完成后，通过独立审计只读路径取得当前version，再由submission主体执行F:/kakou/docs/submission-admission-control.md:87–94的CAS过程（ExpectedVersion、NewMode、ChangeTicketSha256、ActorSha256）；保存前后版本/UTC/变更依据。不得给submission主体补SELECT、硬编码认为version仍为1、复用命令审批密钥或伪造摘要。
 
 ### 3.3.2 下一决定性步骤与最小变更边界
 
-源码/内存profile检查已能确定专库/身份配置形状，不能继续以“尚未逐命令批准”反复阻塞普通只读检查。下一项只核实**现有实例认证模式与TCP监听能否复用**：沿用既有MSSQLSERVER身份和工具，限定查询SERVERPROPERTY('IsIntegratedSecurityOnly')；定点读取该已知服务的PID及其TCP监听地址/端口，不枚举库/用户/CRM、不查证书存储、不扫磁盘或整个网络，也不重复版本/edition。实施前核对该具体范围是否存在拒绝；没有具体拒绝且现有本地部署授权覆盖时执行，不追加人为逐命令门槛；若存在明确拒绝，列出依据和仅该范围的解除请求，不换身份/工具绕过。本轮尚未执行这项现场检查。
+第2.9节已关闭认证模式/TCP现状的事实缺口，不重复版本、认证或监听查询。**下一单项是既有Hyper-V可用性与限定虚拟网络元数据核对**，用于判断L1是否能复用现有能力，以及SQL应绑定哪个宿主内部地址；不是再要求用户选云平台，也不先申请未知地址的SQL重配。
 
-真实环境若需要改变SQL监听/认证或重启，必须先给当前值→目标值、共享CRM影响、回退与窗口，再申请那一项最小变更；若已有可复用配置则不申请多余变更。独立CodingAgentLocal库/login/user/角色投放及首次CAS是另一个明确写入批准范围，尚未实施；任何许可都不顺带包含证书/PFX/store、VM安装/重启、额外输出根、模型费用或workflow变更。这里没有把五主体方案的本地测试写成建库成功，M0整体和M2仍PENDING。
+- MAIN在当前身份下执行一次有界只读检查（总时限45秒、stdout/stderr各64KiB，超限/拒绝即停，不换身份或工具）：仅指定Hyper-V组件状态、vmms服务存在/状态、CPU的SLAT/固件虚拟化字段与当前空闲内存；不重复SDK/包盘点或扫盘。仅在既有服务/管理命令确实可用且未拒绝时，读取最多8条虚拟交换机名称/类型；如有内部交换机，只读取其关联宿主虚拟网卡的接口索引/地址，不枚举现有VM或用户工作负载，不做连通扫描。
+- 这是现有本地部署请求下必要的非破坏性前置检查，不人为添加逐命令审批；具体拒绝仍优先。没有适用组件/交换机时如实输出“需要新配置”，停止派生服务查询；不安装/启用Hyper-V、建VM/交换机、改网络/内存、重启、复制源码或新建运行根。已知早前9.61GiB空闲不满足8GiB VM加4GiB主机余量，后续瞬时复测也不等于资源分配授权。
+- 结果必须直接形成一张当前值→拟议值的M0差异表或一个确切阻断事实：认证模式保持不动；常规TCP Enabled=0仅在明确Agent侧地址后才考虑启用，ListenOnAllIPs=1不能原样盲开；逐IP端口候选优先评估1433。当前没有已确认/获批的宿主虚拟地址，故这不是可执行配置脚本；不得提前写注册表/防火墙或重启SQL。
+
+实施任何SQL协议/地址/端口修改前，另交精确键值/接口/端口、共享实例及CRM维护窗口影响、回退到原TCP禁用配置的方法，再请求那一项最小变更授权；保留原认证与其他协议，不捆绑VM/28GiB运行根。独立CodingAgentLocal库/login/user/角色投放与首次CAS也是另一个明确SQL写入范围，尚未实施。证书/PFX/store、安装/重启、模型费用及workflow变更均不因本次只读检查而获准。M0整体、M2仍PENDING；该下一项应在约15–30分钟有限检查内作决定，不衍生无限预检或重跑已绿测试。
 
 ### 3.4 本机制品验收差异：M3精确提案（未批准、未实施）
 
@@ -322,19 +337,19 @@ Multiple Active Result Sets=False;Enlist=False;Persist Security Info=False;
 | GHCR/云发布 | NOT-FIRST-DEPLOYMENT：GitHub只存版本，不因push源码触发人工release/tag/image发布；本地运行制品仍要绑定源SHA与不可变摘要、审计与可回滚 | PENDING本地制品接受；release-image现有自动规则不关闭/改触发器，不伪造其结果 |
 | Sigstore/云attestation | 当前云OIDC/GHCR发布链不属于首发；不是取消本地制品来源/摘要/签名要求。拟议本地受保护签收记录/独立验证如与现有接受合同不同，先明确差异并批准，未实现前不关闭供应链项 | 当前云签名未执行；本地制品签收方案仍PENDING，不能用git commit或local-pem业务receipt顶替OCI签名 |
 | Windows历史20 TLS+8 skip | 历史失败、跳过与原身份不能消失；如部分代码在候选Linux运行面不承载，仍需明确平台归属/影响，不以换平台、纯解析或本地新绿灯证明修复 | 见第6节，权限限制未解除；此问题不再作为阻止所有本地计划/无副作用测试的理由 |
-| 本地源码/归档 | 活动checkout保留，不新建版本副本；旧不留源码冲突待澄清。协调会话独占已知归档根的盘点/有限清理，范围见R4及B-STORAGE | 用户/协调者确认旧根不存在，回收字节未知；旧活动输出/证据不可用，不恢复。第2.5节常规SDK/共享包已定点核对；最小2GiB当前输出根已获准并使用，实测185.85MiB，见第2.6节 |
+| 本地源码/归档 | 活动checkout保留，不新建版本副本；旧不留源码冲突待澄清。协调会话独占已知归档根的盘点/有限清理，范围见R4及B-STORAGE | 用户/协调者确认旧根不存在，回收字节未知；旧活动输出/证据不可用，不恢复。第2.5节常规SDK/共享包已定点核对；最小2GiB当前输出根已获准并使用，最新完整采样539.89MiB，见第2.9节；不是归档/运行设施新授权 |
 
 ## 5. 有限里程碑、责任与关闭条件
 
 | ID/优先级 | 可交付结果与精确关闭条件 | 当前状态/下一动作/责任 | 条件工时与不确定性 |
 | --- | --- | --- | --- |
-| M0/P0 | 本机拓扑与资源/身份/存储配置可执行；不再待选云平台 | 整体PENDING；版本/版别与第2.8/3.3.1节本地连接profile/至少五主体源码映射子项LOCAL-PASSED，29内存测试通过，不等于身份/专库现场存在。下一项仅按第3.3.2节核对现有认证/TCP复用条件，不重复版本查询或笼统等待云平台 | 源码配置提案已完成；有限现有配置检查预计15-30分钟，资源/生产适用性/容量及配置变更仍未确认 |
-| M1a/P0 | 候选SHA完成保持原断言/身份的本地完整构建、测试、审计/扫描；真SQL/Docker零未解释skip | PENDING整体；第2.6/2.7节当前LOCAL-PASSED：Unit 12/Integration 19项目图locked restore/Release build、原32及受影响264/61、全23项目direct/transitive audit；32包含于264。45/11108与旧证据仍HISTORICAL，不能外推全套通过。资源准入修复受影响回归已收口；第2.8节又完成29项SQL连接profile内存测试，仍非全套。M0精确配置差异已形成，下一项核对认证/TCP复用；不重跑绿灯、不改workflow、不等账单恢复 | 完整回归需先复核受限副作用/原执行边界，时长待测，不从325/11108外推 |
+| M0/P0 | 本机拓扑与资源/身份/存储配置可执行；不再待选云平台 | 整体PENDING；第2.8节29内存profile及五主体源码映射LOCAL-PASSED；第2.9节现场事实为混合认证开启、TCP配置禁用/监听仅回环，非专库/身份/TLS验收。下一单项按第3.3.2节核对既有Hyper-V/资源/网络元数据，确定SQL绑定目标，不重复SQL查询 | 源码提案与SQL现状已明确；下一有限只读检查预计15-30分钟，系统/SQL配置及资源分配仍须精确差异和授权 |
+| M1a/P0 | 候选SHA完成保持原断言/身份的本地完整构建、测试、审计/扫描；真SQL/Docker零未解释skip | PENDING整体；第2.6/2.7节当前LOCAL-PASSED：Unit 12/Integration 19项目图locked restore/Release build、原32及受影响264/61、全23项目direct/transitive audit；32包含于264。45/11108与旧证据仍HISTORICAL，不能外推全套通过。资源准入修复受影响回归已收口；第2.8节又完成29项SQL连接profile内存测试，仍非全套。M0的SQL认证/TCP现状已实查，下一项只核对虚拟化/网络前提以确定绑定目标；不重跑绿灯、不改workflow、不等账单恢复 | 完整回归需先复核受限副作用/原执行边界，时长待测，不从325/11108外推 |
 | M1b/P0 | Windows历史20逐项原样复现与产品/环境归属，冻结RED最小修复同一GREEN；8个旧skip有原始身份/原因 | AUTH-BLOCKED仅受限PFX/store步骤，其他本地安全步骤继续；MAIN不换工具绕过 | 获准且环境就绪后30-60分钟首轮归属，修复未知 |
 | M2/P0 | 本机真实Agent任务+审批/拒绝/取消/隔离build-test-提交，跨进程重启恢复及SQL一致性 | PENDING；按第3节冻结上线顺序，需受保护配置与部署/任务授权 | 环境齐备后1-2工作日首次验收，缺陷另计 |
 | M3/P0 | 本地不可变制品来源、审计、摘要、独立验真与回滚记录；不能以源码push替代 | PENDING；第3.4节已形成基于源码的精确差异/实现授权草案，尚未批准/实现/实机验真；不执行替代发布或删Gate | 方案批准/工具齐备后0.5-1日；签收与扫描工具条件待核实 |
 | M4/P0 | 本机日志/指标/告警、资源负载、freeze/drain、重启/异常终止、独立备份恢复与回滚达到现有适用阈值 | PENDING；需要限定演练窗口，不操作用户/CRM、共享服务或用户文件 | 环境齐备后1-3工作日首次演练；不是HA承诺 |
-| M5/P0存储 | 活动源码保留冲突有明确结论；归档<=10,000,000,000字节；仅清理可证明自有且废弃的临时产物，保护项完整；运行预算经批准 | 旧根已由用户删除，助手未删除或重建；不能再复用旧输出。2GiB当前工作目录已批准，第2.6/2.7节真实构建/回归/audit已完成，最新完整采样539.88MiB（第2.8节）；历史具体执行层限制不因此解除 | 此目录权限子项已关闭，不再索取重复授权；当前输出用于后续验收须保留，未宣布废弃目录；其他运行设施与活动源码旧要求冲突仍待处理，不捆绑恢复历史。协调者清理范围保持独立，不预报回收量 |
+| M5/P0存储 | 活动源码保留冲突有明确结论；归档<=10,000,000,000字节；仅清理可证明自有且废弃的临时产物，保护项完整；运行预算经批准 | 旧根已由用户删除，助手未删除或重建；不能再复用旧输出。2GiB当前工作目录已批准，第2.6/2.7节真实构建/回归/audit已完成，最新完整采样539.89MiB（第2.9节）；历史具体执行层限制不因此解除 | 此目录权限子项已关闭，不再索取重复授权；当前输出用于后续验收须保留，未宣布废弃目录；其他运行设施与活动源码旧要求冲突仍待处理，不捆绑恢复历史。协调者清理范围保持独立，不预报回收量 |
 
 工时不含授权/资源等待，不能相加承诺发布日期。只有实际证据改变下一步才算进展，不靠重复查询、commit数或扩大测试数字。
 
@@ -477,12 +492,12 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 - 当时下一单项为M0→M2的SQL源码接线；第2.8/3.3.1节现已完成并纠正“四角色”遗漏，原预计源码检查不再重复。没有因此访问用户/CRM、建库/账户、改服务/证书/网络或调用模型。
 - 本轮没有为记改动而改业务代码，旧32结果保留，264/61原身份验证通过且没有重复覆盖计数。原11108/完整回归、Windows历史TLS/skip、实际Agent任务及用户成果确认仍pending；repository/local contract passed; live production acceptance pending。
 
-### 当前安全检查点：本地SQL配置验证完成，仍未部署
+### 当前安全检查点：SQL复用事实已实查，尚无已验证的跨VM端点
 
-- 同一Goal本轮实查active，未新建/重置或标complete/blocked。实际进展是第3.3.1节五主体/Frozen→CAS纠错和第2.8节真实Release构建/29项内存测试；首跑新增fixture错误已保留，不以commit数或仅送达消息计进度。
-- 无在途自有构建/测试进程；仍需保留 F:/kakou/artifacts/current/build、tmp、home、nuget-http、evidence，以及 C:/Users/wands/.nuget/packages 和常规安装SDK/Python/Git。当前完整采样539.88MiB；没有可明确废弃的新目录，不与协调者并行删除。
-- 下一单项限定现有SQL认证模式/TCP监听复用（第3.3.2节），不重复SERVERPROPERTY版本/版别，不访问业务数据/证书store、不建库/改服务或制造新的逐命令审批门槛。若必须变更，先给一项当前值→目标值及共享实例影响/回退后申请；不捆绑VM/28GiB运行根或云端设施。
-- M0整体、M1完整回归及历史TLS/skip、M2真实Agent开发闭环、M3制品和M4恢复仍pending；repository/local contract passed; live production acceptance pending。
+- 原Goal实查active（updatedAt=1789725703），未新建/重置、未标complete/blocked；本轮是实际SQL标量/监听/指定注册表只读执行，不是消息送达或新的文档假设。混合认证无需变更；TCP未启用、现有监听仅回环，不把未知类型57894当作业务端点。真实进展与限制见第2.9节。
+- 无待轮询的自有查询/构建/测试句柄；不声称做过额外PID扫描。仍保留 F:/kakou/artifacts/current/build、tmp、home、nuget-http、evidence，C:/Users/wands/.nuget/packages 和常规安装SDK/Python/Git。当前完整采样539.89MiB；没有可明确废弃的新目录，MAIN实际删除=0，不与协调者并行清理，不恢复已删除归档。
+- 本轮唯一tracked写入为本计划；两份新证据写入既有evidence，无业务代码/测试或配置改动。既有29、264/61、audit只保留原证据边界，没有新跑全套/刷新漏洞feed，也不掩盖历史20 TLS失败/8 skips。显式仅提交本计划，七份保护文件与未跟踪文件不编辑/暂存。
+- 下一项是第3.3.2节有限Hyper-V/资源/虚拟网络只读核对；不要求先改SQL或重复批准metadata。未知Agent侧地址未查清前不申请笼统全网监听/SQL重启；若需改变系统/共享实例，再给具体差异和最小授权请求。M0整体、M1完整回归、M2真实Agent任务、M3制品及M4恢复仍pending；repository/local contract passed; live production acceptance pending。
 
 ## 8. 不变量与索引
 
