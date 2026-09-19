@@ -1,0 +1,154 @@
+# Local API/Worker systemd source profile
+
+Status: **source assets, not an installed or accepted deployment**. This is the L1
+service slice of `F:/kakou/docs/DELIVERY_PLAN.md`, not a new delivery plan. Installing
+these files, creating identities/namespaces, provisioning SQL/keys/VM/storage and
+opening submission admission require the separately reviewed implementation scope.
+Nothing in this directory performs installation, certificate operations or cleanup.
+
+## What runs
+
+Both units run the actual framework-dependent publish entrypoint
+`/usr/bin/dotnet /opt/coding-agent/app/CodingAgent.Api.dll` from
+`src/CodingAgent.Api/CodingAgent.Api.csproj` (`net10.0`). They share one read-only
+release tree, not two source copies. The package must also contain the four existing
+preflight tools, pinned Replay manifest and SQL schema listed in `Dockerfile`.
+The units are not a package builder or a substitute for release/signature checks.
+
+Target: a system manager with **systemd 255 or later**, Linux namespaces and cgroup
+v2; the proposed Ubuntu 24.04 VM has not been created or verified. The matching
+ASP.NET runtime, Git and Docker CLI must already be approved and installed. No
+unit downloads software, restores packages, installs schema, or creates a VM.
+The source-only check on Windows does not prove any of those prerequisites.
+
+| Boundary | API | Worker |
+| --- | --- | --- |
+| Dedicated non-login user/group | `coding-agent-api` | `coding-agent-worker` |
+| Precreated network namespace | `/run/netns/agent-api` | `/run/netns/agent-worker` |
+| Private full production config source | `/etc/coding-agent/api/appsettings.Production.json` | `/etc/coding-agent/worker/appsettings.Production.json` |
+| Approved rotating TLS directory | `/etc/coding-agent/api/tls` | `/etc/coding-agent/worker/tls` |
+| Writable private state/home | `/var/lib/coding-agent/api` | `/var/lib/coding-agent/worker` |
+| Writable task tree | none (explicitly masked) | `/var/lib/coding-agent/workspaces` |
+| CPU / hard memory / tasks | 1 CPU / 1 GiB / 256 | 2 CPUs / 2 GiB / 512 |
+
+Do not give either user a docker group or supplementary membership in the other
+identity. `sandboxd` is a third dedicated identity; the units neither run nor
+control its lifecycle. The Worker uses the application's existing TLS/pin/daemon
+identity checks, **never** a raw Docker socket. Sandbox containers must not receive
+controller `/etc`, `/run/credentials`, private state, SQL/model secrets or signing
+keys as mounts. The service resource limits do not limit the separate Docker daemon
+or prove that its delegated cpu/memory/pids controllers work.
+
+## Configuration without secrets in Environment or argv
+
+`LoadCredential` requires two explicit files. The immutable publish `appsettings.json`
+is the default layer. Each root-owned mode-0600 private production JSON must be
+assembled from the **complete** checked-in `appsettings.Production.json`, then the
+approved role-specific values. It is not a partial replacement containing only a
+password: missing production settings could otherwise inherit development defaults.
+No private JSON, certificate or key is committed or printed. Keep the combined
+credential data below systemd's 1 MiB limit. Files are private read-only snapshots;
+changing the source JSON requires an approved restart, not an assumed hot reload.
+
+The process content root is `%d`, the service's credentials directory; its assembly
+base remains the immutable publish tree. Only those two JSON files are loaded there.
+The API separately pins `--webroot=/opt/coding-agent/app/wwwroot`. Without this,
+ASP.NET resolves public assets under the credentials content root and the console
+is unavailable. Never point webroot at `%d`, the app root (which contains config),
+or a writable task tree. The Worker has no static-file middleware and needs no
+webroot override. This changes neither API authentication nor the production config
+providers; the existing public asset tree must be included in the approved package.
+There is no EnvironmentFile, shell expansion, development fallback, or secret in the
+unit. Role, Production environment, one-job concurrency and shutdown bounds are
+also pinned on the command line so a JSON/environment value cannot change them.
+This is **not** a guarantee that arbitrarily hostile administrator-supplied
+configuration is safe: use the application validators and inspect the effective
+configuration without exposing secret values before acceptance.
+
+Keep all existing Production validators. Required real inputs include separate
+least-privilege SQL identities (encrypted/validated connections), scoped API/operator
+credentials, signed source/deployment bindings, actual Replay/writer identities,
+allowed workspace roots, immutable sandbox image/daemon/TLS pins, local-pem receipt
+signing trust, provider budget/configuration and mandatory OTLP mTLS. Do not fill
+expected digests with dummy values or turn features off to make startup succeed.
+API must not get the Worker's receipt-signing private key or Docker client key.
+
+Configure filesystem paths absolutely: the Worker's `Agent:WorkspaceRoot` is under
+`/var/lib/coding-agent/workspaces`, with matching explicit security roots and the
+same canonical path visible to the sandbox daemon. Its signing key may be under
+`/etc/coding-agent/worker/signing`. TLS stays under the appropriate role's `tls`
+directory with reviewed read-only access, preserving operator atomic generations,
+expiry/rotation checks and the fixed operator SAN. No materializer is executed or
+installed by these units. The existing signed deployment bundle is read-only under
+`/opt/coding-agent/deployment-route`. User/group/ACL, TLS path and mapping acceptance
+remain live work; do not solve permissions with world-writable directories.
+
+`AgentSubmissionAdmission:Mode=Frozen` is the required **bootstrap fallback**.
+With the SQL provider, the SQL row is authoritative: an already Open row is **not**
+forced Frozen by this argument. First deployment must verify an explicitly Frozen
+SQL state before exposing any endpoint or permitting a real task. These source
+checks do not query SQL, change admission or authorize a model call.
+
+## Fail-closed networking and lifecycle
+
+There is no ConditionPathExists (which would skip startup) and no optional `-`
+namespace prefix, PrivateNetwork substitute, JoinsNamespaceOf or host-network
+fallback. A missing/invalid namespace must fail setup before ExecStart. Distinct
+path strings are not proof of distinct namespace inodes: the live check must compare
+both namespaces and the host. Missing mandatory credential/DNS/TLS/bundle sources
+must also fail. Do not introduce overriding drop-ins to suppress these failures.
+
+NetworkNamespacePath does not implement `ip netns exec`'s resolver-file convention;
+the units explicitly bind each `/etc/netns/agent-{role}/resolv.conf` and `hosts` onto
+`/etc/resolv.conf` and `/etc/hosts`. Those files, namespace lifetime, interfaces,
+routes and egress rules must be provisioned and verified separately. Keep 8080/8081
+(and API operator 8443) inside the distinct namespaces; do not use ASPNETCORE_URLS
+to evade fixed-listener contracts. No public/LAN forwarding is created here.
+
+`Type=exec` confirms exec succeeded, **not application readiness**. Verify the
+existing liveness/readiness endpoints using the existing Host/auth/listener policy;
+never use `systemctl is-active` alone as startup acceptance. Restart-on-failure is
+bounded to 3 starts per 300 seconds, 10 seconds apart. SIGTERM reaches the main
+process first; KillMode=mixed eventually kills remaining cgroup processes.
+The pinned shutdown budget is 120s drain + 30s finalization + 65s telemetry = 215s,
+with TimeoutStopSec=240s. Actual leases, cancellation, restart and telemetry flush
+must still be exercised. The bounded tmpfs mounts use up to 288 MiB per role;
+state/workspace disk quotas and journald total-size retention are not configured
+by this profile. Rate-limited log emission is not a disk quota.
+
+## Verification sequence
+
+Within the existing Windows checkout (no generated fixtures/outputs needed):
+
+```powershell
+python -B tools/ci/validate_local_systemd_contract.py
+python -B -m unittest tools.ci.tests.test_local_systemd_contract -v
+```
+
+The .NET `LocalSystemdWebRootTests` additionally reads the actual API unit argv
+and exercises the Production hosting/static-file pipeline with `TestServer`, mapping
+only the credential/public roots to existing repository directories. It verifies
+HTML/JS/CSS byte identity and rejection of private-root JSON requests without
+starting `Program`, opening a socket, creating fixtures or accessing SQL/keys.
+It is framework wiring evidence, not live systemd or full Agent authentication evidence.
+
+This strict source gate rejects missing/extra assets and unreviewed directive
+changes. It intentionally is **not** a full systemd parser. It does not read secrets,
+contact services, inspect the host service database or execute commands from units.
+It is a local additional check, not a replacement for any mandatory CI/Gate.
+
+After the approved Linux environment and actual package are available, the next
+read-only syntax step is `systemd-analyze verify` on these two exact unit files.
+Capture the systemd/runtime versions and hashes; reject unknown directives and
+inspect effective units/drop-ins. Then, only in the approved test window, exercise
+missing namespace/credential failure, namespace inode separation, real UID/ACL and
+socket isolation, cgroup enforcement, live readiness, termination/restart and the
+controlled .NET task. These commands/tests have **not** run on Windows. Do not use
+another user's service, CRM resources, or a host-network fallback to obtain a pass.
+
+Reference semantics reviewed against the upstream systemd **v255** primary source:
+`man/systemd.exec.xml` (NetworkNamespacePath, LoadCredential, ProtectSystem,
+TemporaryFileSystem) and `man/systemd.service.xml` (Type=exec), in the
+`systemd/systemd` GitHub repository. Review the actual installed version before use.
+
+**repository/local contract passed; live production acceptance pending**

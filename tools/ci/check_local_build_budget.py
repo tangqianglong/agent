@@ -106,10 +106,18 @@ def inspect_budget(root: Path) -> dict:
         report.update(status="continue", reason="within-budget", measurementComplete=True)
     except _Unavailable as error:
         report["reason"] = str(error)
-    except (OSError, ValueError, TypeError, AttributeError, OverflowError):
-        # Partial observations are lower bounds, not a complete measurement. Do
-        # not leak filesystem paths/exception text or treat inaccessible as zero.
-        pass
+    except (OSError, ValueError, TypeError, AttributeError, OverflowError) as error:
+        # Classification is diagnostic only: never retry, skip an entry, or turn
+        # partial observations into a complete measurement. Use fixed labels,
+        # not exception text, class names, errno payloads, or filesystem paths.
+        if isinstance(error, FileNotFoundError):
+            report["observationError"] = "missing-entry"
+        elif isinstance(error, PermissionError):
+            report["observationError"] = "access-denied"
+        elif isinstance(error, OSError):
+            report["observationError"] = "io-error"
+        else:
+            report["observationError"] = "invalid-metadata"
     return report
 
 

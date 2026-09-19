@@ -1,0 +1,77 @@
+# Source delivery asset only; installation and live acceptance are separate.
+# No ConditionPathExists: a missing namespace must FAIL, not skip the unit.
+[Unit]
+Description=Coding Agent local Api (isolated production role)
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=300s
+StartLimitBurst=3
+
+[Service]
+Type=exec
+User=coding-agent-api
+Group=coding-agent-api
+WorkingDirectory=/opt/coding-agent/app
+NetworkNamespacePath=/run/netns/agent-api
+BindReadOnlyPaths=/etc/netns/agent-api/resolv.conf:/etc/resolv.conf /etc/netns/agent-api/hosts:/etc/hosts
+# The system manager reads the root-owned source; the app sees private snapshots.
+LoadCredential=appsettings.json:/opt/coding-agent/app/appsettings.json
+LoadCredential=appsettings.Production.json:/etc/coding-agent/api/appsettings.Production.json
+ExecStartPre=/usr/bin/test -s %d/appsettings.json
+ExecStartPre=/usr/bin/test -s %d/appsettings.Production.json
+Environment=ASPNETCORE_ENVIRONMENT=Production DOTNET_ENVIRONMENT=Production AgentHost__Role=Api
+Environment=DOTNET_EnableDiagnostics=0 DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1
+Environment=HOME=/var/lib/coding-agent/api TMPDIR=/tmp
+# Public assets stay in the immutable app tree, never the credential content root.
+# Pin fail-closed bootstrap and shutdown bounds above JSON/env.
+# SQL admission state is authoritative; Frozen here does NOT override an Open SQL row.
+# 120s drain + 30s finalization + 65s telemetry = 215s; stop allows 25s margin.
+ExecStart=/usr/bin/dotnet /opt/coding-agent/app/CodingAgent.Api.dll --contentRoot=%d --environment=Production --webroot=/opt/coding-agent/app/wwwroot --AgentHost:Role=Api --AgentSubmissionAdmission:Mode=Frozen --AgentJobs:MaxConcurrentJobs=1 --AgentJobs:ShutdownDrainSeconds=120 --AgentJobs:ShutdownFinalizationReserveSeconds=30 --OpenTelemetry:ShutdownFlushTimeoutMilliseconds=65000
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=120s
+TimeoutStopSec=240s
+KillSignal=SIGTERM
+KillMode=mixed
+SendSIGKILL=yes
+LimitCORE=0
+UMask=0077
+StateDirectory=coding-agent/api
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/coding-agent/api
+ReadOnlyPaths=/etc/coding-agent/api/tls /opt/coding-agent/deployment-route
+InaccessiblePaths=-/etc/coding-agent/worker -/var/lib/coding-agent/worker -/run/credentials/coding-agent-worker.service -/run/docker.sock -/run/user -/var/lib/coding-agent/workspaces
+TemporaryFileSystem=/tmp:rw,nosuid,nodev,size=256M,mode=1777 /var/tmp:rw,nosuid,nodev,noexec,size=32M,mode=1777
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+KeyringMode=private
+RemoveIPC=yes
+CPUQuota=100%
+MemoryHigh=768M
+MemoryMax=1G
+MemorySwapMax=0
+TasksMax=256
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=coding-agent-api
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=2000
+
+[Install]
+WantedBy=multi-user.target

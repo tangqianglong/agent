@@ -206,6 +206,88 @@ class LocalBuildBudgetTests(unittest.TestCase):
         self.tree.nodes[path] = FileNotFoundError('private disappeared file')
         self.assertEqual('unavailable', self.inspect()['status'])
 
+    def test_observation_diagnostic_distinguishes_missing_enumeration(self):
+        self.tree.error = FileNotFoundError('private enumeration path')
+        report = self.inspect()
+        self.assertEqual('missing-entry', report.get('observationError'))
+        self.assertEqual('unavailable', report['status'])
+        self.assertEqual('observation-unavailable', report['reason'])
+        self.assertFalse(report['measurementComplete'])
+        self.assertEqual([self.root], self.tree.scanned)  # No retry.
+        self.assertNotIn('private', json.dumps(report))
+
+    def test_observation_diagnostic_missing_root_still_fails_closed(self):
+        del self.tree.nodes[self.root]
+        report = self.inspect()
+        self.assertEqual('missing-entry', report.get('observationError'))
+        self.assertEqual('unavailable', report['status'])
+        self.assertFalse(report['measurementComplete'])
+        self.assertEqual([], self.tree.scanned)
+
+    def test_observation_diagnostic_disappearing_file_preserves_lower_bound(self):
+        self.tree.add('build/first', 7)
+        second = self.tree.add('build/second', 11)
+        self.tree.nodes[second] = FileNotFoundError('private deleted entry')
+        report = self.inspect()
+        self.assertEqual('missing-entry', report.get('observationError'))
+        self.assertEqual('unavailable', report['status'])
+        self.assertEqual(7, report['observedBytes'])
+        self.assertEqual(1, report['filesObserved'])
+        self.assertEqual(7, report['roles']['build']['observedBytes'])
+        self.assertFalse(report['measurementComplete'])
+        self.assertEqual([self.root, self.root / 'build'], self.tree.scanned)
+
+    def test_observation_diagnostic_distinguishes_access_denied_without_retry(self):
+        self.tree.error = PermissionError('private denial must not leak')
+        report = self.inspect()
+        self.assertEqual('access-denied', report.get('observationError'))
+        self.assertEqual('unavailable', report['status'])
+        self.assertFalse(report['measurementComplete'])
+        self.assertEqual([self.root], self.tree.scanned)
+        self.assertNotIn('private', json.dumps(report))
+
+    def test_observation_diagnostic_io_error_does_not_expose_exception(self):
+        class PrivateIoError(OSError):
+            def __str__(self):
+                raise AssertionError('Do not render exception text')
+        self.tree.error = PrivateIoError('private I/O path')
+        report = self.inspect()
+        self.assertEqual('io-error', report.get('observationError'))
+        self.assertEqual('unavailable', report['status'])
+        self.assertFalse(report['measurementComplete'])
+        self.assertNotIn('private', json.dumps(report))
+        self.assertNotIn('PrivateIoError', json.dumps(report))
+
+    def test_observation_diagnostic_metadata_errors_are_fixed_labels(self):
+        for kind in (ValueError, TypeError, AttributeError, OverflowError):
+            with self.subTest(kind=kind.__name__):
+                self.tree.error = kind('private invalid metadata')
+                report = self.inspect()
+                self.assertEqual('invalid-metadata', report.get('observationError'))
+                self.assertEqual('unavailable', report['status'])
+                self.assertFalse(report['measurementComplete'])
+                self.assertNotIn('private', json.dumps(report))
+
+    def test_observation_diagnostic_cli_retains_nonzero_and_json(self):
+        self.tree.error = FileNotFoundError('private missing')
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = self.policy.main([])
+        self.assertEqual(1, code)
+        report = json.loads(output.getvalue())
+        self.assertEqual('missing-entry', report.get('observationError'))
+        self.assertFalse(report['measurementComplete'])
+
+    def test_observation_diagnostic_not_present_on_success_or_policy_stop(self):
+        self.tree.add('build/file', 1)
+        report = self.inspect()
+        self.assertEqual('continue', report['status'])
+        self.assertNotIn('observationError', report)
+        self.tree.nodes[self.root / 'build' / 'file'].st_size = self.policy.STOP_AT_BYTES
+        report = self.inspect()
+        self.assertEqual('stop', report['status'])
+        self.assertNotIn('observationError', report)
+
     def test_enumeration_limit_is_not_a_complete_measurement(self):
         self.tree.add('build/a', 0)
         self.tree.add('build/b', 0)
