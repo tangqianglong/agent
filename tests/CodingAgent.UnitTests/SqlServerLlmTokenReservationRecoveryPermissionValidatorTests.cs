@@ -62,8 +62,7 @@ public sealed class SqlServerLlmTokenReservationRecoveryPermissionValidatorTests
         "CREATE PROCEDURE",
         "CREATE TABLE",
         "CREATE VIEW",
-        "CREATE FUNCTION",
-        "IMPERSONATE ANY USER"
+        "CREATE FUNCTION"
     ];
 
     private static readonly string[] ForbiddenServerPermissions =

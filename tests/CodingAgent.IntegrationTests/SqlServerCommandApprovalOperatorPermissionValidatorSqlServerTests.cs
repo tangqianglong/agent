@@ -266,7 +266,7 @@ public sealed class SqlServerCommandApprovalOperatorPermissionValidatorSqlServer
     [SqlServerConfiguredTheory]
     [InlineData(SqlServerDatabasePrincipalMapping.Certificate)]
     [InlineData(SqlServerDatabasePrincipalMapping.AsymmetricKey)]
-    public async Task ValidateAsync_CryptographicDatabaseUserImpersonationFailsWithoutBroadMetadata(
+    public async Task CryptographicDatabaseUser_CannotBeTargetOfImpersonateGrantWithoutBroadMetadata(
         SqlServerDatabasePrincipalMapping mapping)
     {
         database.RequireAvailable();
@@ -281,21 +281,17 @@ public sealed class SqlServerCommandApprovalOperatorPermissionValidatorSqlServer
         Assert.Equal(0, await CountVisibleDatabasePrincipalAsync(connection, target.UserName));
         Assert.Equal(0, await CountBroadDatabaseMetadataPermissionsAsync(connection));
 
-        await target.GrantImpersonateAsync(identity.UserName);
+        var exception = await Assert.ThrowsAsync<SqlException>(
+            () => target.GrantImpersonateAsync(identity.UserName));
 
-        Assert.Equal(1, await CountVisibleDatabasePrincipalAsync(connection, target.UserName));
+        Assert.Equal(4606, exception.Number);
+        Assert.Equal(0, await CountVisibleDatabasePrincipalAsync(connection, target.UserName));
         Assert.Equal(0, await CountBroadDatabaseMetadataPermissionsAsync(connection));
-        var exception = await Assert.ThrowsAsync<PermissionValidationException>(
-            () => PermissionValidator.ValidateAsync(connection));
-        Assert.Equal(PermissionValidationFailureKind.Contract, exception.FailureKind);
-        Assert.Contains(target.UserName, exception.Message, StringComparison.Ordinal);
-        Assert.Contains("forbidden IMPERSONATE", exception.Message, StringComparison.Ordinal);
     }
-
     [SqlServerConfiguredTheory]
     [InlineData(SqlServerLoginPrincipalMapping.Certificate)]
     [InlineData(SqlServerLoginPrincipalMapping.AsymmetricKey)]
-    public async Task ValidateAsync_CryptographicServerLoginImpersonationFailsWithoutBroadMetadata(
+    public async Task CryptographicServerLogin_CannotBeTargetOfImpersonateGrantWithoutBroadMetadata(
         SqlServerLoginPrincipalMapping mapping)
     {
         database.RequireAvailable();
@@ -310,17 +306,13 @@ public sealed class SqlServerCommandApprovalOperatorPermissionValidatorSqlServer
         Assert.Equal(0, await CountVisibleServerPrincipalAsync(connection, target.LoginName));
         Assert.Equal(0, await CountBroadServerMetadataPermissionsAsync(connection));
 
-        await target.GrantImpersonateAsync(identity.LoginName);
+        var exception = await Assert.ThrowsAsync<SqlException>(
+            () => target.GrantImpersonateAsync(identity.LoginName));
 
-        Assert.Equal(1, await CountVisibleServerPrincipalAsync(connection, target.LoginName));
+        Assert.Equal(4606, exception.Number);
+        Assert.Equal(0, await CountVisibleServerPrincipalAsync(connection, target.LoginName));
         Assert.Equal(0, await CountBroadServerMetadataPermissionsAsync(connection));
-        var exception = await Assert.ThrowsAsync<PermissionValidationException>(
-            () => PermissionValidator.ValidateAsync(connection));
-        Assert.Equal(PermissionValidationFailureKind.Contract, exception.FailureKind);
-        Assert.Contains(target.LoginName, exception.Message, StringComparison.Ordinal);
-        Assert.Contains("forbidden IMPERSONATE", exception.Message, StringComparison.Ordinal);
     }
-
     [SqlServerConfiguredFact]
     public async Task ValidateAsync_ForbiddenPrimitiveExecutePermissionsFailClosed()
     {

@@ -9,12 +9,21 @@ public sealed class SqlServerLlmTokenLedgerSource : ILlmTokenLedgerSource
     internal const string CapabilitySql = """
         SELECT
             DB_NAME() AS DatabaseName,
-            snapshot_isolation_state,
+            database_context.snapshot_isolation_state,
             CONVERT(int, SERVERPROPERTY(N'EngineEdition')) AS EngineEdition,
             ORIGINAL_LOGIN() AS OriginalLogin,
-            SUSER_SNAME() AS SessionLogin
-        FROM sys.databases
-        WHERE database_id = DB_ID();
+            SUSER_SNAME() AS SessionLogin,
+            CONVERT(bit, CASE
+                WHEN session_context.security_id IS NOT NULL
+                 AND session_context.original_security_id IS NOT NULL
+                 AND session_context.security_id = session_context.original_security_id
+                    THEN 1
+                ELSE 0
+            END) AS ServerExecutionContextIsOriginal
+        FROM sys.databases AS database_context
+        LEFT JOIN sys.dm_exec_sessions AS session_context
+            ON session_context.session_id = @@SPID
+        WHERE database_context.database_id = DB_ID();
         """;
 
     // Resolve mixed catalog/permission collations before DISTINCT and ORDER BY without
@@ -446,7 +455,8 @@ public sealed class SqlServerLlmTokenLedgerSource : ILlmTokenLedgerSource
                 reader.GetByte(1),
                 reader.GetInt32(2),
                 GetNullableString(reader, 3),
-                GetNullableString(reader, 4));
+                GetNullableString(reader, 4),
+                GetNullableBoolean(reader, 5));
         }
         catch (Exception exception) when (IsReaderShapeFailure(exception))
         {
@@ -492,7 +502,7 @@ public sealed class SqlServerLlmTokenLedgerSource : ILlmTokenLedgerSource
         SqlServerLlmTokenLedgerSourceCapability capability) =>
         !string.IsNullOrWhiteSpace(capability.OriginalLogin) &&
         !string.IsNullOrWhiteSpace(capability.SessionLogin) &&
-        string.Equals(capability.OriginalLogin, capability.SessionLogin, StringComparison.Ordinal);
+        capability.ServerExecutionContextIsOriginal is true;
 
     internal static bool SupportsLoginSecurablePermissionScan(int engineEdition) =>
         engineEdition switch
@@ -834,6 +844,9 @@ public sealed class SqlServerLlmTokenLedgerSource : ILlmTokenLedgerSource
     private static byte? GetNullableByte(DbDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : reader.GetByte(ordinal);
 
+    private static bool? GetNullableBoolean(DbDataReader reader, int ordinal) =>
+        reader.IsDBNull(ordinal) ? null : reader.GetBoolean(ordinal);
+
     private static long? GetNullableInt64(DbDataReader reader, int ordinal) =>
         reader.IsDBNull(ordinal) ? null : reader.GetInt64(ordinal);
 
@@ -856,4 +869,5 @@ internal sealed record SqlServerLlmTokenLedgerSourceCapability(
     byte SnapshotIsolationState,
     int EngineEdition,
     string? OriginalLogin,
-    string? SessionLogin);
+    string? SessionLogin,
+    bool? ServerExecutionContextIsOriginal);

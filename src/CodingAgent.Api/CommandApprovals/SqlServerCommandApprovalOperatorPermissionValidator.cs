@@ -26,6 +26,9 @@ internal sealed class CommandApprovalOperatorPermissionValidationException(
 public static class SqlServerCommandApprovalOperatorPermissionValidator
 {
     private const int CommandTimeoutSeconds = 60;
+    // Read enough role-token rows to report the first bounded set of unexpected memberships
+    // by name while still rejecting larger manifests without unbounded materialization.
+    private const int MaximumEffectiveRoleTokenRows = 32;
     private const string OperatorRole = "coding_agent_command_approval_operator";
     private const string GrantOrDenyTokenUsage = "GRANT OR DENY";
     private const string CurrentDatabaseSecurable = "<current-database>";
@@ -231,7 +234,7 @@ public static class SqlServerCommandApprovalOperatorPermissionValidator
 
         EnsureResultShape(reader, "database-role token", "PrincipalId", "RoleName", "TokenUsage");
         var databaseRoleTokens = await ReadEffectiveRoleTokensAsync(
-            reader, AllowedDatabaseRoleTokens.Length, "database-role token", cancellationToken);
+            reader, MaximumEffectiveRoleTokenRows, "database-role token", cancellationToken);
         violations.AddRange(ValidateEffectiveRoleTokens(
             "database",
             databaseRoleTokens,
@@ -248,7 +251,7 @@ public static class SqlServerCommandApprovalOperatorPermissionValidator
             ? AllowedServerRoleTokens
             : [];
         var serverRoleTokens = await ReadEffectiveRoleTokensAsync(
-            reader, expectedServerRoleTokens.Length, "server-role token", cancellationToken);
+            reader, MaximumEffectiveRoleTokenRows, "server-role token", cancellationToken);
         violations.AddRange(ValidateEffectiveRoleTokens(
             "server",
             serverRoleTokens,

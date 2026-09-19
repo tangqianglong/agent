@@ -154,7 +154,7 @@ internal static class EventArchiveSourceValidation
         var minimumSequence = eventCount == 0 ? 0 : events.Min(item => item.Sequence);
         var maximumSequence = eventCount == 0 ? 0 : events.Max(item => item.Sequence);
         var metadataBytes = JsonSerializer.SerializeToUtf8Bytes(
-            new ArchiveJobMetadata(snapshot.Job, snapshot.Idempotency),
+            new ArchiveJobMetadata(snapshot.Job, snapshot.Idempotency, snapshot.Owner),
             JsonOptions);
         return new EventArchiveCandidate(
             snapshot.Job.JobId,
@@ -184,5 +184,8 @@ internal static class EventArchiveSourceValidation
     public static bool IsTerminal(AgentJobStatus status) =>
         status is AgentJobStatus.Succeeded or AgentJobStatus.Failed or AgentJobStatus.Cancelled;
 
-    private sealed record ArchiveJobMetadata(AgentRunJob Job, AgentJobIdempotency? Idempotency);
+    private sealed record ArchiveJobMetadata(
+        AgentRunJob Job,
+        AgentJobIdempotency? Idempotency,
+        AgentResourceOwner Owner);
 }

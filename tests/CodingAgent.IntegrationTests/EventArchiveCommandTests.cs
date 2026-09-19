@@ -602,6 +602,24 @@ public sealed class EventArchiveCommandTests
     }
 
     [Fact]
+    public void CandidateDigest_IncludesOwnerIdentity()
+    {
+        var snapshot = CreateSnapshot(Guid.NewGuid(), AgentJobStatus.Succeeded, [CreateEvent(1)]);
+        var firstOwner = new AgentResourceOwner(new string('a', 64), new string('b', 64));
+        var secondOwner = new AgentResourceOwner(firstOwner.TenantIdSha256, new string('c', 64));
+
+        var first = EventArchiveSourceValidation.CreateCandidate(
+            snapshot with { Owner = firstOwner },
+            OldCompletionTime);
+        var second = EventArchiveSourceValidation.CreateCandidate(
+            snapshot with { Owner = secondOwner },
+            OldCompletionTime);
+
+        Assert.NotEqual(first.JobMetadataDigest, second.JobMetadataDigest);
+        Assert.Equal(first with { JobMetadataDigest = second.JobMetadataDigest }, second);
+    }
+
+    [Fact]
     public async Task Create_DetectsSourceChangeDuringSecondPassAndCleansOwnedStaging()
     {
         using var directory = new TemporaryDirectory();

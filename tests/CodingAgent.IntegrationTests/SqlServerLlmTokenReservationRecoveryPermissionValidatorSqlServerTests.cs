@@ -161,7 +161,7 @@ public sealed class SqlServerLlmTokenReservationRecoveryPermissionValidatorSqlSe
     [SqlServerConfiguredTheory]
     [InlineData(SqlServerDatabasePrincipalMapping.Certificate)]
     [InlineData(SqlServerDatabasePrincipalMapping.AsymmetricKey)]
-    public async Task ValidateAsync_CryptographicDatabaseUserImpersonationFailsWithoutBroadMetadata(
+    public async Task CryptographicDatabaseUser_CannotBeTargetOfImpersonateGrantWithoutBroadMetadata(
         SqlServerDatabasePrincipalMapping mapping)
     {
         database.RequireAvailable();
@@ -176,21 +176,17 @@ public sealed class SqlServerLlmTokenReservationRecoveryPermissionValidatorSqlSe
         Assert.Equal(0, await CountVisibleDatabasePrincipalAsync(connection, target.UserName));
         Assert.Equal(0, await CountBroadDatabaseMetadataPermissionsAsync(connection));
 
-        await target.GrantImpersonateAsync(identity.UserName);
+        var exception = await Assert.ThrowsAsync<SqlException>(
+            () => target.GrantImpersonateAsync(identity.UserName));
 
-        Assert.Equal(1, await CountVisibleDatabasePrincipalAsync(connection, target.UserName));
+        Assert.Equal(4606, exception.Number);
+        Assert.Equal(0, await CountVisibleDatabasePrincipalAsync(connection, target.UserName));
         Assert.Equal(0, await CountBroadDatabaseMetadataPermissionsAsync(connection));
-        var exception = await Assert.ThrowsAsync<PermissionValidationException>(
-            () => PermissionValidator.ValidateAsync(connection));
-        Assert.Equal(PermissionValidationFailureKind.Contract, exception.FailureKind);
-        Assert.Contains(target.UserName, exception.Message, StringComparison.Ordinal);
-        Assert.Contains("forbidden IMPERSONATE", exception.Message, StringComparison.Ordinal);
     }
-
     [SqlServerConfiguredTheory]
     [InlineData(SqlServerLoginPrincipalMapping.Certificate)]
     [InlineData(SqlServerLoginPrincipalMapping.AsymmetricKey)]
-    public async Task ValidateAsync_CryptographicServerLoginImpersonationFailsWithoutBroadMetadata(
+    public async Task CryptographicServerLogin_CannotBeTargetOfImpersonateGrantWithoutBroadMetadata(
         SqlServerLoginPrincipalMapping mapping)
     {
         database.RequireAvailable();
@@ -205,17 +201,13 @@ public sealed class SqlServerLlmTokenReservationRecoveryPermissionValidatorSqlSe
         Assert.Equal(0, await CountVisibleServerPrincipalAsync(connection, target.LoginName));
         Assert.Equal(0, await CountBroadServerMetadataPermissionsAsync(connection));
 
-        await target.GrantImpersonateAsync(identity.LoginName);
+        var exception = await Assert.ThrowsAsync<SqlException>(
+            () => target.GrantImpersonateAsync(identity.LoginName));
 
-        Assert.Equal(1, await CountVisibleServerPrincipalAsync(connection, target.LoginName));
+        Assert.Equal(4606, exception.Number);
+        Assert.Equal(0, await CountVisibleServerPrincipalAsync(connection, target.LoginName));
         Assert.Equal(0, await CountBroadServerMetadataPermissionsAsync(connection));
-        var exception = await Assert.ThrowsAsync<PermissionValidationException>(
-            () => PermissionValidator.ValidateAsync(connection));
-        Assert.Equal(PermissionValidationFailureKind.Contract, exception.FailureKind);
-        Assert.Contains(target.LoginName, exception.Message, StringComparison.Ordinal);
-        Assert.Contains("forbidden IMPERSONATE", exception.Message, StringComparison.Ordinal);
     }
-
     [SqlServerConfiguredTheory]
     [InlineData("EXECUTE")]
     [InlineData("SELECT")]
@@ -638,6 +630,9 @@ public sealed class SqlServerLlmTokenReservationRecoveryPermissionValidatorSqlSe
                 throw new ArgumentOutOfRangeException(nameof(permission));
             }
 
+            if (permission is "CREATE PROCEDURE" or "ALTER ANY SCHEMA")
+                await RevokeOperatorDatabasePermissionAsync(permission);
+
             await using var connection = new SqlConnection(_adminConnectionString);
             await connection.OpenAsync();
             await using var command = connection.CreateCommand();
@@ -657,6 +652,9 @@ public sealed class SqlServerLlmTokenReservationRecoveryPermissionValidatorSqlSe
         {
             if (permission is not "EXECUTE" and not "SELECT" and not "ALTER")
                 throw new ArgumentOutOfRangeException(nameof(permission));
+
+            if (permission == "ALTER")
+                await RevokeOperatorDatabasePermissionAsync("ALTER ANY SCHEMA");
 
             await ExecuteDatabaseGrantAsync($"GRANT {permission} ON SCHEMA::agent TO ");
         }
@@ -679,8 +677,11 @@ public sealed class SqlServerLlmTokenReservationRecoveryPermissionValidatorSqlSe
                 "GRANT EXECUTE ON OBJECT::agent.FreezeAgentRunAttemptLlmBudget TO ");
         }
 
-        public Task GrantProtectedTableAlterAsync() =>
-            ExecuteDatabaseGrantAsync("GRANT ALTER ON OBJECT::agent.AgentRunAttempts TO ");
+        public async Task GrantProtectedTableAlterAsync()
+        {
+            await RevokeOperatorDatabasePermissionAsync("ALTER ANY SCHEMA");
+            await ExecuteDatabaseGrantAsync("GRANT ALTER ON OBJECT::agent.AgentRunAttempts TO ");
+        }
 
         public async Task GrantProtectedColumnSelectAsync()
         {
@@ -701,6 +702,17 @@ public sealed class SqlServerLlmTokenReservationRecoveryPermissionValidatorSqlSe
             await command.ExecuteNonQueryAsync();
         }
 
+        private async Task RevokeOperatorDatabasePermissionAsync(string permission)
+        {
+            if (permission is not "ALTER ANY SCHEMA" and not "CREATE PROCEDURE")
+                throw new ArgumentOutOfRangeException(nameof(permission));
+
+            await using var connection = new SqlConnection(_adminConnectionString);
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = $"REVOKE {permission} FROM [{OperatorRole}];";
+            await command.ExecuteNonQueryAsync();
+        }
         private async Task ExecuteDatabaseGrantAsync(string statementPrefix)
         {
             await using var connection = new SqlConnection(_adminConnectionString);

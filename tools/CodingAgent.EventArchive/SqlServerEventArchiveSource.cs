@@ -64,7 +64,8 @@ internal sealed class SqlServerEventArchiveSource : IEventArchiveSource
 
                 SELECT TOP (0)
                     JobId, Status, UpdatedAt, Payload, CancellationRequested,
-                    IdempotencyKeyHash, IdempotencyRequestHash
+                    IdempotencyKeyHash, IdempotencyRequestHash,
+                    TenantIdSha256, PrincipalIdSha256
                 FROM agent.AgentJobs;
 
                 SELECT TOP (0) JobId, Sequence, Payload
@@ -120,6 +121,8 @@ internal sealed class SqlServerEventArchiveSource : IEventArchiveSource
                     job.CancellationRequested,
                     job.IdempotencyKeyHash,
                     job.IdempotencyRequestHash,
+                    job.TenantIdSha256,
+                    job.PrincipalIdSha256,
                     COALESCE(summary.EventCount, 0) AS EventCount,
                     COALESCE(summary.MinimumSequence, 0) AS MinimumSequence,
                     COALESCE(summary.MaximumSequence, 0) AS MaximumSequence
@@ -144,9 +147,9 @@ internal sealed class SqlServerEventArchiveSource : IEventArchiveSource
             {
                 var snapshot = ReadSnapshotRow(reader, out var eligibilityTimestamp);
                 var candidate = EventArchiveSourceValidation.CreateCandidate(snapshot, eligibilityTimestamp);
-                var eventCount = reader.GetInt64(7);
-                var minimumSequence = reader.GetInt64(8);
-                var maximumSequence = reader.GetInt64(9);
+                var eventCount = reader.GetInt64(9);
+                var minimumSequence = reader.GetInt64(10);
+                var maximumSequence = reader.GetInt64(11);
                 candidate = candidate with
                 {
                     EventCount = eventCount,
@@ -190,7 +193,8 @@ internal sealed class SqlServerEventArchiveSource : IEventArchiveSource
                 command.CommandText = """
                     SELECT
                         JobId, Status, UpdatedAt, Payload, CancellationRequested,
-                        IdempotencyKeyHash, IdempotencyRequestHash
+                        IdempotencyKeyHash, IdempotencyRequestHash,
+                        TenantIdSha256, PrincipalIdSha256
                     FROM agent.AgentJobs
                     WHERE JobId = @JobId;
                     """;
@@ -308,7 +312,22 @@ internal sealed class SqlServerEventArchiveSource : IEventArchiveSource
         if (job.JobId != jobId || job.Status != status || job.CancellationRequested != cancellationRequested)
             throw new EventArchiveIntegrityException("A SQL Job payload is inconsistent with authoritative columns.");
         var idempotency = ReadIdempotency(reader, 5, 6);
-        return new AgentJobSnapshot(job, []) { Idempotency = idempotency };
+        if (reader.IsDBNull(7) || reader.IsDBNull(8))
+            throw new EventArchiveIntegrityException("A SQL Job row contains incomplete owner metadata.");
+        AgentResourceOwner owner;
+        try
+        {
+            owner = new AgentResourceOwner(reader.GetString(7), reader.GetString(8));
+        }
+        catch (ArgumentException exception)
+        {
+            throw new EventArchiveIntegrityException("A SQL Job row contains malformed owner metadata.", exception);
+        }
+        return new AgentJobSnapshot(job, [])
+        {
+            Idempotency = idempotency,
+            Owner = owner
+        };
     }
 
     private static AgentJobIdempotency? ReadIdempotency(SqlDataReader reader, int keyOrdinal, int requestOrdinal)

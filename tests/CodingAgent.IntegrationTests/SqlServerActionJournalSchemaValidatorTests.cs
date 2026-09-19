@@ -1880,7 +1880,7 @@ public sealed partial class SqlServerActionJournalSchemaValidatorTests(SqlServer
                 StringComparison.Ordinal);
         }
         Assert.Contains(
-            "DENY ALTER, CONTROL, DELETE, EXECUTE, INSERT, TAKE OWNERSHIP, UPDATE\n    ON SCHEMA::agent TO coding_agent_llm_token_ledger_auditor;",
+            "DENY ALTER, DELETE, EXECUTE, INSERT, TAKE OWNERSHIP, UPDATE\n    ON SCHEMA::agent TO coding_agent_llm_token_ledger_auditor;",
             schema.ReplaceLineEndings("\n"),
             StringComparison.Ordinal);
         Assert.DoesNotContain(

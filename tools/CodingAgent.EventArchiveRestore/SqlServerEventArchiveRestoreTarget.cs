@@ -20,7 +20,15 @@ internal sealed class SqlServerEventArchiveRestoreTarget : IEventArchiveRestoreT
         IF @EngineEdition IS NULL OR @EngineEdition NOT IN (1, 2, 3, 4, 5, 8)
             THROW 51214, 'The SQL Server engine edition is unsupported for restore permission validation.', 1;
 
-        IF ORIGINAL_LOGIN() IS NULL OR SUSER_SNAME() IS NULL OR ORIGINAL_LOGIN() <> SUSER_SNAME()
+        IF ORIGINAL_LOGIN() IS NULL OR SUSER_SNAME() IS NULL OR NOT EXISTS
+        (
+            SELECT 1
+            FROM sys.dm_exec_sessions AS session_context
+            WHERE session_context.session_id = @@SPID
+              AND session_context.security_id IS NOT NULL
+              AND session_context.original_security_id IS NOT NULL
+              AND session_context.security_id = session_context.original_security_id
+        )
             THROW 51215, 'An impersonated server execution context cannot be used for restore.', 1;
 
         IF EXISTS
@@ -296,14 +304,16 @@ internal sealed class SqlServerEventArchiveRestoreTarget : IEventArchiveRestoreT
                 command.CommandText = """
                     INSERT INTO agent.AgentJobs
                     (
-                        JobId, Status, Payload, CreatedAt, UpdatedAt, CancellationRequested,
+                        JobId, TenantIdSha256, PrincipalIdSha256,
+                        Status, Payload, CreatedAt, UpdatedAt, CancellationRequested,
                         NextAttemptAt, LeaseOwner, LeaseExpiresAt, FencingToken,
                         IdempotencyKeyHash, IdempotencyRequestHash,
                         DeploymentRouteSchemaVersion, DeploymentRouteSha256
                     )
                     VALUES
                     (
-                        @JobId, @Status, @Payload, @CreatedAt, @UpdatedAt, @CancellationRequested,
+                        @JobId, @TenantIdSha256, @PrincipalIdSha256,
+                        @Status, @Payload, @CreatedAt, @UpdatedAt, @CancellationRequested,
                         NULL, NULL, NULL, 0,
                         @IdempotencyKeyHash, @IdempotencyRequestHash,
                         NULL, NULL
@@ -570,7 +580,8 @@ internal sealed class SqlServerEventArchiveRestoreTarget : IEventArchiveRestoreT
                 JobId, Status, Payload, CreatedAt, UpdatedAt, CancellationRequested,
                 NextAttemptAt, LeaseOwner, LeaseExpiresAt, FencingToken,
                 IdempotencyKeyHash, IdempotencyRequestHash,
-                DeploymentRouteSchemaVersion, DeploymentRouteSha256
+                DeploymentRouteSchemaVersion, DeploymentRouteSha256,
+                TenantIdSha256, PrincipalIdSha256
             FROM agent.AgentJobs;
 
             SELECT TOP (0) JobId, Sequence, Payload, CreatedAt
@@ -642,7 +653,8 @@ internal sealed class SqlServerEventArchiveRestoreTarget : IEventArchiveRestoreT
                 JobId, Status, Payload, CreatedAt, UpdatedAt, CancellationRequested,
                 NextAttemptAt, LeaseOwner, LeaseExpiresAt, FencingToken,
                 IdempotencyKeyHash, IdempotencyRequestHash,
-                DeploymentRouteSchemaVersion, DeploymentRouteSha256
+                DeploymentRouteSchemaVersion, DeploymentRouteSha256,
+                TenantIdSha256, PrincipalIdSha256
             FROM agent.AgentJobs;
 
             SELECT TOP (0) JobId, Sequence, Payload, CreatedAt
@@ -656,6 +668,10 @@ internal sealed class SqlServerEventArchiveRestoreTarget : IEventArchiveRestoreT
         command.Parameters.Add(new SqlParameter("@MarkerSha256", SqlDbType.Char, 64)
         {
             Value = _markerSha256
+        });
+        command.Parameters.Add(new SqlParameter("@RecoveryReadOnly", SqlDbType.Bit)
+        {
+            Value = _recoveryReadOnly
         });
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
@@ -674,7 +690,8 @@ internal sealed class SqlServerEventArchiveRestoreTarget : IEventArchiveRestoreT
                 JobId, Status, Payload, CreatedAt, UpdatedAt, CancellationRequested,
                 NextAttemptAt, LeaseOwner, LeaseExpiresAt, FencingToken,
                 IdempotencyKeyHash, IdempotencyRequestHash,
-                DeploymentRouteSchemaVersion, DeploymentRouteSha256
+                DeploymentRouteSchemaVersion, DeploymentRouteSha256,
+                TenantIdSha256, PrincipalIdSha256
             FROM agent.AgentJobs WITH (HOLDLOCK)
             ORDER BY UpdatedAt, JobId;
             """;
@@ -712,7 +729,22 @@ internal sealed class SqlServerEventArchiveRestoreTarget : IEventArchiveRestoreT
                     "A restored SQL Job payload or isolation column is inconsistent with the authoritative row.");
             }
             var idempotency = ReadIdempotency(reader, 10, 11);
-            var snapshot = new AgentJobSnapshot(job, []) { Idempotency = idempotency };
+            AgentResourceOwner owner;
+            try
+            {
+                owner = new AgentResourceOwner(reader.GetString(14), reader.GetString(15));
+            }
+            catch (ArgumentException exception)
+            {
+                throw new EventArchiveIntegrityException(
+                    "A restored SQL Job has invalid authoritative owner identity.",
+                    exception);
+            }
+            var snapshot = new AgentJobSnapshot(job, [])
+            {
+                Idempotency = idempotency,
+                Owner = owner
+            };
             if (!snapshots.TryAdd(jobId, new SqlRestoreSnapshot(updatedAt, snapshot)))
                 throw new EventArchiveIntegrityException("The SQL restore readback contains a duplicate Job identifier.");
         }
@@ -791,6 +823,14 @@ internal sealed class SqlServerEventArchiveRestoreTarget : IEventArchiveRestoreT
         command.Parameters.Add(new SqlParameter("@JobId", SqlDbType.UniqueIdentifier)
         {
             Value = snapshot.Job.JobId
+        });
+        command.Parameters.Add(new SqlParameter("@TenantIdSha256", SqlDbType.Char, 64)
+        {
+            Value = snapshot.Owner.TenantIdSha256
+        });
+        command.Parameters.Add(new SqlParameter("@PrincipalIdSha256", SqlDbType.Char, 64)
+        {
+            Value = snapshot.Owner.PrincipalIdSha256
         });
         command.Parameters.Add(new SqlParameter("@Status", SqlDbType.TinyInt)
         {

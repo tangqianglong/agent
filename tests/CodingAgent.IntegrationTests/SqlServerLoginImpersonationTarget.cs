@@ -148,7 +148,6 @@ internal sealed class SqlServerLoginImpersonationTarget : IAsyncDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        SqlConnection.ClearAllPools();
         await DropAsync(
             _masterConnectionString,
             LoginName,

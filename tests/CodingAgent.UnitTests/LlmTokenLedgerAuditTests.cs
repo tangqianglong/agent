@@ -473,7 +473,7 @@ public sealed class LlmTokenLedgerAuditTests
     }
 
     [Fact]
-    public void SqlSource_CapabilityReadBindsOriginalAndSessionLogin()
+    public void SqlSource_CapabilityReadBindsLoginNamesAndServerSecurityIdentifiers()
     {
         Assert.Contains(
             "ORIGINAL_LOGIN() AS OriginalLogin",
@@ -487,24 +487,39 @@ public sealed class LlmTokenLedgerAuditTests
             "SUSER_ID()",
             SqlServerLlmTokenLedgerSource.CapabilitySql,
             StringComparison.Ordinal);
+        Assert.Contains(
+            "sys.dm_exec_sessions AS session_context",
+            SqlServerLlmTokenLedgerSource.CapabilitySql,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "session_context.security_id = session_context.original_security_id",
+            SqlServerLlmTokenLedgerSource.CapabilitySql,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "session_context.session_id = @@SPID",
+            SqlServerLlmTokenLedgerSource.CapabilitySql,
+            StringComparison.Ordinal);
     }
 
     [Theory]
-    [InlineData(null, "auditor")]
-    [InlineData("auditor", null)]
-    [InlineData("", "auditor")]
-    [InlineData("auditor", " ")]
-    [InlineData("original-login", "session-login")]
+    [InlineData(null, "auditor", true)]
+    [InlineData("auditor", null, true)]
+    [InlineData("", "auditor", true)]
+    [InlineData("auditor", " ", true)]
+    [InlineData("auditor", "auditor", false)]
+    [InlineData("auditor", "auditor", null)]
     public void SqlSource_InitialServerExecutionContextMustBeUnimpersonated(
         string? originalLogin,
-        string? sessionLogin)
+        string? sessionLogin,
+        bool? serverExecutionContextIsOriginal)
     {
         var capability = new SqlServerLlmTokenLedgerSourceCapability(
             "coding-agent",
             SnapshotIsolationState: 1,
             EngineEdition: 3,
             originalLogin,
-            sessionLogin);
+            sessionLogin,
+            serverExecutionContextIsOriginal);
 
         var exception = Assert.Throws<LlmTokenLedgerSourceException>(() =>
             SqlServerLlmTokenLedgerSource.ValidateInitialServerExecutionContext(capability));
@@ -521,8 +536,9 @@ public sealed class LlmTokenLedgerAuditTests
             "coding-agent",
             SnapshotIsolationState: 1,
             EngineEdition: 3,
-            OriginalLogin: "auditor",
-            SessionLogin: "auditor");
+            OriginalLogin: "MicrosoftAccount\auditor@example.test",
+            SessionLogin: "DESKTOP-TEST\auditor",
+            ServerExecutionContextIsOriginal: true);
 
         SqlServerLlmTokenLedgerSource.ValidateInitialServerExecutionContext(capability);
     }
@@ -534,8 +550,9 @@ public sealed class LlmTokenLedgerAuditTests
             "coding-agent",
             SnapshotIsolationState: 1,
             EngineEdition: 3,
-            OriginalLogin: "auditor",
-            SessionLogin: "auditor");
+            OriginalLogin: "MicrosoftAccount\auditor@example.test",
+            SessionLogin: "DESKTOP-TEST\auditor",
+            ServerExecutionContextIsOriginal: true);
         var changedCapabilities = new[]
         {
             beforeRead with { DatabaseName = "other-database" },
@@ -544,7 +561,9 @@ public sealed class LlmTokenLedgerAuditTests
             beforeRead with { OriginalLogin = "other-login", SessionLogin = "other-login" },
             beforeRead with { SessionLogin = "impersonated-login" },
             beforeRead with { OriginalLogin = null },
-            beforeRead with { SessionLogin = null }
+            beforeRead with { SessionLogin = null },
+            beforeRead with { ServerExecutionContextIsOriginal = false },
+            beforeRead with { ServerExecutionContextIsOriginal = null }
         };
 
         SqlServerLlmTokenLedgerSource.ValidateSourceContextUnchanged(beforeRead, beforeRead);

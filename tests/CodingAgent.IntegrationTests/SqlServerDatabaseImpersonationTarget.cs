@@ -143,7 +143,6 @@ internal sealed class SqlServerDatabaseImpersonationTarget : IAsyncDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        SqlConnection.ClearAllPools();
         await DropAsync(
             _adminConnectionString,
             UserName,

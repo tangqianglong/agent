@@ -60,11 +60,18 @@ public sealed class SqlServerLlmTokenLedgerAuditTests(SqlServerAgentJobStoreData
     public async Task Source_ReadsOneBoundedSnapshotAndDetectsPrivilegedIdentity()
     {
         database.RequireAvailable();
-        var connectionString = await database.CreateDatabaseAsync(
+        var adminConnectionString = await database.CreateDatabaseAsync(
             File.ReadAllText(SqlServerAgentJobStoreDatabase.FindSchemaScript()));
-        await EnableSnapshotIsolationAsync(connectionString);
+        await EnableSnapshotIsolationAsync(adminConnectionString);
+        var databaseName = new SqlConnectionStringBuilder(adminConnectionString).InitialCatalog;
+        await using var identity = await LedgerAuditLogin.CreateAsync(
+            adminConnectionString,
+            databaseName);
+        await identity.GrantAgentRunAttemptUpdateAsync();
         var environmentVariable = $"CODING_AGENT_LEDGER_AUDIT_TEST_{Guid.NewGuid():N}";
-        using var environment = new EnvironmentVariableScope(environmentVariable, connectionString);
+        using var environment = new EnvironmentVariableScope(
+            environmentVariable,
+            identity.ConnectionString);
 
         var snapshot = await new SqlServerLlmTokenLedgerSource().ReadAsync(
             environmentVariable,
@@ -180,6 +187,10 @@ public sealed class SqlServerLlmTokenLedgerAuditTests(SqlServerAgentJobStoreData
             "SQL_Latin1_General_CP1_CI_AS", "Latin1_General_CI_AI", "Latin1_General_100_CS_AS"
         });
         var adminConnectionString = await database.CreateDatabaseAsync(string.Empty);
+        using (var pooledFixtureConnection = new SqlConnection(adminConnectionString))
+        {
+            SqlConnection.ClearPool(pooledFixtureConnection);
+        }
         var builder = new SqlConnectionStringBuilder(adminConnectionString);
         var databaseName = builder.InitialCatalog;
         builder.InitialCatalog = "master";
@@ -210,6 +221,12 @@ public sealed class SqlServerLlmTokenLedgerAuditTests(SqlServerAgentJobStoreData
                 CREATE USER [ledger_collation_target] WITHOUT LOGIN;
                 DECLARE @Grantee nvarchar(258) = QUOTENAME(@LoginName);
                 DECLARE @Sql nvarchar(max) =
+                    N'REVOKE UPDATE ON OBJECT::agent.AgentRunAttempts FROM [coding_agent_llm_token_ledger_auditor];' +
+                    N'REVOKE UPDATE ON OBJECT::agent.AgentLlmOperations FROM [coding_agent_llm_token_ledger_auditor];' +
+                    N'REVOKE UPDATE ON OBJECT::agent.AgentLlmDispatchAttempts FROM [coding_agent_llm_token_ledger_auditor];' +
+                    N'REVOKE UPDATE ON OBJECT::agent.AgentLlmTokenReservationRecoveries FROM [coding_agent_llm_token_ledger_auditor];' +
+                    N'REVOKE UPDATE, EXECUTE ON SCHEMA::agent FROM [coding_agent_llm_token_ledger_auditor];' +
+                    N'REVOKE UPDATE, EXECUTE, CREATE TABLE FROM [coding_agent_llm_token_ledger_auditor];' +
                     N'GRANT UPDATE ON OBJECT::agent.AgentRunAttempts TO ' + @Grantee + N';' +
                     N'GRANT UPDATE ON OBJECT::agent.AgentLlmOperations TO ' + @Grantee + N';' +
                     N'GRANT UPDATE ON OBJECT::agent.AgentLlmDispatchAttempts TO ' + @Grantee + N';' +
@@ -339,7 +356,7 @@ public sealed class SqlServerLlmTokenLedgerAuditTests(SqlServerAgentJobStoreData
     [SqlServerConfiguredTheory]
     [InlineData(SqlServerDatabasePrincipalMapping.Certificate)]
     [InlineData(SqlServerDatabasePrincipalMapping.AsymmetricKey)]
-    public async Task Source_CryptographicDatabaseUserImpersonationFailsClosed(
+    public async Task CryptographicDatabaseUser_CannotBeTargetOfImpersonateGrant(
         SqlServerDatabasePrincipalMapping mapping)
     {
         database.RequireAvailable();
@@ -353,57 +370,23 @@ public sealed class SqlServerLlmTokenLedgerAuditTests(SqlServerAgentJobStoreData
         await using var target = await SqlServerDatabaseImpersonationTarget.CreateAsync(
             adminConnectionString,
             mapping);
-        await using (var visibilityConnection = new SqlConnection(identity.ConnectionString))
-        {
-            await visibilityConnection.OpenAsync();
-            Assert.Equal(
-                0,
-                await CountVisibleDatabasePrincipalAsync(
-                    visibilityConnection,
-                    target.UserName));
-            Assert.Equal(0, await CountBroadDatabaseMetadataPermissionsAsync(visibilityConnection));
-        }
+        await using var connection = new SqlConnection(identity.ConnectionString);
+        await connection.OpenAsync();
 
-        await target.GrantImpersonateAsync(identity.LoginName);
-        await using (var visibilityConnection = new SqlConnection(identity.ConnectionString))
-        {
-            await visibilityConnection.OpenAsync();
-            Assert.Equal(
-                1,
-                await CountVisibleDatabasePrincipalAsync(
-                    visibilityConnection,
-                    target.UserName));
-            Assert.Equal(0, await CountBroadDatabaseMetadataPermissionsAsync(visibilityConnection));
-        }
+        Assert.Equal(0, await CountVisibleDatabasePrincipalAsync(connection, target.UserName));
+        Assert.Equal(0, await CountBroadDatabaseMetadataPermissionsAsync(connection));
 
-        var environmentVariable = $"CODING_AGENT_LEDGER_AUDIT_TEST_{Guid.NewGuid():N}";
-        using var environment = new EnvironmentVariableScope(
-            environmentVariable,
-            identity.ConnectionString);
+        var exception = await Assert.ThrowsAsync<SqlException>(
+            () => target.GrantImpersonateAsync(identity.LoginName));
 
-        var snapshot = await new SqlServerLlmTokenLedgerSource().ReadAsync(
-            environmentVariable,
-            commandTimeoutSeconds: 30,
-            maximumRowsPerResultSet: 100,
-            CancellationToken.None);
-        var report = LlmTokenLedgerAuditScanner.Scan(
-            snapshot,
-            LlmTokenLedgerAuditMode.Quiescent);
-
-        Assert.False(snapshot.Permissions.IsSelectOnly);
-        Assert.Contains(
-            "database:IMPERSONATE USER",
-            snapshot.Permissions.EffectiveMutationPermissions);
-        Assert.False(report.Passed);
-        Assert.Contains(
-            report.Issues,
-            issue => issue.Code == LlmTokenLedgerIssueCode.IdentityHasMutationPermissions);
+        Assert.Equal(4606, exception.Number);
+        Assert.Equal(0, await CountVisibleDatabasePrincipalAsync(connection, target.UserName));
+        Assert.Equal(0, await CountBroadDatabaseMetadataPermissionsAsync(connection));
     }
-
     [SqlServerConfiguredTheory]
     [InlineData(SqlServerLoginPrincipalMapping.Certificate)]
     [InlineData(SqlServerLoginPrincipalMapping.AsymmetricKey)]
-    public async Task Source_CryptographicServerLoginImpersonationFailsClosed(
+    public async Task CryptographicServerLogin_CannotBeTargetOfImpersonateGrant(
         SqlServerLoginPrincipalMapping mapping)
     {
         database.RequireAvailable();
@@ -417,31 +400,19 @@ public sealed class SqlServerLlmTokenLedgerAuditTests(SqlServerAgentJobStoreData
         await using var target = await SqlServerLoginImpersonationTarget.CreateAsync(
             adminConnectionString,
             mapping);
-        await target.GrantImpersonateAsync(identity.LoginName);
-        var environmentVariable = $"CODING_AGENT_LEDGER_AUDIT_TEST_{Guid.NewGuid():N}";
-        using var environment = new EnvironmentVariableScope(
-            environmentVariable,
-            identity.ConnectionString);
+        await using var connection = new SqlConnection(identity.ConnectionString);
+        await connection.OpenAsync();
 
-        var snapshot = await new SqlServerLlmTokenLedgerSource().ReadAsync(
-            environmentVariable,
-            commandTimeoutSeconds: 30,
-            maximumRowsPerResultSet: 100,
-            CancellationToken.None);
-        var report = LlmTokenLedgerAuditScanner.Scan(
-            snapshot,
-            LlmTokenLedgerAuditMode.Quiescent);
+        Assert.Equal(0, await CountVisibleServerPrincipalAsync(connection, target.LoginName));
+        Assert.Equal(0, await CountBroadServerMetadataPermissionsAsync(connection));
 
-        Assert.False(snapshot.Permissions.IsSelectOnly);
-        Assert.Contains(
-            "server:IMPERSONATE LOGIN",
-            snapshot.Permissions.EffectiveMutationPermissions);
-        Assert.False(report.Passed);
-        Assert.Contains(
-            report.Issues,
-            issue => issue.Code == LlmTokenLedgerIssueCode.IdentityHasMutationPermissions);
+        var exception = await Assert.ThrowsAsync<SqlException>(
+            () => target.GrantImpersonateAsync(identity.LoginName));
+
+        Assert.Equal(4606, exception.Number);
+        Assert.Equal(0, await CountVisibleServerPrincipalAsync(connection, target.LoginName));
+        Assert.Equal(0, await CountBroadServerMetadataPermissionsAsync(connection));
     }
-
     [SqlServerConfiguredFact]
     public async Task TestIdentityProvisioning_PartialLoginCreationFailureCleansUpOnlyOwnedLogin()
     {
@@ -815,6 +786,27 @@ public sealed class SqlServerLlmTokenLedgerAuditTests(SqlServerAgentJobStoreData
             command.CommandText = """
                 DECLARE @Sql nvarchar(max) =
                     N'GRANT VIEW DEFINITION TO ' + QUOTENAME(@LoginName) + N';';
+                EXEC sys.sp_executesql @Sql;
+                """;
+            command.Parameters.Add(
+                new SqlParameter("@LoginName", SqlDbType.NVarChar, 128) { Value = LoginName });
+            await command.ExecuteNonQueryAsync();
+        }
+
+        public async Task GrantAgentRunAttemptUpdateAsync()
+        {
+            await using var connection = new SqlConnection(_adminConnectionString);
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                REVOKE UPDATE ON OBJECT::agent.AgentRunAttempts
+                    FROM [coding_agent_llm_token_ledger_auditor];
+                REVOKE UPDATE ON SCHEMA::agent
+                    FROM [coding_agent_llm_token_ledger_auditor];
+                REVOKE UPDATE
+                    FROM [coding_agent_llm_token_ledger_auditor];
+                DECLARE @Sql nvarchar(max) =
+                    N'GRANT UPDATE ON OBJECT::agent.AgentRunAttempts TO ' + QUOTENAME(@LoginName) + N';';
                 EXEC sys.sp_executesql @Sql;
                 """;
             command.Parameters.Add(

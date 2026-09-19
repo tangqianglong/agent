@@ -559,7 +559,7 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             normalizedScript,
             StringComparison.OrdinalIgnoreCase);
         Assert.Contains(
-            "DENY ALTER, CONTROL, DELETE, INSERT, TAKE OWNERSHIP, UPDATE ON OBJECT::agent.AgentLlmTokenReservationRecoveries TO coding_agent_llm_token_ledger_auditor",
+            "DENY ALTER, DELETE, INSERT, TAKE OWNERSHIP, UPDATE ON OBJECT::agent.AgentLlmTokenReservationRecoveries TO coding_agent_llm_token_ledger_auditor",
             normalizedScript,
             StringComparison.OrdinalIgnoreCase);
     }
@@ -1476,7 +1476,7 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
         const string userName = "coding_agent_permission_validator_retention_table";
         await ExecuteAsync(
             connection,
-            "REVOKE SELECT ON OBJECT::agent.AgentRetainedGitReferenceRecoveries " +
+            "REVOKE SELECT, CONTROL ON OBJECT::agent.AgentRetainedGitReferenceRecoveries " +
             "FROM coding_agent_runtime; " +
             "GRANT SELECT ON OBJECT::agent.AgentRetainedGitReferenceRecoveries " +
             "TO coding_agent_runtime;");
@@ -1488,8 +1488,7 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             await ExecuteAsync(connection, $"EXECUTE AS USER = N'{userName}';");
             impersonating = true;
 
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => SqlServerRuntimePermissionValidator.ValidateAsync(connection));
+            var exception = await AssertContractFailureAsync(connection);
 
             Assert.Contains("forbidden SELECT", exception.Message, StringComparison.Ordinal);
             Assert.Contains(
@@ -1528,8 +1527,7 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             await ExecuteAsync(connection, $"EXECUTE AS USER = N'{userName}';");
             impersonating = true;
 
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => SqlServerRuntimePermissionValidator.ValidateAsync(connection));
+            var exception = await AssertContractFailureAsync(connection);
 
             Assert.Contains("forbidden EXECUTE", exception.Message, StringComparison.Ordinal);
             Assert.Contains(
@@ -1565,8 +1563,7 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             await ExecuteAsync(connection, $"EXECUTE AS USER = N'{userName}';");
             impersonating = true;
 
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => SqlServerRuntimePermissionValidator.ValidateAsync(connection));
+            var exception = await AssertContractFailureAsync(connection);
 
             Assert.Contains("required EXECUTE", exception.Message, StringComparison.Ordinal);
             Assert.Contains("agent.FreezeAgentRunAttemptLlmBudget", exception.Message, StringComparison.Ordinal);
@@ -1599,8 +1596,7 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             await ExecuteAsync(connection, $"EXECUTE AS USER = N'{userName}';");
             impersonating = true;
 
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => SqlServerRuntimePermissionValidator.ValidateAsync(connection));
+            var exception = await AssertContractFailureAsync(connection);
 
             Assert.Contains("required EXECUTE", exception.Message, StringComparison.Ordinal);
             Assert.Contains("agent.SubmitAgentJobDecision", exception.Message, StringComparison.Ordinal);
@@ -1633,8 +1629,7 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             await ExecuteAsync(connection, $"EXECUTE AS USER = N'{userName}';");
             impersonating = true;
 
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => SqlServerRuntimePermissionValidator.ValidateAsync(connection));
+            var exception = await AssertContractFailureAsync(connection);
 
             Assert.Contains("required EXECUTE", exception.Message, StringComparison.Ordinal);
             Assert.Contains("agent.ConsumeAgentCommandApprovalForDispatch", exception.Message, StringComparison.Ordinal);
@@ -1670,8 +1665,7 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             await ExecuteAsync(connection, $"EXECUTE AS USER = N'{userName}';");
             impersonating = true;
 
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => SqlServerRuntimePermissionValidator.ValidateAsync(connection));
+            var exception = await AssertContractFailureAsync(connection);
 
             Assert.Contains("forbidden EXECUTE", exception.Message, StringComparison.Ordinal);
             Assert.Contains("agent.DecideAgentCommandApprovalRequest", exception.Message, StringComparison.Ordinal);
@@ -1710,8 +1704,7 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             await ExecuteAsync(connection, $"EXECUTE AS USER = N'{userName}';");
             impersonating = true;
 
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => SqlServerRuntimePermissionValidator.ValidateAsync(connection));
+            var exception = await AssertContractFailureAsync(connection);
 
             Assert.Contains("forbidden SELECT", exception.Message, StringComparison.Ordinal);
             Assert.Contains("agent.AgentCommandApprovalEvents", exception.Message, StringComparison.Ordinal);
@@ -1742,8 +1735,7 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             await ExecuteAsync(connection, $"EXECUTE AS USER = N'{userName}';");
             impersonating = true;
 
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => SqlServerRuntimePermissionValidator.ValidateAsync(connection));
+            var exception = await AssertContractFailureAsync(connection);
 
             Assert.Contains("database user='coding_agent_permission_validator_excess'", exception.Message, StringComparison.Ordinal);
             Assert.Contains("forbidden UPDATE", exception.Message, StringComparison.Ordinal);
@@ -1785,8 +1777,7 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             await ExecuteAsync(connection, $"EXECUTE AS USER = N'{userName}';");
             impersonating = true;
 
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => SqlServerRuntimePermissionValidator.ValidateAsync(connection));
+            var exception = await AssertContractFailureAsync(connection);
 
             Assert.Contains("forbidden TAKE OWNERSHIP", exception.Message, StringComparison.Ordinal);
             Assert.Contains("agent.AgentCommandApprovalRequests", exception.Message, StringComparison.Ordinal);
@@ -1818,8 +1809,7 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             await ExecuteAsync(connection, $"EXECUTE AS USER = N'{userName}';");
             impersonating = true;
 
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => SqlServerRuntimePermissionValidator.ValidateAsync(connection));
+            var exception = await AssertContractFailureAsync(connection);
 
             Assert.Contains("forbidden ALTER ANY ROLE", exception.Message, StringComparison.Ordinal);
             Assert.Contains("DATABASE::<current-database>", exception.Message, StringComparison.Ordinal);
@@ -1863,11 +1853,10 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             Assert.Equal(1, await CountVisibleDatabasePrincipalAsync(connection, targetUserName));
             Assert.Equal(0, await CountBroadDatabaseMetadataPermissionsAsync(connection));
 
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => SqlServerRuntimePermissionValidator.ValidateAsync(connection));
+            var exception = await AssertContractFailureAsync(connection);
 
             Assert.Contains("forbidden IMPERSONATE", exception.Message, StringComparison.Ordinal);
-            Assert.Contains($"USER::{targetUserName}", exception.Message, StringComparison.Ordinal);
+            Assert.Contains($"USER::'{targetUserName}'", exception.Message, StringComparison.Ordinal);
         }
         finally
         {
@@ -1897,11 +1886,12 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             impersonating = true;
             Assert.True(await CountBroadDatabaseMetadataPermissionsAsync(connection) > 0);
 
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => SqlServerRuntimePermissionValidator.ValidateAsync(connection));
+            var exception = await AssertContractFailureAsync(connection);
 
-            Assert.Contains("forbidden VIEW DEFINITION", exception.Message, StringComparison.Ordinal);
-            Assert.Contains("DATABASE::<current-database>", exception.Message, StringComparison.Ordinal);
+            Assert.Contains(
+                "forbidden broad metadata visibility permission VIEW DEFINITION is effective at DATABASE scope",
+                exception.Message,
+                StringComparison.Ordinal);
         }
         finally
         {
@@ -1938,8 +1928,7 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             await ExecuteAsync(connection, $"EXECUTE AS LOGIN = N'{loginName}';");
             impersonating = true;
 
-            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                () => SqlServerRuntimePermissionValidator.ValidateAsync(connection));
+            var exception = await AssertContractFailureAsync(connection);
 
             Assert.Contains(
                 "server execution context is impersonated or indeterminate",
@@ -1998,17 +1987,17 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             {
                 IntegratedSecurity = false,
                 UserID = loginName,
-                Password = loginPassword
+                Password = loginPassword,
+                Pooling = false
             }.ConnectionString;
             var runtimeConnection = new SqlConnection(runtimeConnectionString);
             try
             {
                 await runtimeConnection.OpenAsync();
-                var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                    () => SqlServerRuntimePermissionValidator.ValidateAsync(runtimeConnection));
+                var exception = await AssertContractFailureAsync(runtimeConnection);
 
                 Assert.Contains("forbidden IMPERSONATE", exception.Message, StringComparison.Ordinal);
-                Assert.Contains($"LOGIN::{targetLoginName}", exception.Message, StringComparison.Ordinal);
+                Assert.Contains($"LOGIN::'{targetLoginName}'", exception.Message, StringComparison.Ordinal);
                 Assert.DoesNotContain(
                     "server execution context is impersonated or indeterminate",
                     exception.Message,
@@ -2017,7 +2006,6 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             finally
             {
                 await runtimeConnection.DisposeAsync();
-                SqlConnection.ClearPool(runtimeConnection);
             }
         }
         finally
@@ -2032,6 +2020,8 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
                     DROP USER [{loginName}];
                 END;
                 USE [master];
+                IF SUSER_ID(N'{loginName}') IS NOT NULL AND SUSER_ID(N'{targetLoginName}') IS NOT NULL
+                    REVOKE IMPERSONATE ON LOGIN::[{targetLoginName}] FROM [{loginName}];
                 IF SUSER_ID(N'{loginName}') IS NOT NULL DROP LOGIN [{loginName}];
                 IF SUSER_ID(N'{targetLoginName}') IS NOT NULL DROP LOGIN [{targetLoginName}];
                 """);
@@ -2067,22 +2057,23 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             {
                 IntegratedSecurity = false,
                 UserID = loginName,
-                Password = loginPassword
+                Password = loginPassword,
+                Pooling = false
             }.ConnectionString;
             var runtimeConnection = new SqlConnection(runtimeConnectionString);
             try
             {
                 await runtimeConnection.OpenAsync();
-                var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                    () => SqlServerRuntimePermissionValidator.ValidateAsync(runtimeConnection));
+                var exception = await AssertContractFailureAsync(runtimeConnection);
 
-                Assert.Contains("forbidden VIEW ANY DEFINITION", exception.Message, StringComparison.Ordinal);
-                Assert.Contains("SERVER::<server>", exception.Message, StringComparison.Ordinal);
+                Assert.Contains(
+                    "forbidden broad metadata visibility permission VIEW ANY DEFINITION is effective at SERVER scope",
+                    exception.Message,
+                    StringComparison.Ordinal);
             }
             finally
             {
                 await runtimeConnection.DisposeAsync();
-                SqlConnection.ClearPool(runtimeConnection);
             }
         }
         finally
@@ -2105,7 +2096,7 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
     [SqlServerConfiguredTheory]
     [InlineData(SqlServerLoginPrincipalMapping.Certificate)]
     [InlineData(SqlServerLoginPrincipalMapping.AsymmetricKey)]
-    public async Task ValidateAsync_CryptographicServerLoginImpersonationPermissionFailsClosed(
+    public async Task CryptographicServerLogin_CannotBeTargetOfImpersonateGrant(
         SqlServerLoginPrincipalMapping mapping)
     {
         database.RequireAvailable();
@@ -2133,33 +2124,11 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             target = await SqlServerLoginImpersonationTarget.CreateAsync(
                 connectionString,
                 mapping);
-            await target.GrantImpersonateAsync(loginName);
 
-            var runtimeConnectionString = new SqlConnectionStringBuilder(connectionString)
-            {
-                IntegratedSecurity = false,
-                UserID = loginName,
-                Password = loginPassword
-            }.ConnectionString;
-            var runtimeConnection = new SqlConnection(runtimeConnectionString);
-            try
-            {
-                await runtimeConnection.OpenAsync();
-                var exception = await Assert.ThrowsAsync<InvalidOperationException>(
-                    () => SqlServerRuntimePermissionValidator.ValidateAsync(runtimeConnection));
+            var exception = await Assert.ThrowsAsync<SqlException>(
+                () => target.GrantImpersonateAsync(loginName));
 
-                Assert.Contains("forbidden IMPERSONATE", exception.Message, StringComparison.Ordinal);
-                Assert.Contains($"LOGIN::{target.LoginName}", exception.Message, StringComparison.Ordinal);
-                Assert.DoesNotContain(
-                    "server execution context is impersonated or indeterminate",
-                    exception.Message,
-                    StringComparison.Ordinal);
-            }
-            finally
-            {
-                await runtimeConnection.DisposeAsync();
-                SqlConnection.ClearPool(runtimeConnection);
-            }
+            Assert.Equal(4606, exception.Number);
         }
         finally
         {
@@ -2429,6 +2398,15 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
         return Convert.ToInt32(
             await command.ExecuteScalarAsync(),
             System.Globalization.CultureInfo.InvariantCulture);
+    }
+
+    private static async Task<RuntimePermissionValidationException> AssertContractFailureAsync(
+        SqlConnection connection)
+    {
+        var exception = await Assert.ThrowsAsync<RuntimePermissionValidationException>(
+            () => SqlServerRuntimePermissionValidator.ValidateAsync(connection));
+        Assert.Equal(RuntimePermissionValidationFailureKind.Contract, exception.FailureKind);
+        return exception;
     }
 
     private static async Task AssertSqlErrorAsync(int expectedNumber, Func<Task> action)

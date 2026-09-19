@@ -12158,19 +12158,22 @@ DENY ALTER ANY ROLE, ALTER ANY SCHEMA, ALTER ANY USER, CREATE PROCEDURE, CREATE 
     TO coding_agent_llm_token_reservation_operator;
 
 /* Independent reconciliation identity: exact SELECT surface, with no runtime or mutation capability. */
+/* Do not DENY CONTROL to this read-only role: CONTROL implies SELECT, so a CONTROL deny would
+   override the four explicit SELECT grants. Mutation authority remains individually denied below,
+   and the audit source rejects any additional effective permission before reading the ledger. */
 GRANT SELECT ON OBJECT::agent.AgentRunAttempts TO coding_agent_llm_token_ledger_auditor;
 GRANT SELECT ON OBJECT::agent.AgentLlmOperations TO coding_agent_llm_token_ledger_auditor;
 GRANT SELECT ON OBJECT::agent.AgentLlmDispatchAttempts TO coding_agent_llm_token_ledger_auditor;
 GRANT SELECT ON OBJECT::agent.AgentLlmTokenReservationRecoveries TO coding_agent_llm_token_ledger_auditor;
-DENY ALTER, CONTROL, DELETE, INSERT, TAKE OWNERSHIP, UPDATE
+DENY ALTER, DELETE, INSERT, TAKE OWNERSHIP, UPDATE
     ON OBJECT::agent.AgentLlmTokenReservationRecoveries TO coding_agent_llm_token_ledger_auditor;
-DENY ALTER, CONTROL, DELETE, INSERT, TAKE OWNERSHIP, UPDATE
+DENY ALTER, DELETE, INSERT, TAKE OWNERSHIP, UPDATE
     ON OBJECT::agent.AgentRunAttempts TO coding_agent_llm_token_ledger_auditor;
-DENY ALTER, CONTROL, DELETE, INSERT, TAKE OWNERSHIP, UPDATE
+DENY ALTER, DELETE, INSERT, TAKE OWNERSHIP, UPDATE
     ON OBJECT::agent.AgentLlmOperations TO coding_agent_llm_token_ledger_auditor;
-DENY ALTER, CONTROL, DELETE, INSERT, TAKE OWNERSHIP, UPDATE
+DENY ALTER, DELETE, INSERT, TAKE OWNERSHIP, UPDATE
     ON OBJECT::agent.AgentLlmDispatchAttempts TO coding_agent_llm_token_ledger_auditor;
-DENY ALTER, CONTROL, DELETE, EXECUTE, INSERT, TAKE OWNERSHIP, UPDATE
+DENY ALTER, DELETE, EXECUTE, INSERT, TAKE OWNERSHIP, UPDATE
     ON SCHEMA::agent TO coding_agent_llm_token_ledger_auditor;
 DENY ALTER ANY DATABASE AUDIT,
     ALTER ANY DATABASE SCOPED CONFIGURATION, ALTER ANY ROLE, ALTER ANY SCHEMA, ALTER ANY USER,

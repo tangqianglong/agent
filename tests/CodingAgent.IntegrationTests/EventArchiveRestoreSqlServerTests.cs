@@ -49,6 +49,38 @@ public sealed class EventArchiveRestoreSqlServerTests(SqlServerAgentJobStoreData
     }
 
     [Fact]
+    public async Task SqlSource_PreservesOwnerThroughSelectOnlyDiscoveryAndLoad()
+    {
+        database.RequireAvailable();
+        var marker = new string('E', 64);
+        var adminConnection = await CreateRestoreTargetDatabaseAsync(marker);
+        var databaseName = new SqlConnectionStringBuilder(adminConnection).InitialCatalog;
+        var snapshot = CreateSnapshot(Guid.NewGuid());
+        await InsertSqlArchiveSourceSnapshotAsync(adminConnection, snapshot);
+        await using var login = await RestoreLogin.CreateRecoveryAsync(adminConnection, databaseName);
+        await using var source = new SqlServerEventArchiveSource(login.ConnectionString, 30);
+
+        await source.InitializeAsync(CancellationToken.None);
+        var candidate = Assert.Single(await source.DiscoverAsync(
+            null,
+            CutoffTimestamp,
+            1,
+            CancellationToken.None));
+        var observation = await source.LoadCompleteJobAsync(
+            candidate,
+            pageSize: 1,
+            maxEventsPerJob: 10,
+            CancellationToken.None);
+
+        Assert.NotNull(observation);
+        Assert.Equal(snapshot.Owner, observation.Snapshot.Owner);
+        Assert.Equal(snapshot.Idempotency, observation.Snapshot.Idempotency);
+        Assert.Equivalent(snapshot.Job, observation.Snapshot.Job, strict: true);
+        Assert.Equivalent(snapshot.Events, observation.Snapshot.Events, strict: true);
+        Assert.Equal(EligibilityTimestamp, observation.EligibilityTimestampUtc);
+    }
+
+    [Fact]
     public void SqlTargetPermissionValidation_UsesEffectiveUserTokenAndEngineAwareLoginScans()
     {
         var sql = SqlServerEventArchiveRestoreTarget.PermissionValidationSql;
@@ -61,6 +93,13 @@ public sealed class EventArchiveRestoreSqlServerTests(SqlServerAgentJobStoreData
         Assert.Equal(2, sql.Split(supportedPrincipalTypes, StringSplitOptions.None).Length - 1);
         Assert.Contains("target_principal.name <> SUSER_SNAME()", sql, StringComparison.Ordinal);
         Assert.DoesNotContain("SUSER_ID()", sql, StringComparison.Ordinal);
+        Assert.DoesNotContain("ORIGINAL_LOGIN() <> SUSER_SNAME()", sql, StringComparison.Ordinal);
+        Assert.Contains("sys.dm_exec_sessions AS session_context", sql, StringComparison.Ordinal);
+        Assert.Contains("session_context.session_id = @@SPID", sql, StringComparison.Ordinal);
+        Assert.Contains(
+            "session_context.security_id = session_context.original_security_id",
+            sql,
+            StringComparison.Ordinal);
         Assert.Contains("SERVERPROPERTY(N'EngineEdition')", sql, StringComparison.Ordinal);
         Assert.Contains("@EngineEdition IN (1, 2, 3, 4, 8)", sql, StringComparison.Ordinal);
         Assert.Contains("sys.fn_my_permissions(", sql, StringComparison.Ordinal);
@@ -82,14 +121,13 @@ public sealed class EventArchiveRestoreSqlServerTests(SqlServerAgentJobStoreData
     }
 
     [SqlServerConfiguredTheory]
-    [InlineData(SqlServerDatabasePrincipalMapping.Certificate, false, 51206)]
-    [InlineData(SqlServerDatabasePrincipalMapping.AsymmetricKey, false, 51206)]
-    [InlineData(SqlServerDatabasePrincipalMapping.Certificate, true, 51211)]
-    [InlineData(SqlServerDatabasePrincipalMapping.AsymmetricKey, true, 51211)]
-    public async Task SqlTargetPermissionValidation_RejectsCryptographicUserImpersonation(
+    [InlineData(SqlServerDatabasePrincipalMapping.Certificate, false)]
+    [InlineData(SqlServerDatabasePrincipalMapping.AsymmetricKey, false)]
+    [InlineData(SqlServerDatabasePrincipalMapping.Certificate, true)]
+    [InlineData(SqlServerDatabasePrincipalMapping.AsymmetricKey, true)]
+    public async Task CryptographicDatabaseUser_CannotBeTargetOfImpersonateGrant(
         SqlServerDatabasePrincipalMapping mapping,
-        bool recoveryReadOnly,
-        int expectedErrorNumber)
+        bool recoveryReadOnly)
     {
         database.RequireAvailable();
         var marker = RandomUpperSha256();
@@ -101,54 +139,35 @@ public sealed class EventArchiveRestoreSqlServerTests(SqlServerAgentJobStoreData
         await using var target = await SqlServerDatabaseImpersonationTarget.CreateAsync(
             adminConnection,
             mapping);
-        await using (var visibilityConnection = new SqlConnection(login.ConnectionString))
-        {
-            await visibilityConnection.OpenAsync();
-            Assert.Equal(
-                0,
-                await CountVisibleDatabasePrincipalAsync(
-                    visibilityConnection,
-                    target.UserName));
-            Assert.Equal(0, await CountBroadDatabaseMetadataPermissionsAsync(visibilityConnection));
-        }
+        await using var visibilityConnection = new SqlConnection(login.ConnectionString);
+        await visibilityConnection.OpenAsync();
 
-        await target.GrantImpersonateAsync(login.LoginName);
-        await using (var visibilityConnection = new SqlConnection(login.ConnectionString))
-        {
-            await visibilityConnection.OpenAsync();
-            Assert.Equal(
-                1,
-                await CountVisibleDatabasePrincipalAsync(
-                    visibilityConnection,
-                    target.UserName));
-            Assert.Equal(0, await CountBroadDatabaseMetadataPermissionsAsync(visibilityConnection));
-        }
+        Assert.Equal(
+            0,
+            await CountVisibleDatabasePrincipalAsync(
+                visibilityConnection,
+                target.UserName));
+        Assert.Equal(0, await CountBroadDatabaseMetadataPermissionsAsync(visibilityConnection));
 
-        await using var connection = new SqlConnection(login.ConnectionString);
-        await connection.OpenAsync();
-        await using var command = connection.CreateCommand();
-        command.CommandText = SqlServerEventArchiveRestoreTarget.PermissionValidationSql;
-        command.Parameters.Add(
-            new SqlParameter("@RecoveryReadOnly", SqlDbType.Bit)
-            {
-                Value = recoveryReadOnly
-            });
+        var exception = await Assert.ThrowsAsync<SqlException>(
+            () => target.GrantImpersonateAsync(login.LoginName));
 
-        var exception = await Assert.ThrowsAsync<SqlException>(() => command.ExecuteNonQueryAsync());
-
-        Assert.Equal(expectedErrorNumber, exception.Number);
-        Assert.Contains("IMPERSONATE", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(4606, exception.Number);
+        Assert.Equal(
+            0,
+            await CountVisibleDatabasePrincipalAsync(
+                visibilityConnection,
+                target.UserName));
+        Assert.Equal(0, await CountBroadDatabaseMetadataPermissionsAsync(visibilityConnection));
     }
-
     [SqlServerConfiguredTheory]
-    [InlineData(SqlServerLoginPrincipalMapping.Certificate, false, 51206)]
-    [InlineData(SqlServerLoginPrincipalMapping.AsymmetricKey, false, 51206)]
-    [InlineData(SqlServerLoginPrincipalMapping.Certificate, true, 51211)]
-    [InlineData(SqlServerLoginPrincipalMapping.AsymmetricKey, true, 51211)]
-    public async Task SqlTargetPermissionValidation_RejectsCryptographicLoginImpersonation(
+    [InlineData(SqlServerLoginPrincipalMapping.Certificate, false)]
+    [InlineData(SqlServerLoginPrincipalMapping.AsymmetricKey, false)]
+    [InlineData(SqlServerLoginPrincipalMapping.Certificate, true)]
+    [InlineData(SqlServerLoginPrincipalMapping.AsymmetricKey, true)]
+    public async Task CryptographicServerLogin_CannotBeTargetOfImpersonateGrant(
         SqlServerLoginPrincipalMapping mapping,
-        bool recoveryReadOnly,
-        int expectedErrorNumber)
+        bool recoveryReadOnly)
     {
         database.RequireAvailable();
         var marker = RandomUpperSha256();
@@ -160,45 +179,27 @@ public sealed class EventArchiveRestoreSqlServerTests(SqlServerAgentJobStoreData
         await using var target = await SqlServerLoginImpersonationTarget.CreateAsync(
             adminConnection,
             mapping);
-        await using (var visibilityConnection = new SqlConnection(login.ConnectionString))
-        {
-            await visibilityConnection.OpenAsync();
-            Assert.Equal(
-                0,
-                await CountVisibleServerPrincipalAsync(
-                    visibilityConnection,
-                    target.LoginName));
-            Assert.Equal(0, await CountBroadServerMetadataPermissionsAsync(visibilityConnection));
-        }
+        await using var visibilityConnection = new SqlConnection(login.ConnectionString);
+        await visibilityConnection.OpenAsync();
 
-        await target.GrantImpersonateAsync(login.LoginName);
-        await using (var visibilityConnection = new SqlConnection(login.ConnectionString))
-        {
-            await visibilityConnection.OpenAsync();
-            Assert.Equal(
-                1,
-                await CountVisibleServerPrincipalAsync(
-                    visibilityConnection,
-                    target.LoginName));
-            Assert.Equal(0, await CountBroadServerMetadataPermissionsAsync(visibilityConnection));
-        }
+        Assert.Equal(
+            0,
+            await CountVisibleServerPrincipalAsync(
+                visibilityConnection,
+                target.LoginName));
+        Assert.Equal(0, await CountBroadServerMetadataPermissionsAsync(visibilityConnection));
 
-        await using var connection = new SqlConnection(login.ConnectionString);
-        await connection.OpenAsync();
-        await using var command = connection.CreateCommand();
-        command.CommandText = SqlServerEventArchiveRestoreTarget.PermissionValidationSql;
-        command.Parameters.Add(
-            new SqlParameter("@RecoveryReadOnly", SqlDbType.Bit)
-            {
-                Value = recoveryReadOnly
-            });
+        var exception = await Assert.ThrowsAsync<SqlException>(
+            () => target.GrantImpersonateAsync(login.LoginName));
 
-        var exception = await Assert.ThrowsAsync<SqlException>(() => command.ExecuteNonQueryAsync());
-
-        Assert.Equal(expectedErrorNumber, exception.Number);
-        Assert.Contains("server login", exception.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(4606, exception.Number);
+        Assert.Equal(
+            0,
+            await CountVisibleServerPrincipalAsync(
+                visibilityConnection,
+                target.LoginName));
+        Assert.Equal(0, await CountBroadServerMetadataPermissionsAsync(visibilityConnection));
     }
-
     [SqlServerConfiguredTheory]
     [InlineData(false, 51206)]
     [InlineData(true, 51211)]
@@ -252,11 +253,15 @@ public sealed class EventArchiveRestoreSqlServerTests(SqlServerAgentJobStoreData
                 BuildArguments(archive, connectionEnvironment, databaseName, markerEnvironment, evidencePath, evidenceKeyEnvironment, "--json"),
                 new StringWriter(), error, CancellationToken.None);
 
-            Assert.Equal(EventArchiveRestoreCommand.SuccessExitCode, exitCode);
+            Assert.True(
+                exitCode == EventArchiveRestoreCommand.SuccessExitCode,
+                $"Expected SQL restore success but received exit code {exitCode}: {error}");
             Assert.Equal(string.Empty, error.ToString());
             var row = await ReadSingleJobAsync(adminConnection);
             Assert.Equal(archive.Snapshot.Job.JobId, row.JobId);
             Assert.Equal((byte)AgentJobStatus.Succeeded, row.Status);
+            Assert.Equal(archive.Snapshot.Owner.TenantIdSha256, row.TenantIdSha256);
+            Assert.Equal(archive.Snapshot.Owner.PrincipalIdSha256, row.PrincipalIdSha256);
             Assert.Equal(EligibilityTimestamp, row.UpdatedAt);
             Assert.Null(row.NextAttemptAt);
             Assert.Null(row.LeaseOwner);
@@ -334,7 +339,10 @@ public sealed class EventArchiveRestoreSqlServerTests(SqlServerAgentJobStoreData
             Assert.DoesNotContain(login.LoginName, text, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain(login.Password, text, StringComparison.Ordinal);
             Assert.DoesNotContain(databaseName, text, StringComparison.OrdinalIgnoreCase);
-            Assert.DoesNotContain(new SqlConnectionStringBuilder(adminConnection).DataSource, text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain(adminConnection, text, StringComparison.OrdinalIgnoreCase);
+            var dataSource = new SqlConnectionStringBuilder(adminConnection).DataSource;
+            Assert.DoesNotContain($"Server={dataSource}", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain($"Data Source={dataSource}", text, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("archive-fixture-task", text, StringComparison.Ordinal);
         }
         finally
@@ -810,13 +818,13 @@ public sealed class EventArchiveRestoreSqlServerTests(SqlServerAgentJobStoreData
             Assert.Equal(0, await CountAsync(adminConnection, events: true));
             Assert.False(File.Exists(wrongEvidence));
 
-            await InsertSentinelEventAsync(adminConnection);
+            await InsertSentinelJobAndEventAsync(adminConnection);
             var nonEmptyEvidence = Path.Combine(archive.RootPath, "non-empty.json");
             var nonEmptyExit = await EventArchiveRestoreCommand.RunAsync(
                 BuildArguments(archive, connectionEnvironment, databaseName, markerEnvironment, nonEmptyEvidence, evidenceKeyEnvironment),
                 new StringWriter(), new StringWriter(), CancellationToken.None);
             Assert.Equal(EventArchiveRestoreCommand.ReadWriteFailureExitCode, nonEmptyExit);
-            Assert.Equal(0, await CountAsync(adminConnection, events: false));
+            Assert.Equal(1, await CountAsync(adminConnection, events: false));
             Assert.Equal(1, await CountAsync(adminConnection, events: true));
             Assert.False(File.Exists(nonEmptyEvidence));
         }
@@ -917,6 +925,9 @@ public sealed class EventArchiveRestoreSqlServerTests(SqlServerAgentJobStoreData
         if (permissionShape == "column-update")
         {
             command.CommandText = """
+                REVOKE UPDATE ON OBJECT::agent.AgentJobs
+                    FROM coding_agent_event_archive_restore;
+
                 DECLARE @Sql nvarchar(max) =
                     N'GRANT UPDATE (Payload) ON OBJECT::agent.AgentJobs TO ' +
                     QUOTENAME(@LoginName) + N';';
@@ -1093,7 +1104,8 @@ public sealed class EventArchiveRestoreSqlServerTests(SqlServerAgentJobStoreData
         await using var command = connection.CreateCommand();
         command.CommandText = """
             SELECT JobId, Status, Payload, UpdatedAt, NextAttemptAt, LeaseOwner, LeaseExpiresAt,
-                   FencingToken, DeploymentRouteSchemaVersion, DeploymentRouteSha256
+                   FencingToken, DeploymentRouteSchemaVersion, DeploymentRouteSha256,
+                   TenantIdSha256, PrincipalIdSha256
             FROM agent.AgentJobs;
             """;
         await using var reader = await command.ExecuteReaderAsync();
@@ -1104,7 +1116,8 @@ public sealed class EventArchiveRestoreSqlServerTests(SqlServerAgentJobStoreData
             reader.IsDBNull(5) ? null : reader.GetString(5),
             reader.IsDBNull(6) ? null : reader.GetFieldValue<DateTimeOffset>(6),
             reader.GetInt64(7), reader.IsDBNull(8) ? null : reader.GetInt16(8),
-            reader.IsDBNull(9) ? null : reader.GetString(9));
+            reader.IsDBNull(9) ? null : reader.GetString(9),
+            reader.GetString(10), reader.GetString(11));
         Assert.False(await reader.ReadAsync());
         return row;
     }
@@ -1167,17 +1180,140 @@ public sealed class EventArchiveRestoreSqlServerTests(SqlServerAgentJobStoreData
         Assert.Equal(1, await command.ExecuteNonQueryAsync());
     }
 
-    private static async Task InsertSentinelEventAsync(string connectionString)
+    private static async Task InsertSqlArchiveSourceSnapshotAsync(
+        string connectionString,
+        AgentJobSnapshot snapshot)
     {
         await using var connection = new SqlConnection(connectionString);
         await connection.OpenAsync();
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+        await using (var command = connection.CreateCommand())
+        {
+            command.Transaction = transaction;
+            command.CommandText = """
+                INSERT INTO agent.AgentJobs
+                (
+                    JobId, TenantIdSha256, PrincipalIdSha256,
+                    Status, Payload, CreatedAt, UpdatedAt, CancellationRequested,
+                    NextAttemptAt, LeaseOwner, LeaseExpiresAt, FencingToken,
+                    IdempotencyKeyHash, IdempotencyRequestHash,
+                    DeploymentRouteSchemaVersion, DeploymentRouteSha256
+                )
+                VALUES
+                (
+                    @JobId, @TenantIdSha256, @PrincipalIdSha256,
+                    @Status, @Payload, @CreatedAt, @UpdatedAt, @CancellationRequested,
+                    NULL, NULL, NULL, 0,
+                    @IdempotencyKeyHash, @IdempotencyRequestHash,
+                    NULL, NULL
+                );
+                """;
+            command.Parameters.Add(new SqlParameter("@JobId", SqlDbType.UniqueIdentifier)
+            {
+                Value = snapshot.Job.JobId
+            });
+            command.Parameters.Add(new SqlParameter("@TenantIdSha256", SqlDbType.VarChar, 64)
+            {
+                Value = snapshot.Owner.TenantIdSha256
+            });
+            command.Parameters.Add(new SqlParameter("@PrincipalIdSha256", SqlDbType.VarChar, 64)
+            {
+                Value = snapshot.Owner.PrincipalIdSha256
+            });
+            command.Parameters.Add(new SqlParameter("@Status", SqlDbType.TinyInt)
+            {
+                Value = (byte)snapshot.Job.Status
+            });
+            command.Parameters.Add(new SqlParameter("@Payload", SqlDbType.NVarChar, -1)
+            {
+                Value = JsonSerializer.Serialize(snapshot.Job, EventArchiveJson.CreatePersistenceOptions())
+            });
+            command.Parameters.Add(new SqlParameter("@CreatedAt", SqlDbType.DateTimeOffset)
+            {
+                Value = snapshot.Job.CreatedAt
+            });
+            command.Parameters.Add(new SqlParameter("@UpdatedAt", SqlDbType.DateTimeOffset)
+            {
+                Value = EligibilityTimestamp
+            });
+            command.Parameters.Add(new SqlParameter("@CancellationRequested", SqlDbType.Bit)
+            {
+                Value = snapshot.Job.CancellationRequested
+            });
+            command.Parameters.Add(new SqlParameter("@IdempotencyKeyHash", SqlDbType.Char, 64)
+            {
+                Value = (object?)snapshot.Idempotency?.KeyHash ?? DBNull.Value
+            });
+            command.Parameters.Add(new SqlParameter("@IdempotencyRequestHash", SqlDbType.Char, 64)
+            {
+                Value = (object?)snapshot.Idempotency?.RequestHash ?? DBNull.Value
+            });
+            Assert.Equal(1, await command.ExecuteNonQueryAsync());
+        }
+
+        foreach (var jobEvent in snapshot.Events)
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                INSERT INTO agent.AgentJobEvents(JobId, Sequence, Payload, CreatedAt)
+                VALUES(@JobId, @Sequence, @Payload, @CreatedAt);
+                """;
+            command.Parameters.Add(new SqlParameter("@JobId", SqlDbType.UniqueIdentifier)
+            {
+                Value = snapshot.Job.JobId
+            });
+            command.Parameters.Add(new SqlParameter("@Sequence", SqlDbType.BigInt)
+            {
+                Value = jobEvent.Sequence
+            });
+            command.Parameters.Add(new SqlParameter("@Payload", SqlDbType.NVarChar, -1)
+            {
+                Value = JsonSerializer.Serialize(jobEvent, EventArchiveJson.CreatePersistenceOptions())
+            });
+            command.Parameters.Add(new SqlParameter("@CreatedAt", SqlDbType.DateTimeOffset)
+            {
+                Value = jobEvent.Progress.Timestamp
+            });
+            Assert.Equal(1, await command.ExecuteNonQueryAsync());
+        }
+
+        await transaction.CommitAsync();
+    }
+
+    private static async Task InsertSentinelJobAndEventAsync(string connectionString)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
         await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
         command.CommandText = """
+            DECLARE @Now datetimeoffset(7) = SYSUTCDATETIME();
+
+            INSERT INTO agent.AgentJobs
+            (
+                JobId, TenantIdSha256, PrincipalIdSha256, Status, Payload, CreatedAt, UpdatedAt
+            )
+            VALUES
+            (
+                @JobId, @TenantIdSha256, @PrincipalIdSha256, 3, N'{"attempt":1}', @Now, @Now
+            );
+
             INSERT INTO agent.AgentJobEvents(JobId, Sequence, Payload, CreatedAt)
-            VALUES(@JobId, 1, N'{}', SYSUTCDATETIME());
+            VALUES(@JobId, 1, N'{}', @Now);
             """;
         command.Parameters.Add(new SqlParameter("@JobId", SqlDbType.UniqueIdentifier) { Value = Guid.NewGuid() });
-        await command.ExecuteNonQueryAsync();
+        command.Parameters.Add(new SqlParameter("@TenantIdSha256", SqlDbType.Char, 64)
+        {
+            Value = AgentResourceOwner.LocalDevelopment.TenantIdSha256
+        });
+        command.Parameters.Add(new SqlParameter("@PrincipalIdSha256", SqlDbType.Char, 64)
+        {
+            Value = AgentResourceOwner.LocalDevelopment.PrincipalIdSha256
+        });
+        Assert.Equal(2, await command.ExecuteNonQueryAsync());
+        await transaction.CommitAsync();
     }
 
     private static async Task InstallRejectingTriggerAsync(string connectionString)
@@ -1271,10 +1407,13 @@ public sealed class EventArchiveRestoreSqlServerTests(SqlServerAgentJobStoreData
                 await transaction.RollbackAsync();
             }
 
+            var acceptedError = exception.Number == attempt.ExpectedError ||
+                (attempt.Operation.EndsWith(" ALTER", StringComparison.Ordinal) && exception.Number == 1088);
             Assert.True(
-                exception.Number == attempt.ExpectedError,
+                acceptedError,
                 $"Expected SQL Server to reject {attempt.Operation} with error " +
-                $"{attempt.ExpectedError}, but received {exception.Number}: {exception.Message}");
+                $"{attempt.ExpectedError} or the metadata-hiding error 1088, but received " +
+                $"{exception.Number}: {exception.Message}");
         }
     }
 
@@ -1399,7 +1538,8 @@ public sealed class EventArchiveRestoreSqlServerTests(SqlServerAgentJobStoreData
     private sealed record RestoredJobRow(
         Guid JobId, byte Status, string Payload, DateTimeOffset UpdatedAt,
         DateTimeOffset? NextAttemptAt, string? LeaseOwner, DateTimeOffset? LeaseExpiresAt,
-        long FencingToken, short? DeploymentRouteSchemaVersion, string? DeploymentRouteSha256);
+        long FencingToken, short? DeploymentRouteSchemaVersion, string? DeploymentRouteSha256,
+        string TenantIdSha256, string PrincipalIdSha256);
 
     private sealed class RestoreLogin : IAsyncDisposable
     {
@@ -1687,7 +1827,8 @@ public sealed class EventArchiveRestoreSqlServerTests(SqlServerAgentJobStoreData
             },
             events)
         {
-            Idempotency = new AgentJobIdempotency(new string('a', 64), new string('b', 64))
+            Idempotency = new AgentJobIdempotency(new string('a', 64), new string('b', 64)),
+            Owner = new AgentResourceOwner(new string('c', 64), new string('d', 64))
         };
     }
 

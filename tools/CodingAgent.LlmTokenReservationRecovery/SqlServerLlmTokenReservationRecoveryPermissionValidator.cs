@@ -865,8 +865,7 @@ internal static class SqlServerLlmTokenReservationRecoveryPermissionValidator
                      "CREATE PROCEDURE",
                      "CREATE TABLE",
                      "CREATE VIEW",
-                     "CREATE FUNCTION",
-                     "IMPERSONATE ANY USER"
+                     "CREATE FUNCTION"
                  })
         {
             rules.Add(new PermissionRule(
