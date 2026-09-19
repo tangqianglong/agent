@@ -24,8 +24,11 @@ public sealed class SqlServerCommandApprovalOperatorCredentialRevocationSource :
     private readonly string _connectionString;
     private readonly int _queryTimeoutSeconds;
     private readonly SemaphoreSlim _queryGate = new(1, 1);
+    private readonly object _lifetimeLock = new();
     private long _highWatermark;
+    private int _inFlightCalls;
     private bool _disposed;
+    private bool _queryGateDisposed;
 
     public SqlServerCommandApprovalOperatorCredentialRevocationSource(
         string connectionString,
@@ -53,62 +56,114 @@ public sealed class SqlServerCommandApprovalOperatorCredentialRevocationSource :
         IReadOnlyList<string> configuredCredentialIds,
         CancellationToken cancellationToken)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        ValidateCredentialIds(configuredCredentialIds);
-        cancellationToken.ThrowIfCancellationRequested();
-
-        // One cooperative budget includes queueing, connection establishment and all reads.
-        // Keep owning/awaiting the real query until it settles; never abandon it on timeout.
-        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(_queryTimeoutSeconds));
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
-        var acquired = false;
-        var phase = AgentOperatorRevocationDiagnostics.Phase.Queue;
-        var outcome = AgentOperatorRevocationDiagnostics.Outcome.Unavailable;
-        AgentOperatorRevocationDiagnostics.BeginQueue();
+        BeginCall();
         try
         {
-            await _queryGate.WaitAsync(linked.Token);
-            acquired = true;
-            phase = AgentOperatorRevocationDiagnostics.Phase.Query;
-            AgentOperatorRevocationDiagnostics.EnterQuery();
-            linked.Token.ThrowIfCancellationRequested();
-            var snapshot = await QueryAsync(configuredCredentialIds, linked.Token);
-            linked.Token.ThrowIfCancellationRequested();
-            outcome = AgentOperatorRevocationDiagnostics.Outcome.Succeeded;
-            return snapshot;
-        }
-        catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
-        {
-            outcome = AgentOperatorRevocationDiagnostics.Outcome.CallerCanceled;
-            // SqlClient may use an internal token; expose only the original caller's cancellation.
-            throw new OperationCanceledException(
-                "Command-approval operator credential revocation query was canceled.",
-                exception,
-                cancellationToken);
-        }
-        catch (OperationCanceledException exception) when (deadline.IsCancellationRequested)
-        {
-            outcome = AgentOperatorRevocationDiagnostics.Outcome.Deadline;
-            // An internal deadline is an unavailable authority, not an invalid credential or a caller abort.
-            throw new CommandApprovalOperatorCredentialRevocationUnavailableException(exception);
+            ValidateCredentialIds(configuredCredentialIds);
+            cancellationToken.ThrowIfCancellationRequested();
+
+            // One cooperative budget includes queueing, connection establishment and all reads.
+            // Keep owning/awaiting the real query until it settles; never abandon it on timeout.
+            using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(_queryTimeoutSeconds));
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+            var acquired = false;
+            var phase = AgentOperatorRevocationDiagnostics.Phase.Queue;
+            var outcome = AgentOperatorRevocationDiagnostics.Outcome.Unavailable;
+            AgentOperatorRevocationDiagnostics.BeginQueue();
+            try
+            {
+                await _queryGate.WaitAsync(linked.Token);
+                acquired = true;
+                ThrowIfAdmissionClosed();
+                phase = AgentOperatorRevocationDiagnostics.Phase.Query;
+                AgentOperatorRevocationDiagnostics.EnterQuery();
+                linked.Token.ThrowIfCancellationRequested();
+                var snapshot = await QueryAsync(configuredCredentialIds, linked.Token);
+                linked.Token.ThrowIfCancellationRequested();
+                outcome = AgentOperatorRevocationDiagnostics.Outcome.Succeeded;
+                return snapshot;
+            }
+            catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
+            {
+                outcome = AgentOperatorRevocationDiagnostics.Outcome.CallerCanceled;
+                // SqlClient may use an internal token; expose only the original caller's cancellation.
+                throw new OperationCanceledException(
+                    "Command-approval operator credential revocation query was canceled.",
+                    exception,
+                    cancellationToken);
+            }
+            catch (OperationCanceledException exception) when (deadline.IsCancellationRequested)
+            {
+                outcome = AgentOperatorRevocationDiagnostics.Outcome.Deadline;
+                // An internal deadline is an unavailable authority, not an invalid credential or a caller abort.
+                throw new CommandApprovalOperatorCredentialRevocationUnavailableException(exception);
+            }
+            finally
+            {
+                // Primitive-only accounting cannot publish instruments or invoke observers, even cold.
+                // QueryAsync (including async cleanup) is already settled; never detach it for telemetry.
+                try { AgentOperatorRevocationDiagnostics.Settle(phase, outcome); }
+                finally { if (acquired) _queryGate.Release(); }
+            }
         }
         finally
         {
-            // Primitive-only accounting cannot publish instruments or invoke observers, even cold.
-            // QueryAsync (including async cleanup) is already settled; never detach it for telemetry.
-            try { AgentOperatorRevocationDiagnostics.Settle(phase, outcome); }
-            finally { if (acquired) _queryGate.Release(); }
+            EndCall();
         }
     }
 
     public void Dispose()
     {
-        if (_disposed)
-            return;
+        var disposeQueryGate = false;
+        lock (_lifetimeLock)
+        {
+            if (_disposed)
+                return;
 
-        _disposed = true;
-        _queryGate.Dispose();
+            _disposed = true;
+            if (_inFlightCalls == 0)
+            {
+                _queryGateDisposed = true;
+                disposeQueryGate = true;
+            }
+        }
+
+        if (disposeQueryGate)
+            _queryGate.Dispose();
+
         GC.SuppressFinalize(this);
+    }
+
+    private void BeginCall()
+    {
+        lock (_lifetimeLock)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _inFlightCalls++;
+        }
+    }
+
+    private void ThrowIfAdmissionClosed()
+    {
+        lock (_lifetimeLock)
+            ObjectDisposedException.ThrowIf(_disposed, this);
+    }
+
+    private void EndCall()
+    {
+        var disposeQueryGate = false;
+        lock (_lifetimeLock)
+        {
+            _inFlightCalls--;
+            if (_disposed && _inFlightCalls == 0 && !_queryGateDisposed)
+            {
+                _queryGateDisposed = true;
+                disposeQueryGate = true;
+            }
+        }
+
+        if (disposeQueryGate)
+            _queryGate.Dispose();
     }
 
     private async Task<CommandApprovalOperatorCredentialRevocationSnapshot> QueryAsync(

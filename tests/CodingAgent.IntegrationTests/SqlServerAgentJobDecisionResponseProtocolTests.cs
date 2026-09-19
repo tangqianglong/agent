@@ -27,7 +27,8 @@ public sealed class SqlServerAgentJobDecisionResponseProtocolTests
             Assert.Contains(expected, procedure, StringComparison.Ordinal);
         }
 
-        Assert.Equal(4, CountOccurrences(procedure, " AS Disposition;"));
+        Assert.Equal(3, CountOccurrences(procedure, "SELECT CAST(3 AS int) AS Disposition;"));
+        Assert.Equal(6, CountOccurrences(procedure, " AS Disposition;"));
         Assert.Contains("SET NOCOUNT ON;", procedure, StringComparison.Ordinal);
     }
 

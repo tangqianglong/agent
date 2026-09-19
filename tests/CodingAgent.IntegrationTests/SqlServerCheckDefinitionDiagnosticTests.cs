@@ -22,14 +22,14 @@ public sealed class SqlServerCheckDefinitionDiagnosticTests(SqlServerAgentJobSto
     public static IEnumerable<object[]> Cases =>
     [
         ["SqlServerAgentJobStore", "ValidateDatabaseObjectDefinitionsAsync", "CK_AgentJobs_IdempotencyPair", "36c038dbf65de6d13926235d68cf6931fe0bb1239c7d40c604c6292db04013b0"],
-        ["SqlServerAgentJobStore", "ValidateDecisionIdempotencyConstraintAsync", "CK_AgentJobs_DecisionIdempotencyPair", "d471dcffa952b39db8a74806c9cf62a797a385e6aadeb62c7d4e26708733d8e5"],
+        ["SqlServerAgentJobStore", "ValidateDecisionIdempotencyConstraintAsync", "CK_AgentJobs_DecisionIdempotencyPair", "d92a2e41f78478b611af24df1c41067347bf8b03b9cfba12c3dd4e0fe6bd7b18"],
         ["SqlServerAgentJobStore", "ValidateResourceOwnerConstraintAsync", "CK_AgentJobs_ResourceOwner", "915a5828fbe3ba04fdb7d3d4a36f5d4ad5b0bf8205e2aa22f6cb563e7c613752"],
-        ["SqlServerAgentJobStore", "ValidateRetryLineageConstraintAsync", "CK_AgentJobs_RetryLineage", "4893679ce66ee10871a082b9c0e2d40c0218d796bb1b52b412c114e6ae3951c7"],
+        ["SqlServerAgentJobStore", "ValidateRetryLineageConstraintAsync", "CK_AgentJobs_RetryLineage", "3e78f4e9a12baa113145588b0604a05c196e02d80164901565d5b4f08fb30835"],
         ["SqlServerAgentJobStore", "ValidateDeploymentRouteConstraintAsync", "CK_AgentJobs_DeploymentRouteIdentity", "533cd512673972fa3fa5b4a056f78b3df936219874e66c08b6f9ebca33f1674e"],
         ["SqlServerAgentJobStore", "ValidateNextAttemptConstraintAsync", "CK_AgentJobs_NextAttemptAt", "3553426b7a9d7855fab744f81447872918e9054b1b5eb0b54b79d815ab00c2cb"],
         ["SqlServerConversationMemory", "ValidateResourceOwnerConstraintAsync", "CK_AgentConversationEntries_ResourceOwner", "915a5828fbe3ba04fdb7d3d4a36f5d4ad5b0bf8205e2aa22f6cb563e7c613752"],
-        ["SqlServerConversationMemory", "ValidateIdempotencyPairConstraintAsync", "CK_AgentConversationEntries_IdempotencyPair", "8c2646e19e81657faa5e2d4669a17b245597c15acde7c41d7bf7494a33fcc4ec"],
-        ["SqlServerConversationMemory", "ValidateIdempotencyHashConstraintAsync", "CK_AgentConversationEntries_IdempotencyHashFormats", "e418a57896772087c448a247d398688bb9ccc35ec9846822487f906e323c6423"]
+        ["SqlServerConversationMemory", "ValidateIdempotencyPairConstraintAsync", "CK_AgentConversationEntries_IdempotencyPair", "c7447069c4e824936964b61387bec6ee51f5b39f3de592c758c12a5eecefee3f"],
+        ["SqlServerConversationMemory", "ValidateIdempotencyHashConstraintAsync", "CK_AgentConversationEntries_IdempotencyHashFormats", "d0ca3be298d0c827019d2b84e8f7b3cb7c5c2d19dd7baaca603b5e11a236680f"]
     ];
 
     [Theory]

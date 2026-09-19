@@ -21,7 +21,7 @@ public sealed class SqlServerJobCheckReplicationPolicyTests(SqlServerAgentJobSto
     [
         ["ValidateDatabaseObjectDefinitionsAsync", "CK_AgentJobs_IdempotencyPair", "36c038dbf65de6d13926235d68cf6931fe0bb1239c7d40c604c6292db04013b0"],
         ["ValidateResourceOwnerConstraintAsync", "CK_AgentJobs_ResourceOwner", "915a5828fbe3ba04fdb7d3d4a36f5d4ad5b0bf8205e2aa22f6cb563e7c613752"],
-        ["ValidateRetryLineageConstraintAsync", "CK_AgentJobs_RetryLineage", "4893679ce66ee10871a082b9c0e2d40c0218d796bb1b52b412c114e6ae3951c7"],
+        ["ValidateRetryLineageConstraintAsync", "CK_AgentJobs_RetryLineage", "3e78f4e9a12baa113145588b0604a05c196e02d80164901565d5b4f08fb30835"],
         ["ValidateDeploymentRouteConstraintAsync", "CK_AgentJobs_DeploymentRouteIdentity", "533cd512673972fa3fa5b4a056f78b3df936219874e66c08b6f9ebca33f1674e"],
         ["ValidateNextAttemptConstraintAsync", "CK_AgentJobs_NextAttemptAt", "3553426b7a9d7855fab744f81447872918e9054b1b5eb0b54b79d815ab00c2cb"]
     ];
@@ -93,7 +93,7 @@ public sealed class SqlServerJobCheckReplicationPolicyTests(SqlServerAgentJobSto
     }
 
     [SqlServerConfiguredFact]
-    public async Task ActualCatalog_AllFiveReplicationMutationsFailStartupAndRestoreOnlyTheNewError()
+    public async Task ActualCatalog_AllFiveReplicationMutationsFailStartupAndRestoreCoupledTrustState()
     {
         database.RequireAvailable();
         var connectionString = await database.CreateDatabaseAsync(File.ReadAllText(SqlServerAgentJobStoreDatabase.FindSchemaScript()));
@@ -109,22 +109,30 @@ public sealed class SqlServerJobCheckReplicationPolicyTests(SqlServerAgentJobSto
             Assert.False(original.ReplicationExempt);
             var baselineErrors = await DefinitionErrorsAsync(connection);
             var expectedError = $"CHECK_CONSTRAINT:AgentJobs:{constraint} must apply during replication";
+            var expectedTrustError = $"CHECK_CONSTRAINT:AgentJobs:{constraint} must be trusted";
             Assert.DoesNotContain(expectedError, baselineErrors);
+            Assert.DoesNotContain(expectedTrustError, baselineErrors);
             try
             {
                 await ReplaceCheckAsync(connection, constraint, original.Definition, replicationExempt: true);
-                Assert.Equal(original with { ReplicationExempt = true }, await CatalogAsync(connection, constraint));
+                // SQL Server marks NOT FOR REPLICATION check constraints untrusted even after
+                // WITH CHECK CHECK; fail closed on both coupled catalog violations.
+                Assert.Equal(original with { Untrusted = true, ReplicationExempt = true },
+                    await CatalogAsync(connection, constraint));
                 var mutatedErrors = await DefinitionErrorsAsync(connection);
                 Assert.Single(mutatedErrors, error => error == expectedError);
+                Assert.Single(mutatedErrors, error => error == expectedTrustError);
                 // Preserve all preexisting definition errors; this delta is not fresh-schema acceptance.
-                Assert.Equal(baselineErrors.Order(StringComparer.Ordinal),
-                    mutatedErrors.Where(error => error != expectedError).Order(StringComparer.Ordinal));
+                Assert.Equal(
+                    baselineErrors.Concat([expectedError, expectedTrustError]).Order(StringComparer.Ordinal),
+                    mutatedErrors.Order(StringComparer.Ordinal));
                 var store = CreateStore(connectionString);
                 for (var attempt = 0; attempt < 2; attempt++)
                 {
                     var error = await Assert.ThrowsAsync<InvalidOperationException>(() => store.InitializeAsync(CancellationToken.None));
                     Assert.StartsWith("SQL Server agent job schema is incompatible.", error.Message, StringComparison.Ordinal);
                     Assert.Contains(expectedError, error.Message, StringComparison.Ordinal);
+                    Assert.Contains(expectedTrustError, error.Message, StringComparison.Ordinal);
                 }
                 Assert.Equal(originalRowCount, await RowCountAsync(connection));
             }

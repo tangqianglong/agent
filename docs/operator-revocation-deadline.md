@@ -43,34 +43,33 @@ Tests use an ephemeral loopback port, isolated test-only login values, disabled
 pooling/retry, and retained encryption/certificate verification. They do **not**
 constitute live SQL/TLS/OIDC acceptance. Existing real-SQL skipped tests remain.
 
-## Disposal lifecycle regression — unresolved (2026-09-10, round581)
+## Disposal lifecycle regression — closed (2026-09-19)
 
-`OperatorRevocationDisposalTests` adds six fresh-process probes. Current production
-still disposes its serialization semaphore immediately, even when admitted calls
-are using or waiting on it. On unchanged production, four probes fail:
+`OperatorRevocationDisposalTests` keeps six fresh-process probes for the lifecycle
+race. The source now closes admission under a dedicated lifetime lock, counts every
+call that crossed the public entry boundary, and defers `SemaphoreSlim.Dispose()`
+until all admitted owners and queued callers have settled. A queued caller that
+acquires the gate after closure releases it and fails with `ObjectDisposedException`
+before entering SQL; an already admitted SQL operation keeps its original caller
+cancellation or deadline semantics. Disposal remains synchronous, idempotent and
+does not wait for, cancel or detach an owned query.
 
-- Real SqlClient stalled at local TDS PRELOGIN: disposal during caller cancellation
-  or the query deadline replaces the intended exception with
-  `ObjectDisposedException` from semaphore release.
-- One/eight queued calls: after disposal the controlled holder cannot release the
-  semaphore; queue accounting remains one/eight at probe exit. The probe does not
-  claim an unbounded-time observation of every waiter's eventual state.
+This closes the four former failures:
 
-Idle disposal and repeated invalid/pre-canceled input controls pass. Every probe
-is an owned fresh process that the parent awaits/reaps, containing the broken
-queue lifecycle rather than leaving outstanding tasks in the main test host.
-Only synthetic loopback PRELOGIN is used; no SQL server or real authority is
-accessed. The normal cold-telemetry entry point gains an explicit test-only probe
-route; no production initialization or transport replacement is introduced.
+- Real SqlClient stalled at local TDS PRELOGIN now preserves caller cancellation or
+  source-unavailable deadline instead of replacing it with a gate-disposal exception.
+- One/eight queued calls drain after the current holder releases the gate, never
+  cross the closed query-admission barrier, settle queue telemetry exactly once and
+  allow the semaphore to be disposed only after quiescence.
+- New calls after disposal fail before database access. Idle and repeated concurrent
+  disposal dispose the gate immediately and safely.
 
-The intended safety requirement is to close new admission without destroying a
-gate still owned by existing calls, reject queued query dispatch after closure,
-preserve actual query/cancellation cleanup, and dispose resources after quiescence.
-Successful authority publication must also remain fail-closed across disposal.
-**The production fix was blocked by execution policy and was not applied.** These
-are deliberately failing regression tests, not green acceptance evidence. They
-must not be skipped, weakened or treated as a completed lifecycle repair. No
-alternate path/tool implementation was attempted after the denial.
+Current post-repair evidence is 6/6 frozen probes passing, ten consecutive probe
+rounds passing (60/60), and the broader operator-revocation selection passing
+47 tests with one real-SQL configured test skipped. The skipped test is not counted
+as live SQL acceptance. The probes still use only an ephemeral loopback PRELOGIN
+peer and contain every operation in an awaited child process. No assertion, timeout,
+fail-closed outcome or telemetry requirement was weakened.
 
 ## References
 
@@ -86,11 +85,10 @@ alternate path/tool implementation was attempted after the denial.
   runtime probe evidence. This is explanatory reference, not runtime attestation:
   `https://raw.githubusercontent.com/dotnet/runtime/v10.0.0/src/libraries/System.Private.CoreLib/src/System/Threading/SemaphoreSlim.cs`.
 
-Official reference snapshots and round-specific verification evidence are kept
-under the classified generated archive, not inside the source repository.
+The former generated archive was deleted by the user and is not restored or
+referenced as current evidence. Current verification is represented by the repository
+contracts and the bounded command results recorded in the delivery plan.
 
-Overall acceptance remains: **repository/local contract NOT passed; live
-production acceptance pending**. The latest historical full .NET run has 20 TLS
-failures and 532 NotExecuted tests, separate from the four new local disposal
-regression failures. No full-suite rerun or production repair occurred here. The
-independent Node candidate remains unadopted; live acceptance is incomplete.
+Overall acceptance remains: **repository/local contract passed; live production
+acceptance pending**. The disposal repair and local regressions do not constitute
+real SQL/TLS/OIDC, target Collector or production rollout acceptance.
