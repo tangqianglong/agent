@@ -243,9 +243,15 @@ public sealed partial class SqlServerLlmOperationStoreTests(SqlServerAgentJobSto
             batch => batch.Contains(
                 "CREATE OR ALTER TRIGGER agent.TR_AgentRunAttempts_EnforceLlmDispatchDeadline",
                 StringComparison.OrdinalIgnoreCase));
+        // Stored-procedure bodies also contain COMMIT TRANSACTION; only the standalone
+        // migration batch publishes the trigger and releases the outer schema lock.
         var commitBatchIndex = Array.FindIndex(
             batches,
-            batch => batch.Contains("COMMIT TRANSACTION;", StringComparison.OrdinalIgnoreCase));
+            triggerBatchIndex + 1,
+            batch => string.Equals(
+                batch.Trim(),
+                "COMMIT TRANSACTION;",
+                StringComparison.OrdinalIgnoreCase));
         Assert.True(triggerBatchIndex >= 0);
         Assert.True(commitBatchIndex > triggerBatchIndex);
 
@@ -268,18 +274,31 @@ public sealed partial class SqlServerLlmOperationStoreTests(SqlServerAgentJobSto
                 Assert.Equal(1, Convert.ToInt32(await transactionCountCommand.ExecuteScalarAsync()));
             }
 
-            var blocked = await Assert.ThrowsAsync<SqlException>(() => ExecuteAsync(
-                connectionString,
-                """
-                SET LOCK_TIMEOUT 1000;
+            // Establish the session timeout before compiling the blocked UPDATE. An inline SET
+            // can itself wait behind the migration's schema-modification lock during compilation.
+            await using var blockedConnection = new SqlConnection(connectionString);
+            await blockedConnection.OpenAsync();
+            await using (var lockTimeoutCommand = blockedConnection.CreateCommand())
+            {
+                lockTimeoutCommand.CommandText = "SET LOCK_TIMEOUT 1000;";
+                await lockTimeoutCommand.ExecuteNonQueryAsync();
+            }
+
+            var blocked = await Assert.ThrowsAsync<SqlException>(async () =>
+            {
+                await using var blockedUpdate = blockedConnection.CreateCommand();
+                blockedUpdate.CommandTimeout = 10;
+                blockedUpdate.CommandText = """
                 UPDATE agent.AgentRunAttempts
                 SET AuthorizedLlmDispatches = AuthorizedLlmDispatches + 1
                 WHERE RunAttemptId = @RunAttemptId;
-                """,
-                new SqlParameter("@RunAttemptId", SqlDbType.UniqueIdentifier)
+                """;
+                blockedUpdate.Parameters.Add(new SqlParameter("@RunAttemptId", SqlDbType.UniqueIdentifier)
                 {
                     Value = foundation.LlmLease.RunAttemptId
-                }));
+                });
+                await blockedUpdate.ExecuteNonQueryAsync();
+            });
             Assert.Equal(1222, blocked.Number);
 
             await using (var commitCommand = migrationConnection.CreateCommand())

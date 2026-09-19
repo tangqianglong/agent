@@ -446,7 +446,11 @@ public sealed class SqlServerActionJournalTests(SqlServerAgentJobStoreDatabase d
         WriterArtifactSchemaVersion: TestWriterArtifactIdentity.SchemaVersion,
         WriterArtifactSha256: TestWriterArtifactIdentity.Sha256);
         var prepared = await repository.PrepareRunAttemptAsync(lease, definition);
-        Assert.Equal(prepared, await repository.PrepareRunAttemptAsync(lease, definition));
+        var attached = await repository.PrepareRunAttemptAsync(lease, definition);
+        Assert.Equal(prepared with { ServerNow = attached.ServerNow }, attached);
+        Assert.NotNull(prepared.ServerNow);
+        Assert.NotNull(attached.ServerNow);
+        Assert.True(attached.ServerNow.Value >= prepared.ServerNow.Value);
         Assert.Equal(TestWriterArtifactIdentity.SchemaVersion, await ScalarAsync<short>(
             connectionString,
             $"SELECT WriterArtifactSchemaVersion FROM agent.AgentRunAttempts WHERE RunAttemptId = '{definition.RunAttemptId}';"));
