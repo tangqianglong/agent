@@ -225,7 +225,7 @@ public sealed class SqlServerReplayContractPreflightTests(SqlServerAgentJobStore
                 issue => issue.Code ==
                     ReplayContractPreflightIssueCode.UnsupportedLlmOperationContract).Count);
         Assert.Equal(
-            5,
+            6,
             Assert.Single(
                 report.Issues,
                 issue => issue.Code ==
