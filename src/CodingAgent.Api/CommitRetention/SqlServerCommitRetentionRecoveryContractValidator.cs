@@ -80,94 +80,22 @@ internal static class SqlServerCommitRetentionRecoveryContractValidator
     [
         new(
             "CK_AgentRetainedGitReferenceRecoveries_Identity",
-            [
-                "RecoveryId <> '00000000-0000-0000-0000-000000000000'",
-                "RetentionId <> '00000000-0000-0000-0000-000000000000'",
-                "JobId <> '00000000-0000-0000-0000-000000000000'",
-                "RunId <> '00000000-0000-0000-0000-000000000000'",
-                "RunAttemptId <> '00000000-0000-0000-0000-000000000000'",
-                "WorkspaceId <> '00000000-0000-0000-0000-000000000000'",
-                "WorkspaceGeneration <> '00000000-0000-0000-0000-000000000000'",
-                "ExpectedRevision >= 0",
-                "ExpectedAdmissionControlVersion >= 1",
-                "RecoveryContractVersion = 1",
-                "NULLIF(LTRIM(RTRIM(SourceLockIdentity)), N'') IS NOT NULL",
-                "PATINDEX",
-                "NCHAR(127)"
-            ]),
+            "2c65d52d4e2e11ad5180be8477dad30a25c4b62630917e2314cbcd52dbd16f37"),
         new(
             "CK_AgentRetainedGitReferenceRecoveries_Digests",
-            [
-                "RepositoryIdentity NOT LIKE '%[^0-9a-f]%'",
-                "ApprovalEnvelopeSha256 NOT LIKE '%[^0-9a-f]%'",
-                "ReplayManifestSha256 NOT LIKE '%[^0-9a-f]%'",
-                "AdmissionFreezeEvidenceSha256 NOT LIKE '%[^0-9a-f]%'",
-                "WorkerDrainEvidenceSha256 NOT LIKE '%[^0-9a-f]%'",
-                "WorkerFenceEvidenceSha256 NOT LIKE '%[^0-9a-f]%'",
-                "ApprovalEvidenceSha256 NOT LIKE '%[^0-9a-f]%'",
-                "ChangeTicketSha256 NOT LIKE '%[^0-9a-f]%'",
-                "ActorSha256 NOT LIKE '%[^0-9a-f]%'",
-                "LEN(ExpectedObjectId) IN (40, 64)",
-                "ExpectedObjectId NOT LIKE '%[^0-9a-f]%'"
-            ]),
+            "0f7655c4352d5e404cd7a5d0fa99b955324ffd40a66a4037375ced32cbcb83dc"),
         new(
             "CK_AgentRetainedGitReferenceRecoveries_Reference",
-            [
-                "ReferenceName LIKE N'refs/heads/%'",
-                "LEN(ReferenceName) BETWEEN 12 AND 768",
-                "ReferenceName NOT LIKE N'%..%'",
-                "ReferenceName NOT LIKE N'%@{%'",
-                "ReferenceName NOT LIKE N'%//%'",
-                "ReferenceName NOT LIKE N'%/.%'",
-                "LOWER(ReferenceName) NOT LIKE N'%.lock/%'",
-                "LOWER(ReferenceName) NOT LIKE N'%.lock'",
-                "RIGHT(ReferenceName, 1) NOT IN (N'.', N'/')",
-                "PATINDEX",
-                "CHARINDEX(NCHAR(127), ReferenceName",
-                "CHARINDEX(N'~', ReferenceName",
-                "CHARINDEX(N'^', ReferenceName",
-                "CHARINDEX(N':', ReferenceName",
-                "CHARINDEX(N'?', ReferenceName",
-                "CHARINDEX(N'*', ReferenceName",
-                "CHARINDEX(N'[', ReferenceName",
-                "CHARINDEX(N'\\', ReferenceName"
-            ]),
+            "394aaa0ae3ac15b030a8674c9326b14999297c1be97c4e3078bd88e22432e412"),
         new(
             "CK_AgentRetainedGitReferenceRecoveries_Observation",
-            [
-                "BeforeStatus BETWEEN 0 AND 3",
-                "AfterStatus BETWEEN 0 AND 3",
-                "DeleteStatus BETWEEN 0 AND 5",
-                "BeforeStatus = 2 AND BeforeObjectId IS NOT NULL",
-                "BeforeStatus <> 2 AND BeforeObjectId IS NULL",
-                "AfterStatus = 2 AND AfterObjectId IS NOT NULL",
-                "AfterStatus <> 2 AND AfterObjectId IS NULL",
-                "LEN(BeforeObjectId) IN (40, 64)",
-                "LEN(AfterObjectId) IN (40, 64)"
-            ]),
+            "3e0bb59fb241f25179983b39075f6d132b5808d02ead957271e6aceb329c1628"),
         new(
             "CK_AgentRetainedGitReferenceRecoveries_Outcome",
-            [
-                "N'reference-already-missing'",
-                "N'reference-deleted'",
-                "N'reference-moved'",
-                "N'repository-safety-check-failed'",
-                "N'reference-inspection-failed'",
-                "N'delete-conflict'",
-                "N'delete-command-failed'",
-                "N'delete-outcome-indeterminate'",
-                "N'delete-outcome-unverified'",
-                "ResultingRevision = ExpectedRevision + 1",
-                "Completed = 1 AND ResultingStatus = 2 AND AfterStatus = 1",
-                "Completed = 0 AND ResultingStatus = 3"
-            ]),
+            "2097f42fd321e763e5b36d9320afb12028c46da7bb3eaaf642ec0d86937b771d"),
         new(
             "CK_AgentRetainedGitReferenceRecoveries_Time",
-            [
-                "ApprovalIssuedAt < ApprovalExpiresAt",
-                "DATEDIFF_BIG(SECOND, ApprovalIssuedAt, ApprovalExpiresAt) BETWEEN 1 AND 86400",
-                "RecordedAt >= ApprovalIssuedAt"
-            ])
+            "15731b206f69dca6dc47fdd974644c7aa864cc42fc12415e32065d2fd6755289")
     ];
 
     internal static async Task ValidateAsync(
@@ -464,17 +392,15 @@ internal static class SqlServerCommitRetentionRecoveryContractValidator
                 continue;
             }
 
-            var normalized = SqlServerDefinitionNormalizer.Normalize(found.Definition);
-            foreach (var fragment in expected.RequiredFragments)
+            var actualDefinitionSha256 = SqlServerDefinitionNormalizer.ComputeSha256(found.Definition);
+            if (!string.Equals(
+                    actualDefinitionSha256,
+                    expected.DefinitionSha256,
+                    StringComparison.Ordinal))
             {
-                if (!normalized.Contains(
-                        SqlServerDefinitionNormalizer.Normalize(fragment),
-                        StringComparison.Ordinal))
-                {
-                    errors.Add(
-                        $"CHECK_CONSTRAINT:{SchemaName}.{TableName}.{expected.Name} " +
-                        $"is missing required predicate fragment: {fragment}");
-                }
+                errors.Add(
+                    $"CHECK_CONSTRAINT:{SchemaName}.{TableName}.{expected.Name} definition SHA-256 mismatch " +
+                    $"(expected {expected.DefinitionSha256}, actual {actualDefinitionSha256})");
             }
         }
 
@@ -967,7 +893,7 @@ internal static class SqlServerCommitRetentionRecoveryContractValidator
         public List<IndexColumn> Columns { get; } = [];
     }
 
-    private sealed record CheckSpecification(string Name, string[] RequiredFragments);
+    private sealed record CheckSpecification(string Name, string DefinitionSha256);
     private sealed record CheckDefinition(
         bool Disabled,
         bool NotTrusted,

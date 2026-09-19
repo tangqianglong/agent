@@ -130,57 +130,28 @@ internal static class SqlServerCommitRetentionContractValidator
     [
         new(
             "CK_AgentRetainedGitReferences_Identity",
-            [
-                "RetentionId <> '00000000-0000-0000-0000-000000000000'",
-                "JobId <> '00000000-0000-0000-0000-000000000000'",
-                "RunId <> '00000000-0000-0000-0000-000000000000'",
-                "RunAttemptId <> '00000000-0000-0000-0000-000000000000'",
-                "WorkspaceId <> '00000000-0000-0000-0000-000000000000'",
-                "WorkspaceGeneration <> '00000000-0000-0000-0000-000000000000'",
-                "RepositoryIdentity NOT LIKE '%[^0-9a-f]%'",
-                "NULLIF(LTRIM(RTRIM(SourceLockIdentity)), N'') IS NOT NULL",
-                "PATINDEX",
-                "NCHAR(127)"
-            ]),
-        new("CK_AgentRetainedGitReferences_Status", ["Status BETWEEN 0 AND 3"]),
-        new("CK_AgentRetainedGitReferences_Revision", ["Revision >= 0"]),
-        new("CK_AgentRetainedGitReferences_Attempts", ["AttemptCount >= 0"]),
+            "bc58f178b01257c50582e41ca1fa9c7b361b003bfa8e5f8eca86c30d299dec27"),
+        new(
+            "CK_AgentRetainedGitReferences_Status",
+            "fbcd89adde5ddf4a7a2ad7305b73c7799000ae6e4a3b94fc0aa70f01fb97fe4a"),
+        new(
+            "CK_AgentRetainedGitReferences_Revision",
+            "741e7759fa5c36c6c9a363f0bcb6d768a5e3c5f8f3561f3bb56b5e2a8c7d2247"),
+        new(
+            "CK_AgentRetainedGitReferences_Attempts",
+            "92b67b04ba4636fc8b40ebb8047c93c3716462aa8136f22f577e2bbe0f0d534d"),
         new(
             "CK_AgentRetainedGitReferences_Reference",
-            [
-                "ReferenceName LIKE N'refs/heads/%'",
-                "LEN(ReferenceName) BETWEEN 12 AND 768",
-                "ReferenceName NOT LIKE N'%..%'",
-                "ReferenceName NOT LIKE N'%@{%'",
-                "ReferenceName NOT LIKE N'%//%'",
-                "ReferenceName NOT LIKE N'%/.%'",
-                "LOWER(ReferenceName) NOT LIKE N'%.lock/%'",
-                "LOWER(ReferenceName) NOT LIKE N'%.lock'",
-                "RIGHT(ReferenceName, 1) NOT IN (N'.', N'/')",
-                "PATINDEX",
-                "CHARINDEX(NCHAR(127), ReferenceName",
-                "CHARINDEX(N'~', ReferenceName",
-                "CHARINDEX(N'^', ReferenceName",
-                "CHARINDEX(N':', ReferenceName",
-                "CHARINDEX(N'?', ReferenceName",
-                "CHARINDEX(N'*', ReferenceName",
-                "CHARINDEX(N'[', ReferenceName",
-                "CHARINDEX(N'\\', ReferenceName"
-            ]),
+            "394aaa0ae3ac15b030a8674c9326b14999297c1be97c4e3078bd88e22432e412"),
         new(
             "CK_AgentRetainedGitReferences_ObjectId",
-            ["LEN(ExpectedObjectId) IN (40, 64)", "ExpectedObjectId NOT LIKE '%[^0-9a-f]%'"]),
+            "2dca9690e53a84d97a2fe3c28a3a3602b78023f35071a2041e50c0e68cef0d0a"),
         new(
             "CK_AgentRetainedGitReferences_Time",
-            ["CreatedAt < ExpiresAt", "UpdatedAt >= CreatedAt", "NextAttemptAt >= CreatedAt"]),
+            "c6871a77fe8b59a16f401f9c00618baa4228f298e9e5308f247bea2053566b37"),
         new(
             "CK_AgentRetainedGitReferences_Lifecycle",
-            [
-                "Status = 0 AND DispatchedAt IS NULL AND CompletedAt IS NULL AND ManualRecoveryAt IS NULL",
-                "Status = 1 AND DispatchedAt IS NOT NULL AND CompletedAt IS NULL AND ManualRecoveryAt IS NULL",
-                "Status = 2 AND DispatchedAt IS NOT NULL AND CompletedAt IS NOT NULL AND ManualRecoveryAt IS NULL",
-                "Status = 3 AND CompletedAt IS NULL AND ManualRecoveryAt IS NOT NULL AND LastFailureCode IS NOT NULL"
-            ])
+            "22df327ba389e40e36eaa38406a06e01bcf352131c48942c74bfd97aed44f020")
     ];
 
     private static readonly ForeignKeySpecification[] RequiredForeignKeys =
@@ -644,16 +615,15 @@ internal static class SqlServerCommitRetentionContractValidator
                 continue;
             }
 
-            var normalized = SqlServerDefinitionNormalizer.Normalize(found.Definition);
-            foreach (var fragment in expected.RequiredFragments)
+            var actualDefinitionSha256 = SqlServerDefinitionNormalizer.ComputeSha256(found.Definition);
+            if (!string.Equals(
+                    actualDefinitionSha256,
+                    expected.DefinitionSha256,
+                    StringComparison.Ordinal))
             {
-                if (!normalized.Contains(
-                        SqlServerDefinitionNormalizer.Normalize(fragment),
-                        StringComparison.Ordinal))
-                {
-                    errors.Add(
-                        $"CHECK_CONSTRAINT:{SchemaName}.{TableName}.{expected.Name} is missing required predicate fragment: {fragment}");
-                }
+                errors.Add(
+                    $"CHECK_CONSTRAINT:{SchemaName}.{TableName}.{expected.Name} definition SHA-256 mismatch " +
+                    $"(expected {expected.DefinitionSha256}, actual {actualDefinitionSha256})");
             }
         }
 
@@ -1115,7 +1085,7 @@ internal static class SqlServerCommitRetentionContractValidator
         public List<IndexColumn> Columns { get; } = [];
     }
 
-    private sealed record CheckSpecification(string Name, string[] RequiredFragments);
+    private sealed record CheckSpecification(string Name, string DefinitionSha256);
     private sealed record CheckDefinition(bool Disabled, bool NotTrusted, string? Definition);
 
     private sealed record ForeignKeySpecification(

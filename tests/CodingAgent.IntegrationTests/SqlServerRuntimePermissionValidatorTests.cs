@@ -618,7 +618,7 @@ public sealed class SqlServerRuntimePermissionValidatorTests(SqlServerAgentJobSt
             normalizedScript,
             StringComparison.OrdinalIgnoreCase);
         Assert.Contains(
-            "DENY SELECT, INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP ON OBJECT::agent.AgentRetainedGitReferenceRecoveries TO coding_agent_runtime",
+            "DENY SELECT, INSERT, UPDATE, DELETE, ALTER, TAKE OWNERSHIP ON OBJECT::agent.AgentRetainedGitReferenceRecoveries TO coding_agent_runtime",
             normalizedScript,
             StringComparison.OrdinalIgnoreCase);
         Assert.Contains(

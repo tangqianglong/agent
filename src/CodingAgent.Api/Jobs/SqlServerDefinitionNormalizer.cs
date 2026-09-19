@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text;
 
 namespace CodingAgent.Api.Jobs;
@@ -67,5 +68,12 @@ internal static class SqlServerDefinitionNormalizer
         }
 
         return normalized.ToString();
+    }
+
+    public static string ComputeSha256(string? definition)
+    {
+        var normalized = Normalize(definition);
+        var digest = SHA256.HashData(Encoding.UTF8.GetBytes(normalized));
+        return Convert.ToHexString(digest).ToLowerInvariant();
     }
 }

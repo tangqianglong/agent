@@ -90,13 +90,25 @@ public sealed class SqlServerCommitRetentionStartupValidatorTests(SqlServerAgent
                      "LEN(ReferenceName) BETWEEN 12 AND 768",
                      "LOWER(ReferenceName) NOT LIKE N'%.lock' COLLATE Latin1_General_100_BIN2",
                      "ExpectedObjectId NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2",
-                     "DENY SELECT, INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP",
-                     "ON OBJECT::agent.AgentRetainedGitReferences TO coding_agent_runtime;",
                      "GRANT VIEW DEFINITION ON SCHEMA::agent TO coding_agent_runtime;"
                  })
         {
             Assert.Contains(fragment, schema, StringComparison.Ordinal);
         }
+
+        var normalizedSchema = string.Join(
+            ' ',
+            schema.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        Assert.Contains(
+            "DENY SELECT, INSERT, UPDATE, DELETE, ALTER, TAKE OWNERSHIP " +
+            "ON OBJECT::agent.AgentRetainedGitReferences TO coding_agent_runtime",
+            normalizedSchema,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(
+            "DENY SELECT, INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP " +
+            "ON OBJECT::agent.AgentRetainedGitReferences TO coding_agent_runtime",
+            normalizedSchema,
+            StringComparison.OrdinalIgnoreCase);
 
         foreach (var procedure in SqlServerCommitRetentionContractValidator.RequiredProcedures)
         {
@@ -139,6 +151,30 @@ public sealed class SqlServerCommitRetentionStartupValidatorTests(SqlServerAgent
         {
             Assert.Contains(fragment, schema, StringComparison.Ordinal);
         }
+
+        var normalizedSchema = string.Join(
+            ' ',
+            schema.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        Assert.Contains(
+            "DENY SELECT, INSERT, UPDATE, DELETE, ALTER, TAKE OWNERSHIP " +
+            "ON OBJECT::agent.AgentRetainedGitReferenceRecoveries TO coding_agent_runtime",
+            normalizedSchema,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(
+            "DENY SELECT, INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP " +
+            "ON OBJECT::agent.AgentRetainedGitReferenceRecoveries TO coding_agent_runtime",
+            normalizedSchema,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(
+            "DENY INSERT, UPDATE, DELETE, ALTER, TAKE OWNERSHIP " +
+            "ON OBJECT::agent.AgentRetainedGitReferenceRecoveries TO coding_agent_commit_retention_auditor",
+            normalizedSchema,
+            StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(
+            "DENY INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP " +
+            "ON OBJECT::agent.AgentRetainedGitReferenceRecoveries TO coding_agent_commit_retention_auditor",
+            normalizedSchema,
+            StringComparison.OrdinalIgnoreCase);
 
         foreach (var procedure in SqlServerCommitRetentionRecoveryContractValidator.RequiredProcedures)
         {
@@ -342,7 +378,8 @@ public sealed class SqlServerCommitRetentionStartupValidatorTests(SqlServerAgent
             await SqlServerCommitRetentionContractValidator.ValidateAsync(connection, 15);
             await ExecuteAsync(
                 connection,
-                "EXEC agent.GetRetainedGitReferenceHealth @Now=SYSUTCDATETIME(), @ReadyCountLimit=100;");
+                "DECLARE @Now datetimeoffset(7) = SYSUTCDATETIME(); " +
+                "EXEC agent.GetRetainedGitReferenceHealth @Now=@Now, @ReadyCountLimit=100;");
             var directRead = await Assert.ThrowsAsync<SqlException>(
                 () => ExecuteAsync(
                     connection,
@@ -421,7 +458,8 @@ public sealed class SqlServerCommitRetentionStartupValidatorTests(SqlServerAgent
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(
             () => ValidateAsRuntimeAsync(
                 connectionString,
-                "GRANT SELECT ON OBJECT::agent.AgentRetainedGitReferences (RetentionId) TO [{USER}];"));
+                "GRANT SELECT ON OBJECT::agent.AgentRetainedGitReferences (RetentionId) " +
+                "TO coding_agent_runtime;"));
 
         Assert.Contains("PERMISSION:agent.AgentRetainedGitReferences:SELECT", exception.Message, StringComparison.Ordinal);
         Assert.Contains("actual granted", exception.Message, StringComparison.Ordinal);
@@ -436,7 +474,8 @@ public sealed class SqlServerCommitRetentionStartupValidatorTests(SqlServerAgent
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(
             () => ValidateAsRuntimeAsync(
                 connectionString,
-                "GRANT SELECT ON OBJECT::agent.AgentRetainedGitReferenceRecoveries (RecoveryId) TO [{USER}];"));
+                "GRANT SELECT ON OBJECT::agent.AgentRetainedGitReferenceRecoveries (RecoveryId) " +
+                "TO coding_agent_runtime;"));
 
         Assert.Contains(
             "PERMISSION:agent.AgentRetainedGitReferenceRecoveries:SELECT",

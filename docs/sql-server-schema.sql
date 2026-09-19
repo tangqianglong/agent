@@ -11842,7 +11842,9 @@ GRANT EXECUTE ON OBJECT::agent.ScheduleRetainedGitReferenceRetry TO coding_agent
 GRANT EXECUTE ON OBJECT::agent.CompleteRetainedGitReferenceDeletion TO coding_agent_runtime;
 GRANT EXECUTE ON OBJECT::agent.MarkRetainedGitReferenceManualRecovery TO coding_agent_runtime;
 GRANT EXECUTE ON OBJECT::agent.GetRetainedGitReferenceHealth TO coding_agent_runtime;
-DENY SELECT, INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP
+/* CONTROL is intentionally not denied on runtime retention objects: an object-level
+   CONTROL deny would suppress the schema VIEW DEFINITION grant used by fail-closed startup validation. */
+DENY SELECT, INSERT, UPDATE, DELETE, ALTER, TAKE OWNERSHIP
     ON OBJECT::agent.AgentRetainedGitReferences TO coding_agent_runtime;
 DENY SELECT, INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP
     ON OBJECT::agent.AgentRetainedGitReferences TO coding_agent_command_approval_operator;
@@ -11850,7 +11852,7 @@ DENY SELECT, INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP
 /* Runtime and unrelated approval operators cannot invoke or read ManualRecovery authority. */
 DENY EXECUTE ON OBJECT::agent.GetRetainedGitReferenceForRecovery TO coding_agent_runtime;
 DENY EXECUTE ON OBJECT::agent.RecordRetainedGitReferenceRecovery TO coding_agent_runtime;
-DENY SELECT, INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP
+DENY SELECT, INSERT, UPDATE, DELETE, ALTER, TAKE OWNERSHIP
     ON OBJECT::agent.AgentRetainedGitReferenceRecoveries TO coding_agent_runtime;
 DENY EXECUTE ON OBJECT::agent.GetRetainedGitReferenceForRecovery
     TO coding_agent_command_approval_operator;
@@ -11890,7 +11892,9 @@ GRANT SELECT ON OBJECT::agent.AgentRetainedGitReferenceRecoveries
     TO coding_agent_commit_retention_auditor;
 DENY SELECT, INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP
     ON OBJECT::agent.AgentRetainedGitReferences TO coding_agent_commit_retention_auditor;
-DENY INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP
+/* CONTROL is intentionally not denied here because it includes SELECT and would override
+   the reviewed audit grant; effective extra authority remains fail-closed validated. */
+DENY INSERT, UPDATE, DELETE, ALTER, TAKE OWNERSHIP
     ON OBJECT::agent.AgentRetainedGitReferenceRecoveries TO coding_agent_commit_retention_auditor;
 DENY EXECUTE ON OBJECT::agent.GetRetainedGitReferenceForRecovery
     TO coding_agent_commit_retention_auditor;
