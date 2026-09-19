@@ -755,6 +755,8 @@ public sealed class SqlServerWorkspaceCheckpointStoreTests(SqlServerAgentJobStor
             """
             ALTER TABLE agent.AgentWorkspaceCheckpoints
                 DROP CONSTRAINT CK_AgentWorkspaceCheckpoints_CleanupIntent;
+            ALTER TABLE agent.AgentWorkspaceCheckpoints
+                DROP CONSTRAINT CK_AgentWorkspaceCheckpoints_Lifecycle;
             ALTER TABLE agent.AgentWorkspaceCheckpoints ALTER COLUMN CleanupMode smallint NULL;
             """
         },
