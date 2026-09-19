@@ -767,11 +767,11 @@ public sealed partial class SqlServerAgentJobCommandApprovalSuspensionTests(SqlS
         Assert.Equal(229, await ExecuteAsUserErrorNumberAsync(
             fixture.ConnectionString,
             runtimeUser,
-            "EXEC agent.ListPendingAgentCommandApprovalsForOperator @PageSize = 1;"));
+            $"EXEC agent.ListPendingAgentCommandApprovalsForOperator @ProjectScopeSha256 = '{request.ProjectScopeSha256}', @PageSize = 1;"));
         Assert.Equal(229, await ExecuteAsUserErrorNumberAsync(
             fixture.ConnectionString,
             runtimeUser,
-            $"EXEC agent.GetAgentCommandApprovalForOperator @ApprovalId = '{request.ApprovalId}';"));
+            $"EXEC agent.GetAgentCommandApprovalForOperator @ApprovalId = '{request.ApprovalId}', @ProjectScopeSha256 = '{request.ProjectScopeSha256}';"));
         Assert.Equal(229, await ExecuteAsUserErrorNumberAsync(
             fixture.ConnectionString,
             runtimeUser,
@@ -780,11 +780,11 @@ public sealed partial class SqlServerAgentJobCommandApprovalSuspensionTests(SqlS
         Assert.Equal(-1, await ExecuteAsUserErrorNumberAsync(
             fixture.ConnectionString,
             operatorUser,
-            "EXEC agent.ListPendingAgentCommandApprovalsForOperator @PageSize = 1;"));
+            $"EXEC agent.ListPendingAgentCommandApprovalsForOperator @ProjectScopeSha256 = '{request.ProjectScopeSha256}', @PageSize = 1;"));
         Assert.Equal(-1, await ExecuteAsUserErrorNumberAsync(
             fixture.ConnectionString,
             operatorUser,
-            $"EXEC agent.GetAgentCommandApprovalForOperator @ApprovalId = '{request.ApprovalId}';"));
+            $"EXEC agent.GetAgentCommandApprovalForOperator @ApprovalId = '{request.ApprovalId}', @ProjectScopeSha256 = '{request.ProjectScopeSha256}';"));
         Assert.Equal(229, await ExecuteAsUserErrorNumberAsync(
             fixture.ConnectionString,
             operatorUser,
@@ -796,7 +796,14 @@ public sealed partial class SqlServerAgentJobCommandApprovalSuspensionTests(SqlS
             fixture.ConnectionString,
             operatorUser,
             "agent.ListPendingAgentCommandApprovalsForOperator",
-            command => command.Parameters.Add(new SqlParameter("@PageSize", SqlDbType.Int) { Value = 1 }));
+            command =>
+            {
+                command.Parameters.Add(new SqlParameter("@ProjectScopeSha256", SqlDbType.VarChar, 128)
+                {
+                    Value = request.ProjectScopeSha256
+                });
+                command.Parameters.Add(new SqlParameter("@PageSize", SqlDbType.Int) { Value = 1 });
+            });
         Assert.Equal(OperatorListColumns, listColumns);
         AssertNoSensitiveOperatorColumns(listColumns);
 
@@ -804,10 +811,17 @@ public sealed partial class SqlServerAgentJobCommandApprovalSuspensionTests(SqlS
             fixture.ConnectionString,
             operatorUser,
             "agent.GetAgentCommandApprovalForOperator",
-            command => command.Parameters.Add(new SqlParameter("@ApprovalId", SqlDbType.UniqueIdentifier)
+            command =>
             {
-                Value = request.ApprovalId
-            }));
+                command.Parameters.Add(new SqlParameter("@ApprovalId", SqlDbType.UniqueIdentifier)
+                {
+                    Value = request.ApprovalId
+                });
+                command.Parameters.Add(new SqlParameter("@ProjectScopeSha256", SqlDbType.VarChar, 128)
+                {
+                    Value = request.ProjectScopeSha256
+                });
+            });
         Assert.Equal(OperatorDetailColumns, detailColumns);
         AssertNoSensitiveOperatorColumns(detailColumns);
 
@@ -1704,6 +1718,8 @@ public sealed partial class SqlServerAgentJobCommandApprovalSuspensionTests(SqlS
         "NodeExecutionId",
         "OperationId",
         "Status",
+        "ProjectScopeSchemaVersion",
+        "ProjectScopeSha256",
         "RequestSchemaVersion",
         "CommandFingerprintSchemaVersion",
         "CommandFingerprintSha256",
@@ -1725,6 +1741,7 @@ public sealed partial class SqlServerAgentJobCommandApprovalSuspensionTests(SqlS
         "ExpiresAt",
         "DecisionAt",
         "DecisionActorSha256",
+        "DecisionAuthorizationSha256",
         "DecisionReasonCode",
         "ConsumedAt",
         "UpdatedAt",
@@ -1983,6 +2000,11 @@ public sealed partial class SqlServerAgentJobCommandApprovalSuspensionTests(SqlS
                 {
                     Value = request.OperationId
                 });
+                command.Parameters.Add(new SqlParameter("@ProjectScopeSchemaVersion", SqlDbType.SmallInt)
+                {
+                    Value = request.ProjectScopeSchemaVersion
+                });
+                AddDigestParameter(command, "@ProjectScopeSha256", request.ProjectScopeSha256);
                 command.Parameters.Add(new SqlParameter("@LeaseOwner", SqlDbType.NVarChar, 400)
                 {
                     Value = fixture.JournalLease.LeaseOwner

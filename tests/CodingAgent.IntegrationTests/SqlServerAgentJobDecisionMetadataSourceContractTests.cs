@@ -123,7 +123,7 @@ public sealed class SqlServerAgentJobDecisionMetadataSourceContractTests
             "ReadDecisionDispositionAsync(reader, cancellationToken)",
             StringComparison.Ordinal);
         var eventInsert = submissionBoundary.IndexOf(
-            "InsertNewEventsAsync(connection, transaction, candidate, cancellationToken)",
+            "InsertNewEventsAsync(connection, transaction, persistenceCandidate, cancellationToken)",
             StringComparison.Ordinal);
         var commit = submissionBoundary.IndexOf(
             "transaction.CommitAsync(cancellationToken)",
