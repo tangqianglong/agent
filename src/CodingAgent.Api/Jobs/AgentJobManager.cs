@@ -2658,6 +2658,12 @@ public sealed class AgentJobManager : BackgroundService
             switch (exception.Disposition)
             {
                 case ApprovalFailureDisposition.SafeToRetry:
+                    if (checkpoint.DecisionRetryGeneration == int.MaxValue)
+                    {
+                        throw new InvalidOperationException(
+                            "Approval decision retry generation is exhausted and requires manual recovery.");
+                    }
+                    checkpoint.DecisionRetryGeneration++;
                     checkpoint.DecisionOperationId = null;
                     checkpoint.DecisionStartedAt = null;
                     checkpoint.DecisionExecutionStartedAt = null;

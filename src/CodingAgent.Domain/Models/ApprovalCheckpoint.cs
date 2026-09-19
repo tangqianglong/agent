@@ -58,6 +58,14 @@ public sealed class ApprovalCheckpoint
     public DateTimeOffset? DecisionExecutionStartedAt { get; set; }
     public ApprovalDecisionPhase? DecisionPhase { get; set; }
 
+    // Every safe-to-retry reset advances this monotonic generation. Durable stores use it to
+    // distinguish an explicitly retriable decision attempt from an unauthorized second decision.
+    public int DecisionRetryGeneration { get; set; }
+
+    // Principal-scoped digests only; raw caller keys are never persisted. The append-only history
+    // keeps prior attempts replayable after a later retry generation becomes current.
+    public List<ApprovalDecisionIdempotencyEntry> DecisionIdempotencyHistory { get; set; } = [];
+
     // CommitOnly approvals release the worktree but retain the exact candidate branch temporarily.
     // Version 0 records an explicit local-only opt-out, version 1 requires the durable TTL ledger,
     // and null is reserved for legacy snapshots. The identity and expiry are frozen with the intent.
@@ -73,7 +81,8 @@ public sealed class ApprovalCheckpoint
     public string? IntegrationCommitIdentityHash { get; set; }
 }
 
-
-
-
-
+public sealed record ApprovalDecisionIdempotencyEntry(
+    int RetryGeneration,
+    string KeyHash,
+    string RequestHash,
+    Guid? DecisionOperationId);

@@ -11,6 +11,7 @@ internal static class SqlServerActionJournalSchemaValidator
     private static readonly string[] RequiredTables =
     [
         "AgentJobs",
+        "AgentJobDecisionIdempotencyLedger",
         "AgentRunAttempts",
         "AgentWorkspaceCheckpoints",
         "AgentDeveloperSessionCheckpoints",
@@ -235,8 +236,11 @@ internal static class SqlServerActionJournalSchemaValidator
                 "@PrincipalIdSha256 char(64)",
                 "@DecisionIdempotencyKeyHash char(64)",
                 "@DecisionIdempotencyRequestHash char(64)",
+                "@DecisionRetryGeneration int = NULL",
+                "@DecisionOperationId uniqueidentifier = NULL",
                 "THROW 51311",
-                "FROM agent.AgentJobs WITH (UPDLOCK, HOLDLOCK, INDEX(UX_AgentJobs_DecisionIdempotencyKeyHash))",
+                "FROM agent.AgentJobDecisionIdempotencyLedger WITH " +
+                    "(UPDLOCK, HOLDLOCK, INDEX(PK_AgentJobDecisionIdempotencyLedger))",
                 "WHERE DecisionIdempotencyKeyHash = @DecisionIdempotencyKeyHash",
                 "@ExistingRequestHash = DecisionIdempotencyRequestHash",
                 "@ExistingJobId = @JobId",
@@ -248,15 +252,29 @@ internal static class SqlServerActionJournalSchemaValidator
                 "AND TenantIdSha256 = @TenantIdSha256",
                 "AND PrincipalIdSha256 = @PrincipalIdSha256",
                 "@CurrentStatus <> @AwaitingApprovalStatus",
+                "FROM agent.AgentJobDecisionIdempotencyLedger WITH " +
+                    "(UPDLOCK, HOLDLOCK, INDEX(UX_AgentJobDecisionIdempotencyLedger_JobGeneration))",
+                "FROM OPENJSON(@CurrentPayload, N'$.result.approval.decisionIdempotencyHistory')",
+                "@LedgerCount <> @LatestRetryGeneration + 1",
+                "@LatestDecisionOperationId IS NULL",
                 "@Status NOT IN (@ApprovalIntegratingStatus, @RejectingStatus)",
+                "@DecisionRetryGeneration <> @LedgerCount",
+                "FROM OPENJSON(@Payload, N'$.result.approval.decisionIdempotencyHistory')",
+                "WHERE RetryGeneration = @DecisionRetryGeneration",
+                "AND DecisionIdempotencyKeyHash = @DecisionIdempotencyKeyHash",
+                "AND DecisionIdempotencyRequestHash = @DecisionIdempotencyRequestHash",
+                "AND DecisionOperationId = @DecisionOperationId",
                 "THROW 51312",
                 "UPDATE agent.AgentJobs",
                 "DecisionIdempotencyKeyHash = @DecisionIdempotencyKeyHash",
                 "DecisionIdempotencyRequestHash = @DecisionIdempotencyRequestHash",
                 "AND Status = @AwaitingApprovalStatus",
-                "AND DecisionIdempotencyKeyHash IS NULL",
-                "AND DecisionIdempotencyRequestHash IS NULL",
+                "@LedgerCount = 0 AND",
+                "@LedgerCount > 0 AND",
                 "THROW 51313",
+                "INSERT INTO agent.AgentJobDecisionIdempotencyLedger",
+                "DecisionIdempotencyRequestHash, RetryGeneration, DecisionOperationId, CreatedAt",
+                "@DecisionIdempotencyRequestHash, @DecisionRetryGeneration, @DecisionOperationId, @Now",
                 "SELECT @Disposition AS Disposition",
                 "SELECT CAST(2 AS int) AS Disposition",
                 "SELECT CAST(3 AS int) AS Disposition",
@@ -736,6 +754,18 @@ internal static class SqlServerActionJournalSchemaValidator
     [
         new("AgentJobs", "DecisionIdempotencyKeyHash", "char", 64, 0, true, false, "Latin1_General_100_BIN2"),
         new("AgentJobs", "DecisionIdempotencyRequestHash", "char", 64, 0, true, false, "Latin1_General_100_BIN2"),
+        new("AgentJobDecisionIdempotencyLedger", "DecisionIdempotencyKeyHash", "char", 64, 0, false, false,
+            "Latin1_General_100_BIN2"),
+        new("AgentJobDecisionIdempotencyLedger", "JobId", "uniqueidentifier", 16, 0, false),
+        new("AgentJobDecisionIdempotencyLedger", "TenantIdSha256", "char", 64, 0, false, false,
+            "Latin1_General_100_BIN2"),
+        new("AgentJobDecisionIdempotencyLedger", "PrincipalIdSha256", "char", 64, 0, false, false,
+            "Latin1_General_100_BIN2"),
+        new("AgentJobDecisionIdempotencyLedger", "DecisionIdempotencyRequestHash", "char", 64, 0, false, false,
+            "Latin1_General_100_BIN2"),
+        new("AgentJobDecisionIdempotencyLedger", "RetryGeneration", "int", 4, 0, false),
+        new("AgentJobDecisionIdempotencyLedger", "DecisionOperationId", "uniqueidentifier", 16, 0, true),
+        new("AgentJobDecisionIdempotencyLedger", "CreatedAt", "datetimeoffset", 10, 7, false),
 
         new("AgentRunAttempts", "RunAttemptId", "uniqueidentifier", 16, 0, false),
         new("AgentRunAttempts", "JobId", "uniqueidentifier", 16, 0, false),
@@ -1196,6 +1226,18 @@ internal static class SqlServerActionJournalSchemaValidator
             ["DecisionIdempotencyKeyHash"],
             ["DecisionIdempotencyRequestHash", "JobId", "TenantIdSha256", "PrincipalIdSha256"],
             "DecisionIdempotencyKeyHash IS NOT NULL"),
+        IndexSpecification.CreatePrimaryKey(
+            "AgentJobDecisionIdempotencyLedger", "PK_AgentJobDecisionIdempotencyLedger", true,
+            "DecisionIdempotencyKeyHash"),
+        IndexSpecification.CreateUnique(
+            "AgentJobDecisionIdempotencyLedger", "UX_AgentJobDecisionIdempotencyLedger_JobGeneration",
+            "JobId", "RetryGeneration"),
+        IndexSpecification.CreateUniqueFiltered(
+            "AgentJobDecisionIdempotencyLedger",
+            "UX_AgentJobDecisionIdempotencyLedger_JobOperation",
+            ["JobId", "DecisionOperationId"],
+            [],
+            "DecisionOperationId IS NOT NULL"),
         IndexSpecification.CreatePrimaryKey("AgentRunAttempts", "PK_AgentRunAttempts", true, "RunAttemptId"),
         IndexSpecification.CreateUnique("AgentRunAttempts", "UQ_AgentRunAttempts_JobAttempt", "JobId", "AttemptNo"),
         IndexSpecification.CreateUnique("AgentRunAttempts", "UQ_AgentRunAttempts_JobRun", "JobId", "RunId"),
@@ -1317,16 +1359,33 @@ internal static class SqlServerActionJournalSchemaValidator
     private static readonly CheckConstraintSpecification[] RequiredChecks =
     [
         new("AgentJobs", "CK_AgentJobs_DecisionIdempotencyPair", NormalizePredicate("""
-            (DecisionIdempotencyKeyHash IS NULL AND DecisionIdempotencyRequestHash IS NULL) OR
-            (
-                DecisionIdempotencyKeyHash IS NOT NULL AND
-                DecisionIdempotencyRequestHash IS NOT NULL AND
+            DecisionIdempotencyKeyHash IS NULL AND DecisionIdempotencyRequestHash IS NULL OR
+            DecisionIdempotencyKeyHash IS NOT NULL AND
+            DecisionIdempotencyRequestHash IS NOT NULL AND
+            LEN(DecisionIdempotencyKeyHash) = (64) AND
+            NOT DecisionIdempotencyKeyHash LIKE ('%[^0-9a-f]%') COLLATE Latin1_General_100_BIN2 AND
+            LEN(DecisionIdempotencyRequestHash) = (64) AND
+            NOT DecisionIdempotencyRequestHash LIKE ('%[^0-9a-f]%') COLLATE Latin1_General_100_BIN2
+            """)),
+        new("AgentJobDecisionIdempotencyLedger", "CK_AgentJobDecisionIdempotencyLedger_Identity",
+            NormalizePredicate("""
+                JobId <> '00000000-0000-0000-0000-000000000000' AND
+                RetryGeneration >= 0 AND
                 LEN(DecisionIdempotencyKeyHash) = 64 AND
                 DecisionIdempotencyKeyHash NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2 AND
                 LEN(DecisionIdempotencyRequestHash) = 64 AND
-                DecisionIdempotencyRequestHash NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2
-            )
-            """)),
+                DecisionIdempotencyRequestHash NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2 AND
+                LEN(TenantIdSha256) = 64 AND
+                TenantIdSha256 NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2 AND
+                LEN(PrincipalIdSha256) = 64 AND
+                PrincipalIdSha256 NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2
+                """)),
+        new("AgentJobDecisionIdempotencyLedger", "CK_AgentJobDecisionIdempotencyLedger_Operation",
+            NormalizePredicate("""
+                (RetryGeneration = 0 AND DecisionOperationId IS NULL) OR
+                (DecisionOperationId IS NOT NULL AND
+                 DecisionOperationId <> '00000000-0000-0000-0000-000000000000')
+                """)),
         new("AgentRunAttempts", "CK_AgentRunAttempts_AttemptNo", "attemptno>0"),
         new("AgentRunAttempts", "CK_AgentRunAttempts_JournalMode", "journalmode=1"),
         new("AgentRunAttempts", "CK_AgentRunAttempts_Status", "status>=0andstatus<=4"),
@@ -2276,6 +2335,9 @@ internal static class SqlServerActionJournalSchemaValidator
     ];
     private static readonly ForeignKeySpecification[] RequiredForeignKeys =
     [
+        new(
+            "AgentJobDecisionIdempotencyLedger", "FK_AgentJobDecisionIdempotencyLedger_AgentJobs",
+            ["JobId"], "agent", "AgentJobs", ["JobId"], DeleteAction: 1),
         new("AgentRunAttempts", "FK_AgentRunAttempts_AgentJobs", "JobId", "agent", "AgentJobs", "JobId"),
         new("AgentWorkspaceCheckpoints", "FK_AgentWorkspaceCheckpoints_RunAttempt", "RunAttemptId", "agent", "AgentRunAttempts", "RunAttemptId"),
         new("AgentWorkspaceCheckpoints", "FK_AgentWorkspaceCheckpoints_Job", "JobId", "agent", "AgentJobs", "JobId"),

@@ -278,7 +278,7 @@ public sealed class SqlServerConversationMemoryTests(SqlServerAgentJobStoreDatab
         var owner = new AgentResourceOwner(new string('a', 64), new string('b', 64));
         var conversationId = Guid.NewGuid();
         var runId = Guid.NewGuid();
-        var idempotency = new ConversationMessageIdempotency(new string('c', 64), new string('d', 64));
+        var idempotency = new ConversationMessageIdempotency(new string('e', 64), new string('f', 64));
         var firstStore = CreateStore(database.ConnectionString!);
         await firstStore.InitializeAsync(CancellationToken.None);
         var first = await firstStore.AddIdempotentAsync(
@@ -325,18 +325,18 @@ public sealed class SqlServerConversationMemoryTests(SqlServerAgentJobStoreDatab
         await store.InitializeAsync(CancellationToken.None);
         var owner = new AgentResourceOwner(new string('a', 64), new string('b', 64));
         var conversationId = Guid.NewGuid();
-        var keyHash = new string('c', 64);
+        var keyHash = new string('0', 64);
         var first = await store.AddIdempotentAsync(
             owner,
             CreateEntry(conversationId, 21),
-            new ConversationMessageIdempotency(keyHash, new string('d', 64)),
+            new ConversationMessageIdempotency(keyHash, new string('1', 64)),
             CancellationToken.None);
 
         await Assert.ThrowsAsync<ConversationIdempotencyConflictException>(() =>
             store.AddIdempotentAsync(
                 owner,
                 CreateEntry(Guid.NewGuid(), 22),
-                new ConversationMessageIdempotency(keyHash, new string('e', 64)),
+                new ConversationMessageIdempotency(keyHash, new string('2', 64)),
                 CancellationToken.None));
 
         var persisted = Assert.Single(await store.GetAsync(owner, conversationId, CancellationToken.None));
@@ -353,17 +353,17 @@ public sealed class SqlServerConversationMemoryTests(SqlServerAgentJobStoreDatab
         var ownerA = new AgentResourceOwner(new string('a', 64), new string('b', 64));
         var ownerB = new AgentResourceOwner(new string('a', 64), new string('e', 64));
         var conversationId = Guid.NewGuid();
-        var keyHash = new string('c', 64);
+        var keyHash = new string('3', 64);
 
         var first = await store.AddIdempotentAsync(
             ownerA,
             CreateEntry(conversationId, 23),
-            new ConversationMessageIdempotency(keyHash, new string('d', 64)),
+            new ConversationMessageIdempotency(keyHash, new string('4', 64)),
             CancellationToken.None);
         var second = await store.AddIdempotentAsync(
             ownerB,
             CreateEntry(conversationId, 24),
-            new ConversationMessageIdempotency(keyHash, new string('f', 64)),
+            new ConversationMessageIdempotency(keyHash, new string('5', 64)),
             CancellationToken.None);
 
         Assert.False(first.Replayed);

@@ -216,26 +216,28 @@ public sealed class FileAgentJobStore : IAgentJobStore
         {
             var snapshots = await LoadCoreAsync(cancellationToken);
             var keyMatches = snapshots
-                .Where(candidate => string.Equals(
-                    candidate.DecisionIdempotency?.KeyHash,
-                    submission.Idempotency.KeyHash,
-                    StringComparison.Ordinal))
+                .SelectMany(snapshot => EnumerateDecisionIdempotency(snapshot)
+                    .Where(entry => string.Equals(
+                        entry.KeyHash,
+                        submission.Idempotency.KeyHash,
+                        StringComparison.Ordinal))
+                    .Select(entry => (Snapshot: snapshot, Entry: entry)))
                 .ToArray();
             if (keyMatches.Length > 1)
             {
                 throw new InvalidOperationException(
-                    $"Decision idempotency digest {submission.Idempotency.KeyHash} is associated with multiple persisted jobs.");
+                    $"Decision idempotency digest {submission.Idempotency.KeyHash} is associated with multiple persisted decisions.");
             }
             if (keyMatches.Length == 1)
             {
                 var match = keyMatches[0];
-                return match.Job.JobId == submission.JobId &&
-                       match.Owner == submission.Owner &&
+                return match.Snapshot.Job.JobId == submission.JobId &&
+                       match.Snapshot.Owner == submission.Owner &&
                        string.Equals(
-                           match.DecisionIdempotency!.RequestHash,
+                           match.Entry.RequestHash,
                            submission.Idempotency.RequestHash,
                            StringComparison.Ordinal)
-                    ? AgentJobDecisionStoreResult.ExactReplay(match)
+                    ? AgentJobDecisionStoreResult.ExactReplay(match.Snapshot)
                     : AgentJobDecisionStoreResult.IdempotencyConflict();
             }
 
@@ -243,8 +245,7 @@ public sealed class FileAgentJobStore : IAgentJobStore
                 candidate.Job.JobId == submission.JobId && candidate.Owner == submission.Owner);
             if (existing is null)
                 return AgentJobDecisionStoreResult.NotFound();
-            if (existing.DecisionIdempotency is not null ||
-                existing.Job.Status != AgentJobStatus.AwaitingApproval ||
+            if (existing.Job.Status != AgentJobStatus.AwaitingApproval ||
                 existing.Job.CancellationRequested)
             {
                 return AgentJobDecisionStoreResult.DecisionConflict(existing);
@@ -259,13 +260,66 @@ public sealed class FileAgentJobStore : IAgentJobStore
                 candidate.Job.Status is not (AgentJobStatus.ApprovalIntegrating or AgentJobStatus.Rejecting))
             {
                 throw new ArgumentException(
-                    "A first decision submission must provide the matching prepared authoritative snapshot.",
+                    "A decision submission must provide the matching prepared authoritative snapshot.",
                     nameof(submission));
             }
+
+            var existingHistory = GetExplicitDecisionHistory(existing);
+            var candidateCheckpoint = candidate.Job.Result?.Approval
+                ?? throw new ArgumentException(
+                    "A prepared decision snapshot requires an approval checkpoint.",
+                    nameof(submission));
+            if (!candidateCheckpoint.DecisionOperationId.HasValue ||
+                candidateCheckpoint.DecisionOperationId == Guid.Empty)
+            {
+                throw new ArgumentException(
+                    "A prepared decision snapshot requires a non-empty operation identifier.",
+                    nameof(submission));
+            }
+            if (!candidateCheckpoint.DecisionIdempotencyHistory.SequenceEqual(existingHistory))
+            {
+                throw new ArgumentException(
+                    "A prepared decision snapshot cannot rewrite durable decision idempotency history.",
+                    nameof(submission));
+            }
+
+            if (existing.DecisionIdempotency is null)
+            {
+                if (existingHistory.Count != 0 || candidateCheckpoint.DecisionRetryGeneration != 0)
+                {
+                    return AgentJobDecisionStoreResult.DecisionConflict(existing);
+                }
+            }
+            else
+            {
+                // Legacy rows that predate the append-only ledger remain replayable, but a new
+                // decision is fail-closed because their retry generation cannot be proven.
+                if (existingHistory.Count == 0)
+                    return AgentJobDecisionStoreResult.DecisionConflict(existing);
+
+                var latest = existingHistory[^1];
+                var existingCheckpoint = existing.Job.Result?.Approval;
+                if (!DecisionIdentityEquals(latest, existing.DecisionIdempotency) ||
+                    existingCheckpoint is null ||
+                    existingCheckpoint.DecisionRetryGeneration != latest.RetryGeneration + 1 ||
+                    candidateCheckpoint.DecisionRetryGeneration != existingCheckpoint.DecisionRetryGeneration ||
+                    latest.DecisionOperationId == candidateCheckpoint.DecisionOperationId)
+                {
+                    return AgentJobDecisionStoreResult.DecisionConflict(existing);
+                }
+            }
+
+            candidateCheckpoint.DecisionIdempotencyHistory.Add(
+                new ApprovalDecisionIdempotencyEntry(
+                    candidateCheckpoint.DecisionRetryGeneration,
+                    submission.Idempotency.KeyHash,
+                    submission.Idempotency.RequestHash,
+                    candidateCheckpoint.DecisionOperationId));
 
             ValidateSnapshotLineage(candidate);
             ValidateIdempotency(candidate.Idempotency);
             ValidateDecisionIdempotency(candidate.DecisionIdempotency);
+            ValidateDecisionHistory(candidate);
             var proposedSnapshots = snapshots
                 .Where(item => item.Job.JobId != submission.JobId)
                 .Append(candidate)
@@ -279,6 +333,35 @@ public sealed class FileAgentJobStore : IAgentJobStore
             _gate.Release();
         }
     }
+
+    private static IReadOnlyList<ApprovalDecisionIdempotencyEntry> GetExplicitDecisionHistory(
+        AgentJobSnapshot snapshot) =>
+        snapshot.Job.Result?.Approval?.DecisionIdempotencyHistory ?? [];
+
+    private static IEnumerable<ApprovalDecisionIdempotencyEntry> EnumerateDecisionIdempotency(
+        AgentJobSnapshot snapshot)
+    {
+        var history = GetExplicitDecisionHistory(snapshot);
+        if (history.Count != 0)
+            return history;
+        if (snapshot.DecisionIdempotency is null)
+            return [];
+
+        return
+        [
+            new ApprovalDecisionIdempotencyEntry(
+                RetryGeneration: 0,
+                snapshot.DecisionIdempotency.KeyHash,
+                snapshot.DecisionIdempotency.RequestHash,
+                DecisionOperationId: null)
+        ];
+    }
+
+    private static bool DecisionIdentityEquals(
+        ApprovalDecisionIdempotencyEntry entry,
+        AgentJobDecisionIdempotency idempotency) =>
+        string.Equals(entry.KeyHash, idempotency.KeyHash, StringComparison.Ordinal) &&
+        string.Equals(entry.RequestHash, idempotency.RequestHash, StringComparison.Ordinal);
 
     private static AgentJobSnapshot PreserveImmutableMetadata(
         AgentJobSnapshot snapshot,
@@ -317,6 +400,15 @@ public sealed class FileAgentJobStore : IAgentJobStore
             throw new InvalidOperationException(
                 "Decision idempotency metadata is immutable and cannot be removed after submission.");
         }
+
+        var existingHistory = GetExplicitDecisionHistory(existing);
+        var incomingHistory = GetExplicitDecisionHistory(snapshot);
+        if (!incomingHistory.SequenceEqual(existingHistory))
+        {
+            throw new InvalidOperationException(
+                "Decision idempotency history is append-only and may only change at the atomic decision submission boundary.");
+        }
+        ValidateDecisionRetryTransition(existing, snapshot, existingHistory);
 
         return snapshot with
         {
@@ -536,6 +628,7 @@ public sealed class FileAgentJobStore : IAgentJobStore
             ValidateSnapshotLineage(snapshot);
             ValidateIdempotency(snapshot.Idempotency);
             ValidateDecisionIdempotency(snapshot.DecisionIdempotency);
+            ValidateDecisionHistory(snapshot);
         }
         catch (ArgumentException exception)
         {
@@ -560,6 +653,65 @@ public sealed class FileAgentJobStore : IAgentJobStore
             throw new ArgumentException(
                 "Decision idempotency metadata must contain lowercase SHA-256 hex digests.",
                 nameof(idempotency));
+        }
+    }
+
+    private static void ValidateDecisionHistory(AgentJobSnapshot snapshot)
+    {
+        var checkpoint = snapshot.Job.Result?.Approval;
+        var history = checkpoint?.DecisionIdempotencyHistory ?? [];
+        if (checkpoint is not null && checkpoint.DecisionRetryGeneration < 0)
+            throw new ArgumentException("Decision retry generation cannot be negative.", nameof(snapshot));
+        if (history.Count == 0)
+            return;
+        if (snapshot.DecisionIdempotency is null)
+            throw new ArgumentException("Decision history requires current idempotency metadata.", nameof(snapshot));
+
+        for (var index = 0; index < history.Count; index++)
+        {
+            var entry = history[index];
+            if (entry.RetryGeneration != index ||
+                !IsSha256Hex(entry.KeyHash) ||
+                !IsSha256Hex(entry.RequestHash) ||
+                entry.DecisionOperationId == Guid.Empty)
+            {
+                throw new ArgumentException(
+                    "Decision history must be contiguous and contain valid digests and operation identifiers.",
+                    nameof(snapshot));
+            }
+        }
+
+        var latest = history[^1];
+        if (!DecisionIdentityEquals(latest, snapshot.DecisionIdempotency) ||
+            checkpoint!.DecisionRetryGeneration < latest.RetryGeneration ||
+            checkpoint.DecisionRetryGeneration > latest.RetryGeneration + 1 ||
+            (checkpoint.DecisionRetryGeneration == latest.RetryGeneration + 1 &&
+             snapshot.Job.Status != AgentJobStatus.AwaitingApproval))
+        {
+            throw new ArgumentException(
+                "Decision history does not match the current retry generation and idempotency metadata.",
+                nameof(snapshot));
+        }
+    }
+
+    private static void ValidateDecisionRetryTransition(
+        AgentJobSnapshot existing,
+        AgentJobSnapshot incoming,
+        IReadOnlyList<ApprovalDecisionIdempotencyEntry> history)
+    {
+        var before = existing.Job.Result?.Approval?.DecisionRetryGeneration ?? 0;
+        var after = incoming.Job.Result?.Approval?.DecisionRetryGeneration ?? 0;
+        if (after == before)
+            return;
+        if (history.Count == 0 ||
+            before == int.MaxValue ||
+            after != before + 1 ||
+            existing.Job.Status is not (AgentJobStatus.ApprovalIntegrating or AgentJobStatus.Rejecting) ||
+            incoming.Job.Status != AgentJobStatus.AwaitingApproval ||
+            incoming.Job.Result?.Approval?.DecisionOperationId is not null)
+        {
+            throw new InvalidOperationException(
+                "Decision retry generation may advance only during a persisted safe-to-retry reset.");
         }
     }
 

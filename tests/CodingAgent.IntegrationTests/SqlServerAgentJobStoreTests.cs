@@ -305,6 +305,7 @@ public sealed class SqlServerAgentJobStoreTests(SqlServerAgentJobStoreDatabase d
             var candidate = Assert.IsType<AgentJobSnapshot>(
                 (await legacy.LoadAsync(CancellationToken.None)).Single(
                     item => item.Job.JobId == snapshot.Job.JobId));
+            EnsurePreparedDecisionCheckpoint(candidate);
             candidate.Job.Status = AgentJobStatus.ApprovalIntegrating;
             candidate.Job.LastEventSequence = 2;
             candidate.Events.Add(CreateEvent(candidate.Job.JobId, 2, "legacy approve intent"));
@@ -898,6 +899,7 @@ public sealed class SqlServerAgentJobStoreTests(SqlServerAgentJobStoreDatabase d
         await ExecuteSqlAsync(connectionString, """
             ALTER TABLE agent.AgentJobs DROP CONSTRAINT FK_AgentJobs_ParentJobOwner;
             DROP INDEX UX_AgentJobs_OwnerJobId ON agent.AgentJobs;
+            DROP INDEX UX_AgentJobs_DecisionIdempotencyKeyHash ON agent.AgentJobs;
             ALTER TABLE agent.AgentJobs DROP CONSTRAINT CK_AgentJobs_ResourceOwner;
             ALTER TABLE agent.AgentJobs ALTER COLUMN PrincipalIdSha256
                 char(64) COLLATE Latin1_General_100_CI_AS NOT NULL;
@@ -1064,6 +1066,12 @@ public sealed class SqlServerAgentJobStoreTests(SqlServerAgentJobStoreDatabase d
         database.RequireAvailable();
         var connectionString = await database.CreateDatabaseAsync(string.Empty);
         await database.ApplySchemaAsync(connectionString);
+        await ExecuteSubmissionAdmissionModeChangeAsync(
+            connectionString,
+            expectedVersion: 1,
+            newMode: 0,
+            Sha256Hex("topology-admission-ticket"),
+            Sha256Hex("topology-admission-actor"));
         var store = CreateStore(connectionString);
         await store.InitializeAsync(CancellationToken.None);
         var parent = CreateSnapshot("topology-parent");
@@ -1692,12 +1700,23 @@ public sealed class SqlServerAgentJobStoreTests(SqlServerAgentJobStoreDatabase d
             await using var insert = connection.CreateCommand();
             insert.CommandText = """
                 INSERT INTO agent.AgentJobs
-                    (JobId, Status, Payload, CreatedAt, UpdatedAt, CancellationRequested,
+                    (JobId, TenantIdSha256, PrincipalIdSha256, Status, Payload,
+                     CreatedAt, UpdatedAt, CancellationRequested,
                      LeaseOwner, LeaseExpiresAt, FencingToken)
                 VALUES
-                    (NEWID(), @ApprovalIntegratingStatus, N'{"attempt":1}', SYSUTCDATETIME(), SYSUTCDATETIME(), 0, NULL, NULL, 0),
-                    (NEWID(), @RejectingStatus, N'{"attempt":1}', SYSUTCDATETIME(), SYSUTCDATETIME(), 0, NULL, NULL, 0);
+                    (NEWID(), @TenantIdSha256, @PrincipalIdSha256, @ApprovalIntegratingStatus,
+                     N'{"attempt":1}', SYSUTCDATETIME(), SYSUTCDATETIME(), 0, NULL, NULL, 0),
+                    (NEWID(), @TenantIdSha256, @PrincipalIdSha256, @RejectingStatus,
+                     N'{"attempt":1}', SYSUTCDATETIME(), SYSUTCDATETIME(), 0, NULL, NULL, 0);
                 """;
+            insert.Parameters.Add(new SqlParameter("@TenantIdSha256", SqlDbType.Char, 64)
+            {
+                Value = AgentResourceOwner.LocalDevelopment.TenantIdSha256
+            });
+            insert.Parameters.Add(new SqlParameter("@PrincipalIdSha256", SqlDbType.Char, 64)
+            {
+                Value = AgentResourceOwner.LocalDevelopment.PrincipalIdSha256
+            });
             insert.Parameters.Add(new SqlParameter("@ApprovalIntegratingStatus", SqlDbType.TinyInt)
             {
                 Value = (int)AgentJobStatus.ApprovalIntegrating
@@ -3049,6 +3068,109 @@ public sealed class SqlServerAgentJobStoreTests(SqlServerAgentJobStoreDatabase d
     }
 
     [SqlServerConfiguredFact]
+    public async Task DecisionIdempotency_SafeRetryAcceptsNewGenerationAndKeepsPriorReplay()
+    {
+        database.RequireAvailable();
+        await database.ResetAsync();
+        var store = CreateStore(database.ConnectionString!);
+        await store.InitializeAsync(CancellationToken.None);
+        var awaiting = CreateSnapshot("decision safe retry");
+        Assert.True(await store.TryCreateAsync(awaiting, 10, CancellationToken.None));
+        awaiting.Job.Status = AgentJobStatus.AwaitingApproval;
+        awaiting.Job.RunStatus = AgentRunStatus.AwaitingApproval;
+        awaiting.Job.Result = new AgentRunResult { Approval = new ApprovalCheckpoint() };
+        await store.SaveAsync(awaiting, CancellationToken.None);
+
+        var first = new AgentJobDecisionIdempotency(
+            Sha256Hex("decision-safe-retry-key-a"),
+            Sha256Hex("decision-safe-retry-request-a"));
+        var firstCandidate = Assert.IsType<AgentJobSnapshot>(await store.LoadJobAsync(
+            awaiting.Job.JobId,
+            CancellationToken.None));
+        var firstCheckpoint = Assert.IsType<ApprovalCheckpoint>(firstCandidate.Job.Result?.Approval);
+        var firstOperation = Guid.NewGuid();
+        firstCheckpoint.DecisionOperationId = firstOperation;
+        firstCheckpoint.DecisionStartedAt = DateTimeOffset.UtcNow;
+        firstCheckpoint.DecisionJournalVersion = 2;
+        firstCheckpoint.DecisionPhase = ApprovalDecisionPhase.Prepared;
+        firstCandidate.Job.Status = AgentJobStatus.ApprovalIntegrating;
+        firstCandidate.Job.RunStatus = AgentRunStatus.Integrating;
+        firstCandidate.Job.LastEventSequence = 2;
+        firstCandidate.Events.Add(CreateEvent(awaiting.Job.JobId, 2, "first decision"));
+        firstCandidate = firstCandidate with { DecisionIdempotency = first };
+        Assert.Equal(
+            AgentJobDecisionDisposition.Submitted,
+            (await store.SubmitDecisionAsync(
+                new AgentJobDecisionSubmission(awaiting.Job.JobId, awaiting.Owner, first, firstCandidate),
+                CancellationToken.None)).Disposition);
+
+        var retryable = Assert.IsType<AgentJobSnapshot>(await store.LoadJobAsync(
+            awaiting.Job.JobId,
+            CancellationToken.None));
+        var retryCheckpoint = Assert.IsType<ApprovalCheckpoint>(retryable.Job.Result?.Approval);
+        retryCheckpoint.DecisionRetryGeneration = 1;
+        retryCheckpoint.DecisionOperationId = null;
+        retryCheckpoint.DecisionStartedAt = null;
+        retryCheckpoint.DecisionExecutionStartedAt = null;
+        retryCheckpoint.DecisionPhase = null;
+        retryable.Job.Status = AgentJobStatus.AwaitingApproval;
+        retryable.Job.RunStatus = AgentRunStatus.AwaitingApproval;
+        retryable.Job.LastEventSequence = 3;
+        retryable.Events.Add(CreateEvent(awaiting.Job.JobId, 3, "safe retry reset"));
+        await store.SaveAsync(retryable, CancellationToken.None);
+
+        var second = new AgentJobDecisionIdempotency(
+            Sha256Hex("decision-safe-retry-key-b"),
+            Sha256Hex("decision-safe-retry-request-b"));
+        var secondCandidate = Assert.IsType<AgentJobSnapshot>(await store.LoadJobAsync(
+            awaiting.Job.JobId,
+            CancellationToken.None));
+        var secondCheckpoint = Assert.IsType<ApprovalCheckpoint>(secondCandidate.Job.Result?.Approval);
+        var secondOperation = Guid.NewGuid();
+        secondCheckpoint.DecisionOperationId = secondOperation;
+        secondCheckpoint.DecisionStartedAt = DateTimeOffset.UtcNow;
+        secondCheckpoint.DecisionJournalVersion = 2;
+        secondCheckpoint.DecisionPhase = ApprovalDecisionPhase.Prepared;
+        secondCandidate.Job.Status = AgentJobStatus.ApprovalIntegrating;
+        secondCandidate.Job.RunStatus = AgentRunStatus.Integrating;
+        secondCandidate.Job.LastEventSequence = 4;
+        secondCandidate.Events.Add(CreateEvent(awaiting.Job.JobId, 4, "second decision"));
+        secondCandidate = secondCandidate with { DecisionIdempotency = second };
+        var secondResult = await store.SubmitDecisionAsync(
+            new AgentJobDecisionSubmission(awaiting.Job.JobId, awaiting.Owner, second, secondCandidate),
+            CancellationToken.None);
+        Assert.Equal(AgentJobDecisionDisposition.Submitted, secondResult.Disposition);
+        Assert.NotEqual(firstOperation, secondOperation);
+
+        Assert.Equal(
+            AgentJobDecisionDisposition.ExactReplay,
+            (await store.SubmitDecisionAsync(
+                new AgentJobDecisionSubmission(awaiting.Job.JobId, awaiting.Owner, first, Candidate: null),
+                CancellationToken.None)).Disposition);
+        Assert.Equal(
+            AgentJobDecisionDisposition.ExactReplay,
+            (await store.SubmitDecisionAsync(
+                new AgentJobDecisionSubmission(awaiting.Job.JobId, awaiting.Owner, second, Candidate: null),
+                CancellationToken.None)).Disposition);
+
+        var terminal = Assert.IsType<AgentJobSnapshot>(await store.LoadJobAsync(
+            awaiting.Job.JobId,
+            CancellationToken.None));
+        terminal.Job.Status = AgentJobStatus.Succeeded;
+        terminal.Job.RunStatus = AgentRunStatus.Succeeded;
+        terminal.Job.CompletedAt = DateTimeOffset.UtcNow;
+        await store.SaveAsync(terminal, CancellationToken.None);
+        var third = new AgentJobDecisionIdempotency(
+            Sha256Hex("decision-safe-retry-key-c"),
+            Sha256Hex("decision-safe-retry-request-c"));
+        Assert.Equal(
+            AgentJobDecisionDisposition.DecisionConflict,
+            (await store.SubmitDecisionAsync(
+                new AgentJobDecisionSubmission(awaiting.Job.JobId, awaiting.Owner, third, Candidate: null),
+                CancellationToken.None)).Disposition);
+    }
+
+    [SqlServerConfiguredFact]
     public async Task DecisionIdempotency_ConcurrentDifferentKeysOnlyOneDecisionCommits()
     {
         database.RequireAvailable();
@@ -3531,6 +3653,7 @@ public sealed class SqlServerAgentJobStoreTests(SqlServerAgentJobStoreDatabase d
 
         var intent = Assert.IsType<AgentJobSnapshot>(
             await store.LoadJobAsync(snapshot.Job.JobId, CancellationToken.None));
+        EnsurePreparedDecisionCheckpoint(intent);
         intent.Job.Status = decisionStatus;
         intent.Job.CurrentMessage = $"{message} intent";
         intent.Job.LastEventSequence = 2;
@@ -3544,11 +3667,23 @@ public sealed class SqlServerAgentJobStoreTests(SqlServerAgentJobStoreDatabase d
         AgentJobDecisionIdempotency idempotency,
         string message)
     {
+        EnsurePreparedDecisionCheckpoint(snapshot);
         snapshot.Job.Status = decisionStatus;
         snapshot.Job.CurrentMessage = message;
         snapshot.Job.LastEventSequence = 2;
         snapshot.Events.Add(CreateEvent(snapshot.Job.JobId, 2, message));
         return snapshot with { DecisionIdempotency = idempotency };
+    }
+
+    private static void EnsurePreparedDecisionCheckpoint(AgentJobSnapshot snapshot)
+    {
+        snapshot.Job.Result ??= new AgentRunResult();
+        snapshot.Job.Result.Approval ??= new ApprovalCheckpoint();
+        var checkpoint = snapshot.Job.Result.Approval;
+        checkpoint.DecisionOperationId ??= Guid.NewGuid();
+        checkpoint.DecisionStartedAt ??= DateTimeOffset.UtcNow;
+        checkpoint.DecisionJournalVersion = 2;
+        checkpoint.DecisionPhase ??= ApprovalDecisionPhase.Prepared;
     }
 
     private static async Task<(

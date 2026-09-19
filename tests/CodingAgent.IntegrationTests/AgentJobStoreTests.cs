@@ -255,6 +255,130 @@ public sealed class AgentJobStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task FileStore_DecisionIdempotency_SafeRetryAcceptsNewGenerationAndKeepsPriorReplay()
+    {
+        var store = new FileAgentJobStore(_storage, NullLogger<FileAgentJobStore>.Instance);
+        await store.InitializeAsync(CancellationToken.None);
+        var owner = AgentResourceOwner.LocalDevelopment;
+        var job = new AgentRunJob
+        {
+            Status = AgentJobStatus.AwaitingApproval,
+            RunStatus = AgentRunStatus.AwaitingApproval,
+            WaitState = new AgentJobWaitState { Kind = AgentJobWaitKind.SourceIntegration },
+            Result = new AgentRunResult { Approval = new ApprovalCheckpoint() }
+        };
+        await store.SaveAsync(new AgentJobSnapshot(job, []) { Owner = owner }, CancellationToken.None);
+
+        var first = new AgentJobDecisionIdempotency(new string('a', 64), new string('b', 64));
+        var firstOperation = Guid.NewGuid();
+        var firstCandidate = CreateDecisionCandidate(
+            Assert.IsType<AgentJobSnapshot>(await ((IAgentJobStore)store).LoadJobAsync(job.JobId, CancellationToken.None)),
+            first,
+            firstOperation,
+            retryGeneration: 0,
+            sequence: 1);
+        Assert.Equal(
+            AgentJobDecisionDisposition.Submitted,
+            (await store.SubmitDecisionAsync(
+                new AgentJobDecisionSubmission(job.JobId, owner, first, firstCandidate),
+                CancellationToken.None)).Disposition);
+
+        var retryable = Assert.IsType<AgentJobSnapshot>(await ((IAgentJobStore)store).LoadJobAsync(job.JobId, CancellationToken.None));
+        var checkpoint = Assert.IsType<ApprovalCheckpoint>(retryable.Job.Result?.Approval);
+        checkpoint.DecisionOperationId = null;
+        checkpoint.DecisionStartedAt = null;
+        checkpoint.DecisionExecutionStartedAt = null;
+        checkpoint.DecisionPhase = null;
+        checkpoint.DecisionRetryGeneration = 1;
+        retryable.Job.Status = AgentJobStatus.AwaitingApproval;
+        retryable.Job.RunStatus = AgentRunStatus.AwaitingApproval;
+        retryable.Job.WaitState = new AgentJobWaitState { Kind = AgentJobWaitKind.SourceIntegration };
+        retryable.Job.LastEventSequence = 2;
+        retryable.Events.Add(new AgentJobEvent
+        {
+            JobId = job.JobId,
+            Sequence = 2,
+            Progress = new AgentRunProgress
+            {
+                Status = AgentRunStatus.AwaitingApproval,
+                EventType = "approval.retryable-failure",
+                Message = "safe to retry"
+            }
+        });
+        await store.SaveAsync(retryable, CancellationToken.None);
+
+        var firstReplayBeforeRetry = await store.SubmitDecisionAsync(
+            new AgentJobDecisionSubmission(job.JobId, owner, first, Candidate: null),
+            CancellationToken.None);
+        Assert.Equal(AgentJobDecisionDisposition.ExactReplay, firstReplayBeforeRetry.Disposition);
+
+        var second = new AgentJobDecisionIdempotency(new string('c', 64), new string('d', 64));
+        var secondOperation = Guid.NewGuid();
+        var secondCandidate = CreateDecisionCandidate(
+            Assert.IsType<AgentJobSnapshot>(await ((IAgentJobStore)store).LoadJobAsync(job.JobId, CancellationToken.None)),
+            second,
+            secondOperation,
+            retryGeneration: 1,
+            sequence: 3);
+        var secondSubmission = await store.SubmitDecisionAsync(
+            new AgentJobDecisionSubmission(job.JobId, owner, second, secondCandidate),
+            CancellationToken.None);
+        Assert.Equal(AgentJobDecisionDisposition.Submitted, secondSubmission.Disposition);
+        Assert.NotEqual(firstOperation, secondOperation);
+
+        var firstReplayAfterRetry = await store.SubmitDecisionAsync(
+            new AgentJobDecisionSubmission(job.JobId, owner, first, Candidate: null),
+            CancellationToken.None);
+        Assert.Equal(AgentJobDecisionDisposition.ExactReplay, firstReplayAfterRetry.Disposition);
+        var secondReplay = await store.SubmitDecisionAsync(
+            new AgentJobDecisionSubmission(job.JobId, owner, second, Candidate: null),
+            CancellationToken.None);
+        Assert.Equal(AgentJobDecisionDisposition.ExactReplay, secondReplay.Disposition);
+
+        var terminal = Assert.IsType<AgentJobSnapshot>(await ((IAgentJobStore)store).LoadJobAsync(job.JobId, CancellationToken.None));
+        terminal.Job.Status = AgentJobStatus.Succeeded;
+        terminal.Job.RunStatus = AgentRunStatus.Succeeded;
+        terminal.Job.CompletedAt = DateTimeOffset.UtcNow;
+        await store.SaveAsync(terminal, CancellationToken.None);
+        var third = new AgentJobDecisionIdempotency(new string('e', 64), new string('f', 64));
+        var terminalConflict = await store.SubmitDecisionAsync(
+            new AgentJobDecisionSubmission(job.JobId, owner, third, Candidate: null),
+            CancellationToken.None);
+        Assert.Equal(AgentJobDecisionDisposition.DecisionConflict, terminalConflict.Disposition);
+    }
+
+    private static AgentJobSnapshot CreateDecisionCandidate(
+        AgentJobSnapshot snapshot,
+        AgentJobDecisionIdempotency idempotency,
+        Guid operationId,
+        int retryGeneration,
+        long sequence)
+    {
+        var checkpoint = Assert.IsType<ApprovalCheckpoint>(snapshot.Job.Result?.Approval);
+        checkpoint.DecisionOperationId = operationId;
+        checkpoint.DecisionStartedAt = DateTimeOffset.UtcNow;
+        checkpoint.DecisionJournalVersion = 2;
+        checkpoint.DecisionPhase = ApprovalDecisionPhase.Prepared;
+        checkpoint.DecisionRetryGeneration = retryGeneration;
+        snapshot.Job.Status = AgentJobStatus.ApprovalIntegrating;
+        snapshot.Job.RunStatus = AgentRunStatus.Integrating;
+        snapshot.Job.WaitState = null;
+        snapshot.Job.LastEventSequence = sequence;
+        snapshot.Events.Add(new AgentJobEvent
+        {
+            JobId = snapshot.Job.JobId,
+            Sequence = sequence,
+            Progress = new AgentRunProgress
+            {
+                Status = AgentRunStatus.Integrating,
+                EventType = "approval.integration.started",
+                Message = $"decision generation {retryGeneration}"
+            }
+        });
+        return snapshot with { DecisionIdempotency = idempotency };
+    }
+
+    [Fact]
     public async Task FileStore_LoadRejectsCorruptDecisionIdempotencyDigest()
     {
         var job = new AgentRunJob

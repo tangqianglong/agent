@@ -29,6 +29,7 @@ public sealed partial class SqlServerActionJournalSchemaValidatorTests(SqlServer
             "RequiredTables",
             BindingFlags.NonPublic | BindingFlags.Static)!.GetValue(null));
         Assert.Contains("AgentJobs", tables, StringComparer.Ordinal);
+        Assert.Contains("AgentJobDecisionIdempotencyLedger", tables, StringComparer.Ordinal);
 
         var columns = GetStaticValues(validatorType, "RequiredColumns")
             .Where(value =>
@@ -56,6 +57,31 @@ public sealed partial class SqlServerActionJournalSchemaValidatorTests(SqlServer
             },
             columns);
 
+        var ledgerColumns = GetStaticValues(validatorType, "RequiredColumns")
+            .Where(value => GetProperty<string>(value, "Table") == "AgentJobDecisionIdempotencyLedger")
+            .Select(value => (
+                Column: GetProperty<string>(value, "Column"),
+                Type: GetProperty<string>(value, "Type"),
+                MaxLength: GetProperty<short>(value, "MaxLength"),
+                Scale: GetProperty<byte>(value, "Scale"),
+                Nullable: GetProperty<bool>(value, "Nullable"),
+                Collation: GetNullableStringProperty(value, "Collation")))
+            .ToArray();
+        Assert.Equal(
+            new (string Column, string Type, short MaxLength, byte Scale, bool Nullable,
+                string? Collation)[]
+            {
+                ("DecisionIdempotencyKeyHash", "char", 64, 0, false, "Latin1_General_100_BIN2"),
+                ("JobId", "uniqueidentifier", 16, 0, false, null),
+                ("TenantIdSha256", "char", 64, 0, false, "Latin1_General_100_BIN2"),
+                ("PrincipalIdSha256", "char", 64, 0, false, "Latin1_General_100_BIN2"),
+                ("DecisionIdempotencyRequestHash", "char", 64, 0, false, "Latin1_General_100_BIN2"),
+                ("RetryGeneration", "int", 4, 0, false, null),
+                ("DecisionOperationId", "uniqueidentifier", 16, 0, true, null),
+                ("CreatedAt", "datetimeoffset", 10, 7, false, null)
+            },
+            ledgerColumns);
+
         var index = Assert.Single(
             GetStaticValues(validatorType, "RequiredIndexes"),
             value => GetProperty<string>(value, "Table") == "AgentJobs" &&
@@ -81,17 +107,100 @@ public sealed partial class SqlServerActionJournalSchemaValidatorTests(SqlServer
                      "CK_AgentJobs_DecisionIdempotencyPair");
         Assert.Equal(
             NormalizePredicate("""
-                (DecisionIdempotencyKeyHash IS NULL AND DecisionIdempotencyRequestHash IS NULL) OR
-                (
-                    DecisionIdempotencyKeyHash IS NOT NULL AND
-                    DecisionIdempotencyRequestHash IS NOT NULL AND
-                    LEN(DecisionIdempotencyKeyHash) = 64 AND
-                    DecisionIdempotencyKeyHash NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2 AND
-                    LEN(DecisionIdempotencyRequestHash) = 64 AND
-                    DecisionIdempotencyRequestHash NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2
-                )
+                DecisionIdempotencyKeyHash IS NULL AND DecisionIdempotencyRequestHash IS NULL OR
+                DecisionIdempotencyKeyHash IS NOT NULL AND
+                DecisionIdempotencyRequestHash IS NOT NULL AND
+                LEN(DecisionIdempotencyKeyHash) = (64) AND
+                NOT DecisionIdempotencyKeyHash LIKE ('%[^0-9a-f]%') COLLATE Latin1_General_100_BIN2 AND
+                LEN(DecisionIdempotencyRequestHash) = (64) AND
+                NOT DecisionIdempotencyRequestHash LIKE ('%[^0-9a-f]%') COLLATE Latin1_General_100_BIN2
                 """),
             GetProperty<string>(check, "NormalizedDefinition"));
+
+        var ledgerIndexes = GetStaticValues(validatorType, "RequiredIndexes")
+            .Where(value => GetProperty<string>(value, "Table") == "AgentJobDecisionIdempotencyLedger")
+            .ToArray();
+        Assert.Collection(
+            ledgerIndexes,
+            primaryKey =>
+            {
+                Assert.Equal("PK_AgentJobDecisionIdempotencyLedger", GetProperty<string>(primaryKey, "Name"));
+                Assert.True(GetProperty<bool>(primaryKey, "Unique"));
+                Assert.True(GetProperty<bool>(primaryKey, "PrimaryKey"));
+                Assert.Equal((byte)1, GetProperty<byte>(primaryKey, "Type"));
+                Assert.False(GetProperty<bool>(primaryKey, "HasFilter"));
+                Assert.Equal(["DecisionIdempotencyKeyHash"], GetProperty<string[]>(primaryKey, "KeyColumns"));
+            },
+            generation =>
+            {
+                Assert.Equal(
+                    "UX_AgentJobDecisionIdempotencyLedger_JobGeneration",
+                    GetProperty<string>(generation, "Name"));
+                Assert.True(GetProperty<bool>(generation, "Unique"));
+                Assert.False(GetProperty<bool>(generation, "PrimaryKey"));
+                Assert.False(GetProperty<bool>(generation, "HasFilter"));
+                Assert.Equal(["JobId", "RetryGeneration"], GetProperty<string[]>(generation, "KeyColumns"));
+            },
+            operation =>
+            {
+                Assert.Equal(
+                    "UX_AgentJobDecisionIdempotencyLedger_JobOperation",
+                    GetProperty<string>(operation, "Name"));
+                Assert.True(GetProperty<bool>(operation, "Unique"));
+                Assert.True(GetProperty<bool>(operation, "HasFilter"));
+                Assert.Equal(["JobId", "DecisionOperationId"], GetProperty<string[]>(operation, "KeyColumns"));
+                Assert.Equal(
+                    NormalizePredicate("DecisionOperationId IS NOT NULL"),
+                    GetNullableStringProperty(operation, "NormalizedFilterDefinition"));
+            });
+
+        var ledgerChecks = GetStaticValues(validatorType, "RequiredChecks")
+            .Where(value => GetProperty<string>(value, "Table") == "AgentJobDecisionIdempotencyLedger")
+            .ToArray();
+        Assert.Collection(
+            ledgerChecks,
+            identity =>
+            {
+                Assert.Equal("CK_AgentJobDecisionIdempotencyLedger_Identity", GetProperty<string>(identity, "Name"));
+                Assert.Equal(
+                    NormalizePredicate("""
+                        JobId <> '00000000-0000-0000-0000-000000000000' AND
+                        RetryGeneration >= 0 AND
+                        LEN(DecisionIdempotencyKeyHash) = 64 AND
+                        DecisionIdempotencyKeyHash NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2 AND
+                        LEN(DecisionIdempotencyRequestHash) = 64 AND
+                        DecisionIdempotencyRequestHash NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2 AND
+                        LEN(TenantIdSha256) = 64 AND
+                        TenantIdSha256 NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2 AND
+                        LEN(PrincipalIdSha256) = 64 AND
+                        PrincipalIdSha256 NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2
+                        """),
+                    GetProperty<string>(identity, "NormalizedDefinition"));
+            },
+            operation =>
+            {
+                Assert.Equal("CK_AgentJobDecisionIdempotencyLedger_Operation", GetProperty<string>(operation, "Name"));
+                Assert.Equal(
+                    NormalizePredicate("""
+                        (RetryGeneration = 0 AND DecisionOperationId IS NULL) OR
+                        (DecisionOperationId IS NOT NULL AND
+                         DecisionOperationId <> '00000000-0000-0000-0000-000000000000')
+                        """),
+                    GetProperty<string>(operation, "NormalizedDefinition"));
+            });
+
+        var ledgerForeignKey = Assert.Single(
+            GetStaticValues(validatorType, "RequiredForeignKeys"),
+            value => GetProperty<string>(value, "Table") == "AgentJobDecisionIdempotencyLedger");
+        Assert.Equal(
+            "FK_AgentJobDecisionIdempotencyLedger_AgentJobs",
+            GetProperty<string>(ledgerForeignKey, "Name"));
+        Assert.Equal(["JobId"], GetProperty<string[]>(ledgerForeignKey, "ParentColumns"));
+        Assert.Equal("agent", GetProperty<string>(ledgerForeignKey, "ReferencedSchema"));
+        Assert.Equal("AgentJobs", GetProperty<string>(ledgerForeignKey, "ReferencedTable"));
+        Assert.Equal(["JobId"], GetProperty<string[]>(ledgerForeignKey, "ReferencedColumns"));
+        Assert.Equal((byte)1, GetProperty<byte>(ledgerForeignKey, "DeleteAction"));
+        Assert.Equal((byte)0, GetProperty<byte>(ledgerForeignKey, "UpdateAction"));
 
         var procedures = Assert.IsType<string[]>(validatorType.GetField(
             "RequiredProcedures",
@@ -108,13 +217,24 @@ public sealed partial class SqlServerActionJournalSchemaValidatorTests(SqlServer
                      "@PrincipalIdSha256 char(64)",
                      "@DecisionIdempotencyKeyHash char(64)",
                      "@DecisionIdempotencyRequestHash char(64)",
-                     "FROM agent.AgentJobs WITH (UPDLOCK, HOLDLOCK, INDEX(UX_AgentJobs_DecisionIdempotencyKeyHash))",
+                     "@DecisionRetryGeneration int = NULL",
+                     "@DecisionOperationId uniqueidentifier = NULL",
+                     "FROM agent.AgentJobDecisionIdempotencyLedger WITH " +
+                         "(UPDLOCK, HOLDLOCK, INDEX(PK_AgentJobDecisionIdempotencyLedger))",
+                     "FROM agent.AgentJobDecisionIdempotencyLedger WITH " +
+                         "(UPDLOCK, HOLDLOCK, INDEX(UX_AgentJobDecisionIdempotencyLedger_JobGeneration))",
+                     "FROM OPENJSON(@CurrentPayload, N'$.result.approval.decisionIdempotencyHistory')",
+                     "FROM OPENJSON(@Payload, N'$.result.approval.decisionIdempotencyHistory')",
                      "@ExistingRequestHash = @DecisionIdempotencyRequestHash",
                      "AND TenantIdSha256 = @TenantIdSha256",
                      "AND PrincipalIdSha256 = @PrincipalIdSha256",
+                     "@LedgerCount <> @LatestRetryGeneration + 1",
+                     "@LatestDecisionOperationId IS NULL",
+                     "@DecisionRetryGeneration <> @LedgerCount",
                      "AND Status = @AwaitingApprovalStatus",
                      "DecisionIdempotencyKeyHash = @DecisionIdempotencyKeyHash",
                      "DecisionIdempotencyRequestHash = @DecisionIdempotencyRequestHash",
+                     "INSERT INTO agent.AgentJobDecisionIdempotencyLedger",
                      "THROW 51311",
                      "THROW 51312",
                      "THROW 51313",
@@ -162,19 +282,18 @@ public sealed partial class SqlServerActionJournalSchemaValidatorTests(SqlServer
         var filter = await AssertSchemaRejectedAsync(filterConnection);
         Assert.Contains(objectName, filter.Message, StringComparison.Ordinal);
 
-        var ignoreDuplicateConnection = await CreateSchemaDatabaseAsync();
+        var nonUniqueConnection = await CreateSchemaDatabaseAsync();
         await ExecuteAsync(
-            ignoreDuplicateConnection,
+            nonUniqueConnection,
             """
             DROP INDEX UX_AgentJobs_DecisionIdempotencyKeyHash ON agent.AgentJobs;
-            CREATE UNIQUE NONCLUSTERED INDEX UX_AgentJobs_DecisionIdempotencyKeyHash
+            CREATE NONCLUSTERED INDEX UX_AgentJobs_DecisionIdempotencyKeyHash
                 ON agent.AgentJobs(DecisionIdempotencyKeyHash)
                 INCLUDE (DecisionIdempotencyRequestHash, JobId, TenantIdSha256, PrincipalIdSha256)
-                WHERE DecisionIdempotencyKeyHash IS NOT NULL
-                WITH (IGNORE_DUP_KEY = ON);
+                WHERE DecisionIdempotencyKeyHash IS NOT NULL;
             """);
-        var ignoreDuplicate = await AssertSchemaRejectedAsync(ignoreDuplicateConnection);
-        Assert.Contains(objectName, ignoreDuplicate.Message, StringComparison.Ordinal);
+        var nonUnique = await AssertSchemaRejectedAsync(nonUniqueConnection);
+        Assert.Contains(objectName, nonUnique.Message, StringComparison.Ordinal);
     }
 
     [SqlServerConfiguredFact]
@@ -228,9 +347,9 @@ public sealed partial class SqlServerActionJournalSchemaValidatorTests(SqlServer
         "@ExistingRequestHash = @ExistingRequestHash",
         "@ExistingRequestHash = @DecisionIdempotencyRequestHash")]
     [InlineData(
-        "AND DecisionIdempotencyRequestHash IS NULL",
-        "AND DecisionIdempotencyRequestHash = DecisionIdempotencyRequestHash",
-        "AND DecisionIdempotencyRequestHash IS NULL")]
+        "@LedgerCount = 0 AND",
+        "@LedgerCount = 0 OR",
+        "@LedgerCount = 0 AND")]
     [InlineData(
         "SELECT CAST(0 AS int) AS Disposition",
         "SELECT CAST(0 AS int)",
@@ -3049,8 +3168,8 @@ public sealed partial class SqlServerActionJournalSchemaValidatorTests(SqlServer
         "@DecisionStatus = 1 AND @AuthorizationRole NOT IN (1, 3)")]
     [InlineData(
         "DecideAgentCommandApprovalAndRequeueJob",
-        "command-approval-operator-authorization/v1",
-        "command-approval-operator-authorization/v0")]
+        "'command-approval-operator-authorization/v1'",
+        "'command-approval-operator-authorization/v0'")]
     [InlineData(
         "ListPendingAgentCommandApprovalsForOperator",
         "approval.ProjectScopeSha256 = @ProjectScopeSha256",

@@ -49,6 +49,18 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         new("AgentJobs", "IdempotencyRequestHash", "char", 64, 0, true),
         new("AgentJobs", "DecisionIdempotencyKeyHash", "char", 64, 0, true, "Latin1_General_100_BIN2"),
         new("AgentJobs", "DecisionIdempotencyRequestHash", "char", 64, 0, true, "Latin1_General_100_BIN2"),
+        new("AgentJobDecisionIdempotencyLedger", "DecisionIdempotencyKeyHash", "char", 64, 0, false,
+            "Latin1_General_100_BIN2"),
+        new("AgentJobDecisionIdempotencyLedger", "JobId", "uniqueidentifier", 16, 0, false),
+        new("AgentJobDecisionIdempotencyLedger", "TenantIdSha256", "char", 64, 0, false,
+            "Latin1_General_100_BIN2"),
+        new("AgentJobDecisionIdempotencyLedger", "PrincipalIdSha256", "char", 64, 0, false,
+            "Latin1_General_100_BIN2"),
+        new("AgentJobDecisionIdempotencyLedger", "DecisionIdempotencyRequestHash", "char", 64, 0, false,
+            "Latin1_General_100_BIN2"),
+        new("AgentJobDecisionIdempotencyLedger", "RetryGeneration", "int", 4, 0, false),
+        new("AgentJobDecisionIdempotencyLedger", "DecisionOperationId", "uniqueidentifier", 16, 0, true),
+        new("AgentJobDecisionIdempotencyLedger", "CreatedAt", "datetimeoffset", 10, 7, false),
         new("AgentJobs", "DeploymentRouteSchemaVersion", "smallint", 2, 0, true),
         new(
             "AgentJobs",
@@ -85,6 +97,12 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         "CHECK_CONSTRAINT:AgentJobs:CK_AgentJobs_RetryLineage",
         "CHECK_CONSTRAINT:AgentJobs:CK_AgentJobs_IdempotencyPair",
         "CHECK_CONSTRAINT:AgentJobs:CK_AgentJobs_DecisionIdempotencyPair",
+        "INDEX:AgentJobDecisionIdempotencyLedger:PK_AgentJobDecisionIdempotencyLedger",
+        "INDEX:AgentJobDecisionIdempotencyLedger:UX_AgentJobDecisionIdempotencyLedger_JobGeneration",
+        "INDEX:AgentJobDecisionIdempotencyLedger:UX_AgentJobDecisionIdempotencyLedger_JobOperation",
+        "FOREIGN_KEY:AgentJobDecisionIdempotencyLedger:FK_AgentJobDecisionIdempotencyLedger_AgentJobs",
+        "CHECK_CONSTRAINT:AgentJobDecisionIdempotencyLedger:CK_AgentJobDecisionIdempotencyLedger_Identity",
+        "CHECK_CONSTRAINT:AgentJobDecisionIdempotencyLedger:CK_AgentJobDecisionIdempotencyLedger_Operation",
         "CHECK_CONSTRAINT:AgentJobs:CK_AgentJobs_DeploymentRouteIdentity",
         "CHECK_CONSTRAINT:AgentJobs:CK_AgentJobs_NextAttemptAt",
         "INDEX:AgentJobEvents:PK_AgentJobEvents",
@@ -512,6 +530,11 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                     insertDeploymentRoute: null,
                     allowDecisionIdempotencyOnInsert: true,
                     cancellationToken);
+                await InsertLegacyDecisionLedgerAsync(
+                    connection,
+                    transaction,
+                    snapshot,
+                    cancellationToken);
             }
 
             await transaction.CommitAsync(cancellationToken);
@@ -521,6 +544,147 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         {
             await TryRollbackAsync(transaction);
             throw;
+        }
+    }
+
+    private static async Task InsertLegacyDecisionLedgerAsync(
+        SqlConnection connection,
+        SqlTransaction transaction,
+        AgentJobSnapshot snapshot,
+        CancellationToken cancellationToken)
+    {
+        var idempotency = snapshot.DecisionIdempotency;
+        var checkpoint = snapshot.Job.Result?.Approval;
+        var history = checkpoint?.DecisionIdempotencyHistory ?? [];
+        if (idempotency is null)
+        {
+            if (history.Count != 0)
+            {
+                throw new ArgumentException(
+                    "Legacy decision history requires current idempotency metadata.",
+                    nameof(snapshot));
+            }
+            return;
+        }
+
+        IReadOnlyList<ApprovalDecisionIdempotencyEntry> ledgerEntries;
+        if (history.Count == 0)
+        {
+            if (checkpoint is not null && checkpoint.DecisionRetryGeneration != 0)
+            {
+                throw new ArgumentException(
+                    "Legacy decision metadata without history cannot claim a retry generation.",
+                    nameof(snapshot));
+            }
+
+            // Pre-ledger snapshots retain generation-zero replay identity. A null operation id
+            // deliberately prevents an unproven later generation from being submitted.
+            ledgerEntries =
+            [
+                new ApprovalDecisionIdempotencyEntry(
+                    0,
+                    idempotency.KeyHash,
+                    idempotency.RequestHash,
+                    DecisionOperationId: null)
+            ];
+        }
+        else
+        {
+            if (checkpoint is null || checkpoint.DecisionRetryGeneration < 0)
+            {
+                throw new ArgumentException(
+                    "Legacy decision history requires a valid approval checkpoint.",
+                    nameof(snapshot));
+            }
+
+            var operationIds = new HashSet<Guid>();
+            var keyHashes = new HashSet<string>(StringComparer.Ordinal);
+            for (var index = 0; index < history.Count; index++)
+            {
+                var entry = history[index];
+                if (entry.RetryGeneration != index ||
+                    !IsSha256Hex(entry.KeyHash) ||
+                    !IsSha256Hex(entry.RequestHash) ||
+                    !entry.DecisionOperationId.HasValue ||
+                    entry.DecisionOperationId == Guid.Empty ||
+                    !operationIds.Add(entry.DecisionOperationId.Value) ||
+                    !keyHashes.Add(entry.KeyHash))
+                {
+                    throw new ArgumentException(
+                        "Legacy decision history must be contiguous, unique, and canonical.",
+                        nameof(snapshot));
+                }
+            }
+
+            var latest = history[^1];
+            if (!string.Equals(latest.KeyHash, idempotency.KeyHash, StringComparison.Ordinal) ||
+                !string.Equals(latest.RequestHash, idempotency.RequestHash, StringComparison.Ordinal))
+            {
+                throw new ArgumentException(
+                    "Legacy decision history does not match current idempotency metadata.",
+                    nameof(snapshot));
+            }
+
+            var persistedGeneration = checkpoint.DecisionRetryGeneration == latest.RetryGeneration &&
+                checkpoint.DecisionOperationId == latest.DecisionOperationId;
+            var safeRetryReset = checkpoint.DecisionRetryGeneration == latest.RetryGeneration + 1 &&
+                checkpoint.DecisionOperationId is null &&
+                snapshot.Job.Status == AgentJobStatus.AwaitingApproval;
+            if (!persistedGeneration && !safeRetryReset)
+            {
+                throw new ArgumentException(
+                    "Legacy decision history does not match its current retry checkpoint.",
+                    nameof(snapshot));
+            }
+
+            ledgerEntries = history;
+        }
+
+        foreach (var entry in ledgerEntries)
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                INSERT INTO agent.AgentJobDecisionIdempotencyLedger
+                    (DecisionIdempotencyKeyHash, JobId, TenantIdSha256, PrincipalIdSha256,
+                     DecisionIdempotencyRequestHash, RetryGeneration, DecisionOperationId, CreatedAt)
+                VALUES
+                    (@DecisionIdempotencyKeyHash, @JobId, @TenantIdSha256, @PrincipalIdSha256,
+                     @DecisionIdempotencyRequestHash, @RetryGeneration, @DecisionOperationId, @CreatedAt);
+                """;
+            command.Parameters.Add(new SqlParameter("@DecisionIdempotencyKeyHash", SqlDbType.Char, 64)
+            {
+                Value = entry.KeyHash
+            });
+            command.Parameters.Add(new SqlParameter("@JobId", SqlDbType.UniqueIdentifier)
+            {
+                Value = snapshot.Job.JobId
+            });
+            command.Parameters.Add(new SqlParameter("@TenantIdSha256", SqlDbType.Char, 64)
+            {
+                Value = snapshot.Owner.TenantIdSha256
+            });
+            command.Parameters.Add(new SqlParameter("@PrincipalIdSha256", SqlDbType.Char, 64)
+            {
+                Value = snapshot.Owner.PrincipalIdSha256
+            });
+            command.Parameters.Add(new SqlParameter("@DecisionIdempotencyRequestHash", SqlDbType.Char, 64)
+            {
+                Value = entry.RequestHash
+            });
+            command.Parameters.Add(new SqlParameter("@RetryGeneration", SqlDbType.Int)
+            {
+                Value = entry.RetryGeneration
+            });
+            command.Parameters.Add(new SqlParameter("@DecisionOperationId", SqlDbType.UniqueIdentifier)
+            {
+                Value = entry.DecisionOperationId is { } operationId ? operationId : DBNull.Value
+            });
+            command.Parameters.Add(new SqlParameter("@CreatedAt", SqlDbType.DateTimeOffset)
+            {
+                Value = snapshot.Job.CreatedAt
+            });
+            await command.ExecuteNonQueryAsync(cancellationToken);
         }
     }
 
@@ -1116,6 +1280,10 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             }
         }
 
+        var persistenceCandidate = candidate is null
+            ? null
+            : PrepareDecisionCandidateForPersistence(candidate, submission.Idempotency);
+
         await using var connection = await OpenConnectionAsync(cancellationToken);
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync(
             IsolationLevel.ReadCommitted,
@@ -1138,23 +1306,37 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 {
                     Value = submission.Idempotency.RequestHash
                 });
+                command.Parameters.Add(new SqlParameter("@DecisionRetryGeneration", SqlDbType.Int)
+                {
+                    Value = persistenceCandidate?.Job.Result?.Approval?.DecisionRetryGeneration is { } generation
+                        ? generation
+                        : DBNull.Value
+                });
+                command.Parameters.Add(new SqlParameter("@DecisionOperationId", SqlDbType.UniqueIdentifier)
+                {
+                    Value = persistenceCandidate?.Job.Result?.Approval?.DecisionOperationId is { } operationId
+                        ? operationId
+                        : DBNull.Value
+                });
                 command.Parameters.Add(new SqlParameter("@Status", SqlDbType.TinyInt)
                 {
-                    Value = candidate is null ? DBNull.Value : (int)candidate.Job.Status
+                    Value = persistenceCandidate is null ? DBNull.Value : (int)persistenceCandidate.Job.Status
                 });
                 command.Parameters.Add(new SqlParameter("@Payload", SqlDbType.NVarChar, -1)
                 {
-                    Value = candidate is null
+                    Value = persistenceCandidate is null
                         ? DBNull.Value
-                        : SerializeJobPayload(candidate.Job)
+                        : SerializeJobPayload(persistenceCandidate.Job)
                 });
                 command.Parameters.Add(new SqlParameter("@CancellationRequested", SqlDbType.Bit)
                 {
-                    Value = candidate is null ? DBNull.Value : candidate.Job.CancellationRequested
+                    Value = persistenceCandidate is null
+                        ? DBNull.Value
+                        : persistenceCandidate.Job.CancellationRequested
                 });
                 command.Parameters.Add(new SqlParameter("@NextAttemptAt", SqlDbType.DateTimeOffset)
                 {
-                    Value = candidate?.Job.NextAttemptAt is { } nextAttemptAt
+                    Value = persistenceCandidate?.Job.NextAttemptAt is { } nextAttemptAt
                         ? nextAttemptAt
                         : DBNull.Value
                 });
@@ -1178,9 +1360,9 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
 
             if (disposition == AgentJobDecisionDisposition.Submitted)
             {
-                if (candidate is null)
+                if (persistenceCandidate is null)
                     throw new InvalidOperationException("SQL accepted a decision without a prepared snapshot.");
-                await InsertNewEventsAsync(connection, transaction, candidate, cancellationToken);
+                await InsertNewEventsAsync(connection, transaction, persistenceCandidate, cancellationToken);
             }
 
             await transaction.CommitAsync(cancellationToken);
@@ -2772,7 +2954,9 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 INNER JOIN sys.columns AS c ON c.object_id = t.object_id
                 INNER JOIN sys.types AS ty ON ty.user_type_id = c.user_type_id
                 WHERE s.name = N'agent'
-                  AND t.name IN (N'AgentJobs', N'AgentJobEvents', N'AgentSubmissionAdmissionControl');
+                  AND t.name IN (
+                      N'AgentJobs', N'AgentJobDecisionIdempotencyLedger',
+                      N'AgentJobEvents', N'AgentSubmissionAdmissionControl');
                 """;
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
@@ -2812,7 +2996,9 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 INNER JOIN sys.tables AS t ON t.schema_id = s.schema_id
                 INNER JOIN sys.indexes AS i ON i.object_id = t.object_id
                 WHERE s.name = N'agent'
-                  AND t.name IN (N'AgentJobs', N'AgentJobEvents', N'AgentSubmissionAdmissionControl')
+                  AND t.name IN (
+                      N'AgentJobs', N'AgentJobDecisionIdempotencyLedger',
+                      N'AgentJobEvents', N'AgentSubmissionAdmissionControl')
                   AND i.name IS NOT NULL
                 UNION ALL
                 SELECT N'FOREIGN_KEY', t.name, fk.name
@@ -2820,14 +3006,16 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 INNER JOIN sys.tables AS t ON t.schema_id = s.schema_id
                 INNER JOIN sys.foreign_keys AS fk ON fk.parent_object_id = t.object_id
                 WHERE s.name = N'agent'
-                  AND t.name IN (N'AgentJobs', N'AgentJobEvents')
+                  AND t.name IN (N'AgentJobs', N'AgentJobDecisionIdempotencyLedger', N'AgentJobEvents')
                 UNION ALL
                 SELECT N'CHECK_CONSTRAINT', t.name, cc.name
                 FROM sys.schemas AS s
                 INNER JOIN sys.tables AS t ON t.schema_id = s.schema_id
                 INNER JOIN sys.check_constraints AS cc ON cc.parent_object_id = t.object_id
                 WHERE s.name = N'agent'
-                  AND t.name IN (N'AgentJobs', N'AgentJobEvents', N'AgentSubmissionAdmissionControl');
+                  AND t.name IN (
+                      N'AgentJobs', N'AgentJobDecisionIdempotencyLedger',
+                      N'AgentJobEvents', N'AgentSubmissionAdmissionControl');
                 """;
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             while (await reader.ReadAsync(cancellationToken))
@@ -3138,12 +3326,12 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             errors.Add($"{objectName} must apply during replication");
 
         const string expectedDefinition =
-            "((DECISIONIDEMPOTENCYKEYHASHISNULLANDDECISIONIDEMPOTENCYREQUESTHASHISNULL)OR" +
-            "(DECISIONIDEMPOTENCYKEYHASHISNOTNULLANDDECISIONIDEMPOTENCYREQUESTHASHISNOTNULLAND" +
-            "LEN(DECISIONIDEMPOTENCYKEYHASH)=64AND" +
-            "DECISIONIDEMPOTENCYKEYHASHNOTLIKE'%[^0-9a-f]%'COLLATELATIN1_GENERAL_100_BIN2AND" +
-            "LEN(DECISIONIDEMPOTENCYREQUESTHASH)=64AND" +
-            "DECISIONIDEMPOTENCYREQUESTHASHNOTLIKE'%[^0-9a-f]%'COLLATELATIN1_GENERAL_100_BIN2))";
+            "(DECISIONIDEMPOTENCYKEYHASHISNULLANDDECISIONIDEMPOTENCYREQUESTHASHISNULLOR" +
+            "DECISIONIDEMPOTENCYKEYHASHISNOTNULLANDDECISIONIDEMPOTENCYREQUESTHASHISNOTNULLAND" +
+            "LEN(DECISIONIDEMPOTENCYKEYHASH)=(64)AND" +
+            "NOTDECISIONIDEMPOTENCYKEYHASHLIKE('%[^0-9a-f]%')COLLATELATIN1_GENERAL_100_BIN2AND" +
+            "LEN(DECISIONIDEMPOTENCYREQUESTHASH)=(64)AND" +
+            "NOTDECISIONIDEMPOTENCYREQUESTHASHLIKE('%[^0-9a-f]%')COLLATELATIN1_GENERAL_100_BIN2)";
         if (SqlServerDefinitionNormalizer.Normalize(definition) != expectedDefinition)
             errors.Add($"{objectName} has an incompatible definition" +
                 SqlServerCheckDefinitionDiagnostic.Describe(expectedDefinition, SqlServerDefinitionNormalizer.Normalize(definition)));
@@ -3193,9 +3381,12 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         [
             "@DecisionIdempotencyKeyHash char(64)",
             "@DecisionIdempotencyRequestHash char(64)",
+            "@DecisionRetryGeneration int = NULL",
+            "@DecisionOperationId uniqueidentifier = NULL",
             "SET XACT_ABORT ON",
             "BEGIN TRANSACTION",
-            "FROM agent.AgentJobs WITH (UPDLOCK, HOLDLOCK, INDEX(UX_AgentJobs_DecisionIdempotencyKeyHash))",
+            "FROM agent.AgentJobDecisionIdempotencyLedger WITH " +
+                "(UPDLOCK, HOLDLOCK, INDEX(PK_AgentJobDecisionIdempotencyLedger))",
             "WHERE DecisionIdempotencyKeyHash = @DecisionIdempotencyKeyHash",
             "@ExistingTenantIdSha256 = @TenantIdSha256",
             "@ExistingPrincipalIdSha256 = @PrincipalIdSha256",
@@ -3204,12 +3395,28 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             "AND TenantIdSha256 = @TenantIdSha256",
             "AND PrincipalIdSha256 = @PrincipalIdSha256",
             "@CurrentStatus <> @AwaitingApprovalStatus",
+            "FROM agent.AgentJobDecisionIdempotencyLedger WITH " +
+                "(UPDLOCK, HOLDLOCK, INDEX(UX_AgentJobDecisionIdempotencyLedger_JobGeneration))",
+            "FROM OPENJSON(@CurrentPayload, N'$.result.approval.decisionIdempotencyHistory')",
+            "@LedgerCount <> @LatestRetryGeneration + 1",
+            "@LatestDecisionOperationId IS NULL",
+            "@Status NOT IN (@ApprovalIntegratingStatus, @RejectingStatus)",
+            "@DecisionRetryGeneration <> @LedgerCount",
+            "FROM OPENJSON(@Payload, N'$.result.approval.decisionIdempotencyHistory')",
+            "WHERE RetryGeneration = @DecisionRetryGeneration",
+            "AND DecisionIdempotencyKeyHash = @DecisionIdempotencyKeyHash",
+            "AND DecisionIdempotencyRequestHash = @DecisionIdempotencyRequestHash",
+            "AND DecisionOperationId = @DecisionOperationId",
+            "UPDATE agent.AgentJobs",
             "DecisionIdempotencyKeyHash = @DecisionIdempotencyKeyHash",
             "DecisionIdempotencyRequestHash = @DecisionIdempotencyRequestHash",
             "AND Status = @AwaitingApprovalStatus",
-            "AND DecisionIdempotencyKeyHash IS NULL",
-            "AND DecisionIdempotencyRequestHash IS NULL",
+            "@LedgerCount = 0 AND",
+            "@LedgerCount > 0 AND",
             "IF @@ROWCOUNT <> 1",
+            "INSERT INTO agent.AgentJobDecisionIdempotencyLedger",
+            "DecisionIdempotencyRequestHash, RetryGeneration, DecisionOperationId, CreatedAt",
+            "@DecisionIdempotencyRequestHash, @DecisionRetryGeneration, @DecisionOperationId, @Now",
             "ROLLBACK TRANSACTION"
         ];
         foreach (var fragment in requiredFragments)
@@ -3606,11 +3813,11 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
             errors.Add($"{objectName} must apply during replication");
 
         const string expectedConstraint =
-            "(ISJSON(PAYLOAD)=(1)ANDTRY_CONVERT(INT,JSON_VALUE(PAYLOAD,N'$.attempt'))ISNOTNULLAND(" +
+            "(ISJSON(PAYLOAD)=(1)ANDTRY_CAST(JSON_VALUE(PAYLOAD,N'$.attempt')ASINT)ISNOTNULLAND(" +
             "PARENTJOBIDISNULLANDJSON_VALUE(PAYLOAD,N'$.parentJobId')ISNULLAND" +
-            "TRY_CONVERT(INT,JSON_VALUE(PAYLOAD,N'$.attempt'))=(1)ORPARENTJOBIDISNOTNULLAND" +
-            "TRY_CONVERT(UNIQUEIDENTIFIER,JSON_VALUE(PAYLOAD,N'$.parentJobId'))=PARENTJOBIDAND" +
-            "PARENTJOBID<>JOBIDANDTRY_CONVERT(INT,JSON_VALUE(PAYLOAD,N'$.attempt'))>(1)))";
+            "TRY_CAST(JSON_VALUE(PAYLOAD,N'$.attempt')ASINT)=(1)ORPARENTJOBIDISNOTNULLAND" +
+            "TRY_CAST(JSON_VALUE(PAYLOAD,N'$.parentJobId')ASUNIQUEIDENTIFIER)=PARENTJOBIDAND" +
+            "PARENTJOBID<>JOBIDANDTRY_CAST(JSON_VALUE(PAYLOAD,N'$.attempt')ASINT)>(1)))";
         if (SqlServerDefinitionNormalizer.Normalize(definition) != expectedConstraint)
             errors.Add($"{objectName} has an incompatible definition" +
                 SqlServerCheckDefinitionDiagnostic.Describe(expectedConstraint, SqlServerDefinitionNormalizer.Normalize(definition)));
@@ -4168,6 +4375,117 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
         {
             throw new InvalidOperationException(
                 $"Agent job {snapshot.Job.JobId} retry lineage metadata is immutable.");
+        }
+    }
+
+    private AgentJobSnapshot PrepareDecisionCandidateForPersistence(
+        AgentJobSnapshot candidate,
+        AgentJobDecisionIdempotency idempotency)
+    {
+        // SubmitDecisionAsync may be raced or retried by multiple callers. Append the durable
+        // ledger projection to a private copy so a failed SQL compare-and-set cannot mutate the
+        // caller's shared candidate or make a later retry serialize an entry twice.
+        var clonedJob = DeserializePayload<AgentRunJob>(SerializeJobPayload(candidate.Job));
+        var prepared = candidate with
+        {
+            Job = clonedJob,
+            Events = [.. candidate.Events]
+        };
+        var checkpoint = prepared.Job.Result?.Approval
+            ?? throw new ArgumentException(
+                "A prepared decision snapshot requires an approval checkpoint.",
+                nameof(candidate));
+        var history = checkpoint.DecisionIdempotencyHistory
+            ?? throw new ArgumentException(
+                "A prepared decision snapshot requires a decision idempotency history collection.",
+                nameof(candidate));
+        if (checkpoint.DecisionRetryGeneration < 0 ||
+            history.Count != checkpoint.DecisionRetryGeneration)
+        {
+            throw new ArgumentException(
+                "A prepared decision snapshot must carry the complete prior decision generations.",
+                nameof(candidate));
+        }
+        if (!checkpoint.DecisionOperationId.HasValue ||
+            checkpoint.DecisionOperationId == Guid.Empty)
+        {
+            throw new ArgumentException(
+                "A prepared decision snapshot requires a non-empty operation identifier.",
+                nameof(candidate));
+        }
+
+        var operationIds = new HashSet<Guid>();
+        var keyHashes = new HashSet<string>(StringComparer.Ordinal);
+        for (var index = 0; index < history.Count; index++)
+        {
+            var entry = history[index];
+            if (entry.RetryGeneration != index ||
+                !IsSha256Hex(entry.KeyHash) ||
+                !IsSha256Hex(entry.RequestHash) ||
+                !entry.DecisionOperationId.HasValue ||
+                entry.DecisionOperationId == Guid.Empty ||
+                !operationIds.Add(entry.DecisionOperationId.Value) ||
+                !keyHashes.Add(entry.KeyHash))
+            {
+                throw new ArgumentException(
+                    "Decision idempotency history must be contiguous, append-only, and canonical.",
+                    nameof(candidate));
+            }
+        }
+        if (operationIds.Contains(checkpoint.DecisionOperationId.Value) ||
+            keyHashes.Contains(idempotency.KeyHash))
+        {
+            throw new ArgumentException(
+                "A retry generation requires a new decision key and operation identifier.",
+                nameof(candidate));
+        }
+
+        history.Add(new ApprovalDecisionIdempotencyEntry(
+            checkpoint.DecisionRetryGeneration,
+            idempotency.KeyHash,
+            idempotency.RequestHash,
+            checkpoint.DecisionOperationId));
+        ValidatePersistedDecisionHistory(prepared);
+        return prepared;
+    }
+
+    private static void ValidatePersistedDecisionHistory(AgentJobSnapshot snapshot)
+    {
+        var checkpoint = snapshot.Job.Result?.Approval;
+        var history = checkpoint?.DecisionIdempotencyHistory;
+        if (checkpoint is null || history is null || history.Count == 0 ||
+            snapshot.DecisionIdempotency is null ||
+            checkpoint.DecisionRetryGeneration < 0 ||
+            history.Count != checkpoint.DecisionRetryGeneration + 1)
+        {
+            throw new ArgumentException(
+                "A persisted decision requires one canonical ledger entry per retry generation.",
+                nameof(snapshot));
+        }
+
+        for (var index = 0; index < history.Count; index++)
+        {
+            var entry = history[index];
+            if (entry.RetryGeneration != index ||
+                !IsSha256Hex(entry.KeyHash) ||
+                !IsSha256Hex(entry.RequestHash) ||
+                !entry.DecisionOperationId.HasValue ||
+                entry.DecisionOperationId == Guid.Empty)
+            {
+                throw new ArgumentException(
+                    "Persisted decision history contains an invalid ledger entry.",
+                    nameof(snapshot));
+            }
+        }
+
+        var latest = history[^1];
+        if (!string.Equals(latest.KeyHash, snapshot.DecisionIdempotency.KeyHash, StringComparison.Ordinal) ||
+            !string.Equals(latest.RequestHash, snapshot.DecisionIdempotency.RequestHash, StringComparison.Ordinal) ||
+            latest.DecisionOperationId != checkpoint.DecisionOperationId)
+        {
+            throw new ArgumentException(
+                "Persisted decision history does not match the current decision identity.",
+                nameof(snapshot));
         }
     }
 

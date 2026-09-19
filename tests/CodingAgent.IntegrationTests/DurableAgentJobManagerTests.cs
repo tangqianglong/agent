@@ -3236,6 +3236,49 @@ public sealed partial class DurableAgentJobManagerTests
     }
 
     [Fact]
+    public async Task SqlDurableApproval_SafeFailureAdvancesRetryGenerationAndClearsAttemptIntent()
+    {
+        var store = new InMemoryDurableLeaseStore();
+        var orchestrator = new CountingOrchestrator();
+        var git = new CountingApprovalGitTool { RepositorySafetyFailure = "unsafe checkout" };
+        var workspaces = new CountingWorkspaceManager();
+        var journal = new RecordingApprovalJournalRepository();
+        var job = CreateAwaitingApprovalJob();
+        PopulateDurableWorkspaceIdentity(job);
+        await store.SaveAsync(new AgentJobSnapshot(job, []), CancellationToken.None);
+
+        await using var services = CreateServices(orchestrator, git, workspaces);
+        using var manager = CreateManager(
+            services,
+            store,
+            "sql-approval-safe-retry-node",
+            actionJournalOptions: new AgentActionJournalOptions { Provider = "SqlServer" },
+            actionJournalRepository: journal);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => manager.ApproveAsync(
+            job.JobId,
+            ApprovalIntegrationMode.CherryPick,
+            CancellationToken.None));
+        var persisted = Assert.IsType<AgentJobSnapshot>(
+            await store.LoadJobAsync(job.JobId, CancellationToken.None));
+        var checkpoint = Assert.IsType<ApprovalCheckpoint>(persisted.Job.Result?.Approval);
+
+        Assert.Contains("unsafe checkout", error.Message, StringComparison.Ordinal);
+        Assert.Equal(AgentJobStatus.AwaitingApproval, persisted.Job.Status);
+        Assert.Equal(AgentRunStatus.AwaitingApproval, persisted.Job.RunStatus);
+        Assert.Equal(1, checkpoint.DecisionRetryGeneration);
+        Assert.Null(checkpoint.DecisionOperationId);
+        Assert.Null(checkpoint.DecisionStartedAt);
+        Assert.Null(checkpoint.DecisionExecutionStartedAt);
+        Assert.Null(checkpoint.DecisionPhase);
+        Assert.Null(checkpoint.Decision);
+        Assert.Equal("approval.retryable-failure", persisted.Events[^1].Progress.EventType);
+        Assert.Equal(0, git.CherryPickCalls);
+        Assert.Equal(0, workspaces.DeleteCalls);
+        Assert.Empty(journal.Transitions);
+    }
+
+    [Fact]
     public async Task SqlDurableApproval_CompleteWorkspaceIdentity_UsesCurrentDecisionFenceForCleanup()
     {
         var store = new InMemoryDurableLeaseStore();
@@ -5000,6 +5043,7 @@ public sealed partial class DurableAgentJobManagerTests
         public int AbortCherryPickCalls => Volatile.Read(ref _abortCherryPickCalls);
         public bool BlockCherryPickUntilCancellation { get; init; }
         public bool ThrowIndeterminateOnCherryPick { get; init; }
+        public string? RepositorySafetyFailure { get; init; }
         public string CandidateParent { get; set; } = BaseHead;
         public string CandidateTree { get; set; } = new('2', 40);
         public string ObservedCandidateMessage { get; set; } = CandidateMessage;
@@ -5019,7 +5063,17 @@ public sealed partial class DurableAgentJobManagerTests
         }
 
         public Task<bool> IsRepositoryAsync(string projectPath, CancellationToken cancellationToken) => Task.FromResult(true);
-        public Task<CommandResult> ValidateRepositorySafetyAsync(string projectPath, CancellationToken cancellationToken) => Task.FromResult(Success("safety"));
+        public Task<CommandResult> ValidateRepositorySafetyAsync(string projectPath, CancellationToken cancellationToken) =>
+            Task.FromResult(RepositorySafetyFailure is null
+                ? Success("safety")
+                : new CommandResult
+                {
+                    Status = CommandExecutionStatus.Failed,
+                    FileName = "git",
+                    Arguments = "safety",
+                    ExitCode = 1,
+                    StandardError = RepositorySafetyFailure
+                });
         public Task<string?> GetHeadShaAsync(string projectPath, CancellationToken cancellationToken) =>
             Task.FromResult<string?>(Head);
         public Task<string?> GetCommitParentShaAsync(string repositoryRoot, string revision, CancellationToken cancellationToken) =>

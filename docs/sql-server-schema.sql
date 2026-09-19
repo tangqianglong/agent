@@ -640,6 +640,99 @@ EXEC sys.sp_executesql N'ALTER TABLE agent.AgentJobs WITH CHECK
     );
 ALTER TABLE agent.AgentJobs WITH CHECK
     CHECK CONSTRAINT CK_AgentJobs_ResourceOwner;';
+GO
+
+IF OBJECT_ID(N'agent.AgentJobDecisionIdempotencyLedger', N'U') IS NULL
+BEGIN
+    CREATE TABLE agent.AgentJobDecisionIdempotencyLedger
+    (
+        DecisionIdempotencyKeyHash char(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+        JobId uniqueidentifier NOT NULL,
+        TenantIdSha256 char(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+        PrincipalIdSha256 char(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+        DecisionIdempotencyRequestHash char(64) COLLATE Latin1_General_100_BIN2 NOT NULL,
+        RetryGeneration int NOT NULL,
+        DecisionOperationId uniqueidentifier NULL,
+        CreatedAt datetimeoffset(7) NOT NULL,
+        CONSTRAINT PK_AgentJobDecisionIdempotencyLedger
+            PRIMARY KEY CLUSTERED (DecisionIdempotencyKeyHash),
+        CONSTRAINT UX_AgentJobDecisionIdempotencyLedger_JobGeneration
+            UNIQUE NONCLUSTERED (JobId, RetryGeneration),
+        CONSTRAINT FK_AgentJobDecisionIdempotencyLedger_AgentJobs
+            FOREIGN KEY (JobId) REFERENCES agent.AgentJobs(JobId) ON DELETE CASCADE,
+        CONSTRAINT CK_AgentJobDecisionIdempotencyLedger_Identity CHECK
+        (
+            JobId <> '00000000-0000-0000-0000-000000000000' AND
+            RetryGeneration >= 0 AND
+            LEN(DecisionIdempotencyKeyHash) = 64 AND
+            DecisionIdempotencyKeyHash NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2 AND
+            LEN(DecisionIdempotencyRequestHash) = 64 AND
+            DecisionIdempotencyRequestHash NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2 AND
+            LEN(TenantIdSha256) = 64 AND
+            TenantIdSha256 NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2 AND
+            LEN(PrincipalIdSha256) = 64 AND
+            PrincipalIdSha256 NOT LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2
+        ),
+        CONSTRAINT CK_AgentJobDecisionIdempotencyLedger_Operation CHECK
+        (
+            (RetryGeneration = 0 AND DecisionOperationId IS NULL) OR
+            (DecisionOperationId IS NOT NULL AND
+             DecisionOperationId <> '00000000-0000-0000-0000-000000000000')
+        )
+    );
+END;
+
+IF NOT EXISTS
+(
+    SELECT 1
+    FROM sys.indexes
+    WHERE object_id = OBJECT_ID(N'agent.AgentJobDecisionIdempotencyLedger')
+      AND name = N'UX_AgentJobDecisionIdempotencyLedger_JobOperation'
+)
+BEGIN
+    CREATE UNIQUE NONCLUSTERED INDEX UX_AgentJobDecisionIdempotencyLedger_JobOperation
+        ON agent.AgentJobDecisionIdempotencyLedger(JobId, DecisionOperationId)
+        WHERE DecisionOperationId IS NOT NULL;
+END;
+
+/* Import the single legacy decision identity as generation zero. A missing operation id is
+   retained only for replay; the submission procedure will fail closed for a later generation. */
+INSERT INTO agent.AgentJobDecisionIdempotencyLedger
+(
+    DecisionIdempotencyKeyHash, JobId, TenantIdSha256, PrincipalIdSha256,
+    DecisionIdempotencyRequestHash, RetryGeneration, DecisionOperationId, CreatedAt
+)
+SELECT
+    job.DecisionIdempotencyKeyHash, job.JobId, job.TenantIdSha256, job.PrincipalIdSha256,
+    job.DecisionIdempotencyRequestHash, 0,
+    NULLIF(TRY_CONVERT(uniqueidentifier,
+        JSON_VALUE(job.Payload, N'$.result.approval.decisionOperationId')),
+        '00000000-0000-0000-0000-000000000000'),
+    COALESCE(TRY_CONVERT(datetimeoffset(7),
+        JSON_VALUE(job.Payload, N'$.result.approval.decisionStartedAt')), job.UpdatedAt)
+FROM agent.AgentJobs AS job
+WHERE job.DecisionIdempotencyKeyHash IS NOT NULL
+  AND NOT EXISTS
+  (
+      SELECT 1
+      FROM agent.AgentJobDecisionIdempotencyLedger AS ledger
+      WHERE ledger.DecisionIdempotencyKeyHash = job.DecisionIdempotencyKeyHash
+  );
+
+IF EXISTS
+(
+    SELECT 1
+    FROM agent.AgentJobs AS job
+    LEFT JOIN agent.AgentJobDecisionIdempotencyLedger AS ledger
+      ON ledger.DecisionIdempotencyKeyHash = job.DecisionIdempotencyKeyHash
+     AND ledger.JobId = job.JobId
+     AND ledger.TenantIdSha256 = job.TenantIdSha256
+     AND ledger.PrincipalIdSha256 = job.PrincipalIdSha256
+     AND ledger.DecisionIdempotencyRequestHash = job.DecisionIdempotencyRequestHash
+    WHERE job.DecisionIdempotencyKeyHash IS NOT NULL
+      AND ledger.DecisionIdempotencyKeyHash IS NULL
+)
+    THROW 51314, 'Existing AgentJobs decision idempotency metadata conflicts with the durable ledger.', 1;
 
 IF OBJECT_ID(N'agent.AgentJobEvents', N'U') IS NULL
 BEGIN
@@ -8044,6 +8137,8 @@ CREATE OR ALTER PROCEDURE agent.SubmitAgentJobDecision
     @PrincipalIdSha256 char(64),
     @DecisionIdempotencyKeyHash char(64),
     @DecisionIdempotencyRequestHash char(64),
+    @DecisionRetryGeneration int = NULL,
+    @DecisionOperationId uniqueidentifier = NULL,
     @Status tinyint = NULL,
     @Payload nvarchar(max) = NULL,
     @CancellationRequested bit = NULL,
@@ -8078,6 +8173,13 @@ BEGIN
     DECLARE @CurrentLeaseOwner nvarchar(200);
     DECLARE @CurrentLeaseExpiresAt datetimeoffset(7);
     DECLARE @CurrentDecisionKeyHash char(64);
+    DECLARE @CurrentDecisionRequestHash char(64);
+    DECLARE @CurrentPayload nvarchar(max);
+    DECLARE @LedgerCount int = 0;
+    DECLARE @LatestRetryGeneration int;
+    DECLARE @LatestDecisionKeyHash char(64);
+    DECLARE @LatestDecisionRequestHash char(64);
+    DECLARE @LatestDecisionOperationId uniqueidentifier;
 
     BEGIN TRANSACTION;
     BEGIN TRY
@@ -8086,8 +8188,8 @@ BEGIN
             @ExistingTenantIdSha256 = TenantIdSha256,
             @ExistingPrincipalIdSha256 = PrincipalIdSha256,
             @ExistingRequestHash = DecisionIdempotencyRequestHash
-        FROM agent.AgentJobs WITH
-            (UPDLOCK, HOLDLOCK, INDEX(UX_AgentJobs_DecisionIdempotencyKeyHash))
+        FROM agent.AgentJobDecisionIdempotencyLedger WITH
+            (UPDLOCK, HOLDLOCK, INDEX(PK_AgentJobDecisionIdempotencyLedger))
         WHERE DecisionIdempotencyKeyHash = @DecisionIdempotencyKeyHash;
 
         IF @ExistingJobId IS NOT NULL
@@ -8110,7 +8212,9 @@ BEGIN
             @CurrentCancellationRequested = CancellationRequested,
             @CurrentLeaseOwner = LeaseOwner,
             @CurrentLeaseExpiresAt = LeaseExpiresAt,
-            @CurrentDecisionKeyHash = DecisionIdempotencyKeyHash
+            @CurrentDecisionKeyHash = DecisionIdempotencyKeyHash,
+            @CurrentDecisionRequestHash = DecisionIdempotencyRequestHash,
+            @CurrentPayload = Payload
         FROM agent.AgentJobs WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
         WHERE JobId = @JobId
           AND TenantIdSha256 = @TenantIdSha256
@@ -8123,8 +8227,7 @@ BEGIN
             RETURN;
         END;
 
-        IF @CurrentDecisionKeyHash IS NOT NULL OR
-           @CurrentStatus <> @AwaitingApprovalStatus OR
+        IF @CurrentStatus <> @AwaitingApprovalStatus OR
            @CurrentCancellationRequested <> 0 OR
            (@CurrentLeaseOwner IS NOT NULL AND @CurrentLeaseExpiresAt > @Now)
         BEGIN
@@ -8133,10 +8236,179 @@ BEGIN
             RETURN;
         END;
 
+        SELECT @LedgerCount = COUNT(*)
+        FROM agent.AgentJobDecisionIdempotencyLedger WITH
+            (UPDLOCK, HOLDLOCK, INDEX(UX_AgentJobDecisionIdempotencyLedger_JobGeneration))
+        WHERE JobId = @JobId;
+
+        SELECT TOP (1)
+            @LatestRetryGeneration = RetryGeneration,
+            @LatestDecisionKeyHash = DecisionIdempotencyKeyHash,
+            @LatestDecisionRequestHash = DecisionIdempotencyRequestHash,
+            @LatestDecisionOperationId = DecisionOperationId
+        FROM agent.AgentJobDecisionIdempotencyLedger WITH
+            (UPDLOCK, HOLDLOCK, INDEX(UX_AgentJobDecisionIdempotencyLedger_JobGeneration))
+        WHERE JobId = @JobId
+        ORDER BY RetryGeneration DESC;
+
+        DECLARE @CurrentHistory TABLE
+        (
+            RetryGeneration int NOT NULL PRIMARY KEY,
+            DecisionIdempotencyKeyHash char(64) COLLATE Latin1_General_100_BIN2 NULL,
+            DecisionIdempotencyRequestHash char(64) COLLATE Latin1_General_100_BIN2 NULL,
+            DecisionOperationId uniqueidentifier NULL
+        );
+        INSERT INTO @CurrentHistory
+            (RetryGeneration, DecisionIdempotencyKeyHash,
+             DecisionIdempotencyRequestHash, DecisionOperationId)
+        SELECT RetryGeneration, DecisionIdempotencyKeyHash,
+               DecisionIdempotencyRequestHash, DecisionOperationId
+        FROM OPENJSON(@CurrentPayload, N'$.result.approval.decisionIdempotencyHistory')
+        WITH
+        (
+            RetryGeneration int N'$.retryGeneration',
+            DecisionIdempotencyKeyHash char(64) N'$.keyHash',
+            DecisionIdempotencyRequestHash char(64) N'$.requestHash',
+            DecisionOperationId uniqueidentifier N'$.decisionOperationId'
+        );
+
+        IF @LedgerCount = 0
+        BEGIN
+            IF @CurrentDecisionKeyHash IS NOT NULL OR
+               @CurrentDecisionRequestHash IS NOT NULL OR
+               COALESCE(TRY_CONVERT(int,
+                   JSON_VALUE(@CurrentPayload, N'$.result.approval.decisionRetryGeneration')), 0) <> 0 OR
+               JSON_VALUE(@CurrentPayload, N'$.result.approval.decisionOperationId') IS NOT NULL OR
+               EXISTS (SELECT 1 FROM @CurrentHistory)
+            BEGIN
+                COMMIT TRANSACTION;
+                SELECT CAST(3 AS int) AS Disposition;
+                RETURN;
+            END;
+        END
+        ELSE
+        BEGIN
+            IF @LatestRetryGeneration IS NULL OR
+               @LedgerCount <> @LatestRetryGeneration + 1 OR
+               @LatestDecisionOperationId IS NULL OR
+               @CurrentDecisionKeyHash <> @LatestDecisionKeyHash OR
+               @CurrentDecisionRequestHash <> @LatestDecisionRequestHash OR
+               TRY_CONVERT(int,
+                   JSON_VALUE(@CurrentPayload, N'$.result.approval.decisionRetryGeneration')) <>
+                       @LatestRetryGeneration + 1 OR
+               JSON_VALUE(@CurrentPayload, N'$.result.approval.decisionOperationId') IS NOT NULL OR
+               (SELECT COUNT(*) FROM @CurrentHistory) <> @LedgerCount OR
+               EXISTS
+               (
+                   SELECT 1
+                   FROM agent.AgentJobDecisionIdempotencyLedger AS ledger
+                   LEFT JOIN @CurrentHistory AS history
+                     ON history.RetryGeneration = ledger.RetryGeneration
+                    AND history.DecisionIdempotencyKeyHash = ledger.DecisionIdempotencyKeyHash
+                    AND history.DecisionIdempotencyRequestHash = ledger.DecisionIdempotencyRequestHash
+                    AND history.DecisionOperationId = ledger.DecisionOperationId
+                   WHERE ledger.JobId = @JobId
+                     AND history.RetryGeneration IS NULL
+               ) OR
+               EXISTS
+               (
+                   SELECT 1
+                   FROM agent.AgentJobDecisionIdempotencyLedger
+                   WHERE JobId = @JobId
+                     AND DecisionOperationId IS NULL
+               )
+            BEGIN
+                COMMIT TRANSACTION;
+                SELECT CAST(3 AS int) AS Disposition;
+                RETURN;
+            END;
+        END;
+
         IF @Status IS NULL OR @Payload IS NULL OR @CancellationRequested IS NULL OR
+           @DecisionRetryGeneration IS NULL OR @DecisionRetryGeneration < 0 OR
+           @DecisionOperationId IS NULL OR
+           @DecisionOperationId = '00000000-0000-0000-0000-000000000000' OR
            @Status NOT IN (@ApprovalIntegratingStatus, @RejectingStatus) OR
-           ISJSON(@Payload) <> 1
-            THROW 51312, 'A first agent job decision requires a valid prepared decision snapshot.', 1;
+           ISJSON(@Payload) <> 1 OR
+           TRY_CONVERT(int,
+               JSON_VALUE(@Payload, N'$.result.approval.decisionRetryGeneration')) <>
+                   @DecisionRetryGeneration OR
+           TRY_CONVERT(uniqueidentifier,
+               JSON_VALUE(@Payload, N'$.result.approval.decisionOperationId')) <>
+                   @DecisionOperationId OR
+           @DecisionRetryGeneration <> @LedgerCount
+            THROW 51312, 'An agent job decision requires the next complete durable retry generation.', 1;
+
+        DECLARE @CandidateHistory TABLE
+        (
+            RetryGeneration int NOT NULL PRIMARY KEY,
+            DecisionIdempotencyKeyHash char(64) COLLATE Latin1_General_100_BIN2 NULL,
+            DecisionIdempotencyRequestHash char(64) COLLATE Latin1_General_100_BIN2 NULL,
+            DecisionOperationId uniqueidentifier NULL
+        );
+        INSERT INTO @CandidateHistory
+            (RetryGeneration, DecisionIdempotencyKeyHash,
+             DecisionIdempotencyRequestHash, DecisionOperationId)
+        SELECT RetryGeneration, DecisionIdempotencyKeyHash,
+               DecisionIdempotencyRequestHash, DecisionOperationId
+        FROM OPENJSON(@Payload, N'$.result.approval.decisionIdempotencyHistory')
+        WITH
+        (
+            RetryGeneration int N'$.retryGeneration',
+            DecisionIdempotencyKeyHash char(64) N'$.keyHash',
+            DecisionIdempotencyRequestHash char(64) N'$.requestHash',
+            DecisionOperationId uniqueidentifier N'$.decisionOperationId'
+        );
+
+        IF (SELECT COUNT(*) FROM @CandidateHistory) <> @DecisionRetryGeneration + 1 OR
+           EXISTS
+           (
+               SELECT 1
+               FROM @CandidateHistory
+               WHERE RetryGeneration < 0 OR
+                     RetryGeneration > @DecisionRetryGeneration OR
+                     LEN(DecisionIdempotencyKeyHash) <> 64 OR
+                     DecisionIdempotencyKeyHash LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2 OR
+                     LEN(DecisionIdempotencyRequestHash) <> 64 OR
+                     DecisionIdempotencyRequestHash LIKE '%[^0-9a-f]%' COLLATE Latin1_General_100_BIN2 OR
+                     DecisionOperationId IS NULL OR
+                     DecisionOperationId = '00000000-0000-0000-0000-000000000000'
+           ) OR
+           NOT EXISTS
+           (
+               SELECT 1
+               FROM @CandidateHistory
+               WHERE RetryGeneration = @DecisionRetryGeneration
+                 AND DecisionIdempotencyKeyHash = @DecisionIdempotencyKeyHash
+                 AND DecisionIdempotencyRequestHash = @DecisionIdempotencyRequestHash
+                 AND DecisionOperationId = @DecisionOperationId
+           ) OR
+           EXISTS
+           (
+               SELECT 1
+               FROM agent.AgentJobDecisionIdempotencyLedger AS ledger
+               LEFT JOIN @CandidateHistory AS history
+                 ON history.RetryGeneration = ledger.RetryGeneration
+                AND history.DecisionIdempotencyKeyHash = ledger.DecisionIdempotencyKeyHash
+                AND history.DecisionIdempotencyRequestHash = ledger.DecisionIdempotencyRequestHash
+                AND history.DecisionOperationId = ledger.DecisionOperationId
+               WHERE ledger.JobId = @JobId
+                 AND history.RetryGeneration IS NULL
+           ) OR
+           EXISTS
+           (
+               SELECT 1
+               FROM @CandidateHistory AS history
+               LEFT JOIN agent.AgentJobDecisionIdempotencyLedger AS ledger
+                 ON ledger.JobId = @JobId
+                AND ledger.RetryGeneration = history.RetryGeneration
+                AND ledger.DecisionIdempotencyKeyHash = history.DecisionIdempotencyKeyHash
+                AND ledger.DecisionIdempotencyRequestHash = history.DecisionIdempotencyRequestHash
+                AND ledger.DecisionOperationId = history.DecisionOperationId
+               WHERE history.RetryGeneration < @DecisionRetryGeneration
+                 AND ledger.JobId IS NULL
+           )
+            THROW 51312, 'The prepared decision payload does not extend the durable idempotency ledger exactly once.', 1;
 
         UPDATE agent.AgentJobs
         SET Status = @Status,
@@ -8152,13 +8424,31 @@ BEGIN
           AND TenantIdSha256 = @TenantIdSha256
           AND PrincipalIdSha256 = @PrincipalIdSha256
           AND Status = @AwaitingApprovalStatus
-          AND DecisionIdempotencyKeyHash IS NULL
-          AND DecisionIdempotencyRequestHash IS NULL
           AND CancellationRequested = 0
-          AND (LeaseOwner IS NULL OR LeaseExpiresAt <= @Now);
+          AND (LeaseOwner IS NULL OR LeaseExpiresAt <= @Now)
+          AND
+          (
+              (@LedgerCount = 0 AND
+               DecisionIdempotencyKeyHash IS NULL AND
+               DecisionIdempotencyRequestHash IS NULL) OR
+              (@LedgerCount > 0 AND
+               DecisionIdempotencyKeyHash = @LatestDecisionKeyHash AND
+               DecisionIdempotencyRequestHash = @LatestDecisionRequestHash)
+          );
 
         IF @@ROWCOUNT <> 1
             THROW 51313, 'Agent job decision submission lost its locked compare-and-set.', 1;
+
+        INSERT INTO agent.AgentJobDecisionIdempotencyLedger
+        (
+            DecisionIdempotencyKeyHash, JobId, TenantIdSha256, PrincipalIdSha256,
+            DecisionIdempotencyRequestHash, RetryGeneration, DecisionOperationId, CreatedAt
+        )
+        VALUES
+        (
+            @DecisionIdempotencyKeyHash, @JobId, @TenantIdSha256, @PrincipalIdSha256,
+            @DecisionIdempotencyRequestHash, @DecisionRetryGeneration, @DecisionOperationId, @Now
+        );
 
         COMMIT TRANSACTION;
         SELECT CAST(0 AS int) AS Disposition;
@@ -11684,9 +11974,13 @@ DENY SELECT, INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP
 DENY SELECT, INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP
     ON OBJECT::agent.AgentJobCancellationIdempotency TO coding_agent_command_approval_operator;
 DENY SELECT, INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP
+    ON OBJECT::agent.AgentJobDecisionIdempotencyLedger TO coding_agent_command_approval_operator;
+DENY SELECT, INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP
     ON OBJECT::agent.AgentJobCancellationRequests TO coding_agent_runtime;
 DENY SELECT, INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP
     ON OBJECT::agent.AgentJobCancellationIdempotency TO coding_agent_runtime;
+DENY SELECT, INSERT, UPDATE, DELETE, ALTER, CONTROL, TAKE OWNERSHIP
+    ON OBJECT::agent.AgentJobDecisionIdempotencyLedger TO coding_agent_runtime;
 DENY TAKE OWNERSHIP ON SCHEMA::agent TO coding_agent_runtime;
 DENY TAKE OWNERSHIP, ALTER ANY USER, ALTER ANY ROLE, CREATE USER, CREATE ROLE
     TO coding_agent_runtime;

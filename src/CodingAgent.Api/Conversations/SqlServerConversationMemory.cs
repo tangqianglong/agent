@@ -236,42 +236,49 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
             cancellationToken);
         try
         {
+            ConversationEntry? idempotentReplay = null;
             if (idempotency is not null)
             {
-                await using var idempotencyCommand = connection.CreateCommand();
-                idempotencyCommand.Transaction = transaction;
-                idempotencyCommand.CommandText = """
-                    SELECT IdempotencyRequestSha256, ConversationId, EntryId, Sequence,
-                           CreatedAt, DATALENGTH(Payload), Payload
-                    FROM agent.AgentConversationEntries WITH
-                        (UPDLOCK, HOLDLOCK, INDEX(UQ_AgentConversationEntries_IdempotencyKey))
-                    WHERE TenantIdSha256 = @TenantIdSha256
-                      AND PrincipalIdSha256 = @PrincipalIdSha256
-                      AND IdempotencyKeySha256 = @IdempotencyKeySha256;
-                    """;
-                AddOwner(idempotencyCommand, owner);
-                AddIdempotency(idempotencyCommand, idempotency);
-                await using var reader = await idempotencyCommand.ExecuteReaderAsync(
-                    CommandBehavior.SequentialAccess | CommandBehavior.SingleResult,
-                    cancellationToken);
-                if (await reader.ReadAsync(cancellationToken))
+                await using (var idempotencyCommand = connection.CreateCommand())
                 {
-                    var storedRequestHash = reader.GetString(0);
-                    if (!storedRequestHash.Equals(idempotency.RequestHash, StringComparison.Ordinal))
-                        throw new ConversationIdempotencyConflictException();
+                    idempotencyCommand.Transaction = transaction;
+                    idempotencyCommand.CommandText = """
+                        SELECT IdempotencyRequestSha256, ConversationId, EntryId, Sequence,
+                               CreatedAt, DATALENGTH(Payload), Payload
+                        FROM agent.AgentConversationEntries WITH
+                            (UPDLOCK, HOLDLOCK, INDEX(UQ_AgentConversationEntries_IdempotencyKey))
+                        WHERE TenantIdSha256 = @TenantIdSha256
+                          AND PrincipalIdSha256 = @PrincipalIdSha256
+                          AND IdempotencyKeySha256 = @IdempotencyKeySha256;
+                        """;
+                    AddOwner(idempotencyCommand, owner);
+                    AddIdempotency(idempotencyCommand, idempotency);
+                    await using var reader = await idempotencyCommand.ExecuteReaderAsync(
+                        CommandBehavior.SequentialAccess | CommandBehavior.SingleResult,
+                        cancellationToken);
+                    if (await reader.ReadAsync(cancellationToken))
+                    {
+                        var storedRequestHash = reader.GetString(0);
+                        if (!storedRequestHash.Equals(idempotency.RequestHash, StringComparison.Ordinal))
+                            throw new ConversationIdempotencyConflictException();
 
-                    var existing = await ReadStoredEntryAsync(
-                        new SqlConversationPayloadRecord(reader),
-                        reader.GetGuid(1),
-                        reader.GetGuid(2),
-                        sequenceOrdinal: 3,
-                        createdAtOrdinal: 4,
-                        payloadLengthOrdinal: 5,
-                        payloadOrdinal: 6,
-                        readBudget: new ConversationPayloadReadBudget(_limits, singlePayload: true),
-                        cancellationToken: cancellationToken);
+                        idempotentReplay = await ReadStoredEntryAsync(
+                            new SqlConversationPayloadRecord(reader),
+                            reader.GetGuid(1),
+                            reader.GetGuid(2),
+                            sequenceOrdinal: 3,
+                            createdAtOrdinal: 4,
+                            payloadLengthOrdinal: 5,
+                            payloadOrdinal: 6,
+                            readBudget: new ConversationPayloadReadBudget(_limits, singlePayload: true),
+                            cancellationToken: cancellationToken);
+                    }
+                }
+
+                if (idempotentReplay is not null)
+                {
                     await transaction.CommitAsync(cancellationToken);
-                    return new ConversationWriteResult(existing, Replayed: true);
+                    return new ConversationWriteResult(idempotentReplay, Replayed: true);
                 }
             }
 
@@ -530,8 +537,8 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
         ValidateCheckConstraintAsync(
             connection,
             "CK_AgentConversationEntries_IdempotencyPair",
-            "((IDEMPOTENCYKEYSHA256ISNULLANDIDEMPOTENCYREQUESTSHA256ISNULL)OR" +
-            "(IDEMPOTENCYKEYSHA256ISNOTNULLANDIDEMPOTENCYREQUESTSHA256ISNOTNULL))",
+            "(IDEMPOTENCYKEYSHA256ISNULLANDIDEMPOTENCYREQUESTSHA256ISNULLOR" +
+            "IDEMPOTENCYKEYSHA256ISNOTNULLANDIDEMPOTENCYREQUESTSHA256ISNOTNULL)",
             cancellationToken);
 
     private static Task<IReadOnlyList<string>> ValidateIdempotencyHashConstraintAsync(
@@ -540,11 +547,11 @@ public sealed class SqlServerConversationMemory : IConversationMemory, IConversa
         ValidateCheckConstraintAsync(
             connection,
             "CK_AgentConversationEntries_IdempotencyHashFormats",
-            "((IDEMPOTENCYKEYSHA256ISNULLANDIDEMPOTENCYREQUESTSHA256ISNULL)OR" +
-            "(LEN(IDEMPOTENCYKEYSHA256)=(64)AND" +
-            "IDEMPOTENCYKEYSHA256NOTLIKE'%[^0-9a-f]%'COLLATELATIN1_GENERAL_100_BIN2AND" +
+            "(IDEMPOTENCYKEYSHA256ISNULLANDIDEMPOTENCYREQUESTSHA256ISNULLOR" +
+            "LEN(IDEMPOTENCYKEYSHA256)=(64)AND" +
+            "NOTIDEMPOTENCYKEYSHA256LIKE('%[^0-9a-f]%')COLLATELATIN1_GENERAL_100_BIN2AND" +
             "LEN(IDEMPOTENCYREQUESTSHA256)=(64)AND" +
-            "IDEMPOTENCYREQUESTSHA256NOTLIKE'%[^0-9a-f]%'COLLATELATIN1_GENERAL_100_BIN2))",
+            "NOTIDEMPOTENCYREQUESTSHA256LIKE('%[^0-9a-f]%')COLLATELATIN1_GENERAL_100_BIN2)",
             cancellationToken);
 
     private static async Task<IReadOnlyList<string>> ValidateCheckConstraintAsync(
