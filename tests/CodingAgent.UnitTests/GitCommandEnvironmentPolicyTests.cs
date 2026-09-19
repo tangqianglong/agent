@@ -49,6 +49,15 @@ public sealed class GitCommandEnvironmentPolicyTests
     }
 
     [Fact]
+    public void CanonicalCommitIdentityWithoutTemporaryIndex_IsAuthorized()
+    {
+        var environment = CreateCommitEnvironment();
+
+        Assert.True(GitCommandEnvironmentPolicy.IsAuthorized(environment));
+        Assert.Null(environment["GIT_INDEX_FILE"]);
+    }
+
+    [Fact]
     public void CanonicalTemporaryIndexAndCommitIdentity_AreAuthorized()
     {
         var indexPath = GitCommandEnvironmentPolicy.CreateTemporaryIndexPath();
@@ -750,16 +759,19 @@ public sealed class GitCommandEnvironmentPolicyTests
         if (Directory.Exists(root)) Directory.Delete(root);
     }
 
-    private static IReadOnlyDictionary<string, string?> CreateCommitEnvironment(string indexPath) =>
-        GitCommandEnvironmentPolicy.CreateEnvironment(
-            new Dictionary<string, string?>(StringComparer.Ordinal)
-            {
-                ["GIT_INDEX_FILE"] = indexPath,
-                ["GIT_AUTHOR_NAME"] = "Coding Agent",
-                ["GIT_AUTHOR_EMAIL"] = "coding-agent@localhost.invalid",
-                ["GIT_COMMITTER_NAME"] = "Coding Agent",
-                ["GIT_COMMITTER_EMAIL"] = "coding-agent@localhost.invalid"
-            });
+    private static IReadOnlyDictionary<string, string?> CreateCommitEnvironment(string? indexPath = null)
+    {
+        var overrides = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["GIT_AUTHOR_NAME"] = "Coding Agent",
+            ["GIT_AUTHOR_EMAIL"] = "coding-agent@localhost.invalid",
+            ["GIT_COMMITTER_NAME"] = "Coding Agent",
+            ["GIT_COMMITTER_EMAIL"] = "coding-agent@localhost.invalid"
+        };
+        if (indexPath is not null)
+            overrides["GIT_INDEX_FILE"] = indexPath;
+        return GitCommandEnvironmentPolicy.CreateEnvironment(overrides);
+    }
 
     private static string RequiredValue(IReadOnlyDictionary<string, string?> environment, string name) =>
         environment[name] ?? throw new InvalidOperationException($"Missing required test environment value: {name}.");

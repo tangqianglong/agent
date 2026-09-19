@@ -180,6 +180,40 @@ public sealed class OpenAIResponseBodyLimitHandlerTests
         Assert.True(source.Disposed);
     }
 
+    [Fact]
+    public async Task BufferedReadStream_EndOfFileRetainsBudgetUntilStreamDisposal()
+    {
+        const int maximumBytes = 8;
+        var payload = "12345678"u8.ToArray();
+        var budget = new OpenAIResponseBufferBudget(
+            capacityBytes: maximumBytes,
+            maximumWaiters: 1,
+            admissionTimeout: TimeSpan.FromSeconds(1));
+        using var invoker = new HttpMessageInvoker(
+            new OpenAIResponseBodyLimitHandler(
+                new StaticResponseHandler(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(payload)
+                }),
+                maximumBytes,
+                budget));
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            "https://provider.example/v1/chat/completions");
+        using var response = await invoker.SendAsync(request, CancellationToken.None);
+        using var stream = await response.Content.ReadAsStreamAsync();
+        var observed = new byte[payload.Length];
+
+        await stream.ReadExactlyAsync(observed);
+        Assert.Equal(-1, stream.ReadByte());
+        Assert.Equal(payload, observed);
+        Assert.Equal(maximumBytes, budget.ReservedBytes);
+
+        stream.Dispose();
+
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
     private static HttpClient CreateClient(HttpResponseMessage response, int maximumBytes) =>
         new(
             new OpenAIResponseBodyLimitHandler(

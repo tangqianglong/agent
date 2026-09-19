@@ -4,10 +4,14 @@ from pathlib import Path
 
 def command(root: Path) -> str:
     root = root.resolve()
+    started = root / "descendant-started"
     marker = root / "descendant-finished"
     descendant = (
-        "import time; from pathlib import Path; time.sleep(2); "
-        + "marker=Path(" + repr(str(marker)) + "); "
+        "import time; from pathlib import Path; "
+        + "started=Path(" + repr(str(started)) + "); "
+        + "started_stage=started.with_suffix('.ready'); "
+        + "started_stage.write_bytes(b'started'); started_stage.replace(started); "
+        + "time.sleep(3); marker=Path(" + repr(str(marker)) + "); "
         + "stage=marker.with_suffix('.ready'); stage.write_bytes(b'done'); stage.replace(marker)"
     )
     # Set cwd at launch, not inside the interpreter: a Windows venv redirector

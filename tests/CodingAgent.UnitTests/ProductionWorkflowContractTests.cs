@@ -67,6 +67,15 @@ public sealed class ProductionWorkflowContractTests
             startupValidator,
             StringComparison.Ordinal);
         Assert.Contains(
+            "DeveloperReceiptAuthenticationConfigurationSnapshot? configurationSnapshot = null",
+            startupValidator,
+            StringComparison.Ordinal);
+        Assert.Contains("configurationSnapshot ?? new(options)", startupValidator, StringComparison.Ordinal);
+        Assert.Contains(
+            "DeveloperReceiptAuthenticationBoundaryGuard.Validate(_configuration.CreateOptions(), authenticator)",
+            startupValidator,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
             "DeveloperReceiptAuthenticationBoundaryGuard.Validate(options, authenticator)",
             startupValidator,
             StringComparison.Ordinal);
@@ -374,6 +383,8 @@ public sealed class ProductionWorkflowContractTests
 
         var helper = ReadRepositoryFile("tools", "ci", "remote_buildkit_boundary.py")
             .Replace("\r\n", "\n", StringComparison.Ordinal);
+        var boundedProcess = ReadRepositoryFile("tools", "ci", "bounded_verifier_process.py")
+            .Replace("\r\n", "\n", StringComparison.Ordinal);
         Assert.Contains("moby/buildkit:v0.32.2@", helper, StringComparison.Ordinal);
         Assert.Contains(
             "sha256:28a898719c18a33f4e8000685287fa36fd0dd9560c6440227d3a732d79bb41d8",
@@ -394,9 +405,14 @@ public sealed class ProductionWorkflowContractTests
             "run((\"docker\", \"container\", \"rm\", \"--force\", container))",
             helper,
             StringComparison.Ordinal);
-        Assert.Contains("stdin=subprocess.DEVNULL", helper, StringComparison.Ordinal);
-        Assert.Contains("shell=False", helper, StringComparison.Ordinal);
-        Assert.Contains("timeout=300", helper, StringComparison.Ordinal);
+        Assert.Contains("BoundedProcessError, run_bounded", helper, StringComparison.Ordinal);
+        Assert.Contains("COMMAND_TIMEOUT_SECONDS = 300", helper, StringComparison.Ordinal);
+        Assert.Contains("run_bounded(", helper, StringComparison.Ordinal);
+        Assert.Contains("timeout=COMMAND_TIMEOUT_SECONDS", helper, StringComparison.Ordinal);
+        Assert.Contains("maximum=MAX_COMMAND_OUTPUT_BYTES", helper, StringComparison.Ordinal);
+        Assert.Contains("stdin=subprocess.DEVNULL", boundedProcess, StringComparison.Ordinal);
+        Assert.Contains("close_fds=True", boundedProcess, StringComparison.Ordinal);
+        Assert.Contains("shell=False", boundedProcess, StringComparison.Ordinal);
         Assert.Contains("if not path.is_absolute():", helper, StringComparison.Ordinal);
         Assert.Contains("sys.platform != \"linux\"", helper, StringComparison.Ordinal);
         Assert.Contains("workspace.anchor != \"/\"", helper, StringComparison.Ordinal);
@@ -2568,7 +2584,10 @@ public sealed class ProductionWorkflowContractTests
         Assert.Contains("completed = subprocess.CompletedProcess(", boundedProcessCapture, StringComparison.Ordinal);
         Assert.Contains("if loop.time() >= deadline:\n            raise BoundedProcessError(FailureReason.TIMEOUT) from None\n        return completed", boundedProcessCapture.Replace("\r\n", "\n", StringComparison.Ordinal), StringComparison.Ordinal);
         Assert.Contains("transport.close()", boundedProcessCapture, StringComparison.Ordinal);
-        Assert.Contains("await asyncio.wait_for(asyncio.shield(capture.exited), CLEANUP_TIMEOUT_SECONDS)", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("cleanup_deadline = loop.time() + CLEANUP_TIMEOUT_SECONDS", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("await asyncio.wait_for(asyncio.shield(capture.exited),", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("max(0, cleanup_deadline - loop.time()))", boundedProcessCapture, StringComparison.Ordinal);
+        Assert.Contains("if loop.time() >= cleanup_deadline:", boundedProcessCapture, StringComparison.Ordinal);
         Assert.Contains("raise BoundedProcessError(FailureReason.CLEANUP) from None", boundedProcessCapture, StringComparison.Ordinal);
         Assert.Contains("validate_bounded_native_process_contract(", staticContract, StringComparison.Ordinal);
         Assert.Contains("sources[\"bounded_process_runner\"], sources[\"bounded_process_capture\"]", staticContract, StringComparison.Ordinal);

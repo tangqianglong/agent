@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CodingAgent.Application.Abstractions;
 using OpenAI;
+using OpenAI.Chat;
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using Microsoft.Extensions.Logging;
@@ -149,7 +150,9 @@ internal sealed class AgentKernelFactory : IAgentKernelFactory
                 Endpoint = _endpoint.ClientEndpoint
             };
 
-            var openAIClient = new OpenAIClient(new ApiKeyCredential(_apiKey), clientOptions);
+            var openAIClient = new RawResponseDisposingOpenAIClient(
+                new ApiKeyCredential(_apiKey),
+                clientOptions);
             var builder = Kernel.CreateBuilder();
             builder.AddOpenAIChatCompletion(modelId, openAIClient);
 
@@ -167,6 +170,82 @@ internal sealed class AgentKernelFactory : IAgentKernelFactory
             httpClient.Dispose();
             throw;
         }
+    }
+}
+
+
+/// <summary>
+/// Semantic Kernel 1.79 materializes <see cref="ClientResult{T}.Value"/> and then drops the
+/// OpenAI SDK result without disposing its raw response. The bounded transport intentionally
+/// retains its process-wide response-buffer lease until content disposal, so that upstream
+/// lifetime gap would otherwise exhaust the shared budget after four sequential responses.
+/// Keep the SDK/Semantic Kernel conversion path, but close the raw response deterministically
+/// after the typed completion has been fully materialized.
+/// </summary>
+internal sealed class RawResponseDisposingOpenAIClient : OpenAIClient
+{
+    private readonly OpenAIClientOptions _options;
+
+    public RawResponseDisposingOpenAIClient(
+        ApiKeyCredential credential,
+        OpenAIClientOptions options)
+        : base(credential, options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        _options = options;
+    }
+
+    public override ChatClient GetChatClient(string model) =>
+        new RawResponseDisposingChatClient(Pipeline, model, _options);
+}
+
+internal sealed class RawResponseDisposingChatClient : ChatClient
+{
+    public RawResponseDisposingChatClient(
+        ClientPipeline pipeline,
+        string model,
+        OpenAIClientOptions options)
+        : base(pipeline, model, options)
+    {
+    }
+
+    public override async Task<ClientResult<ChatCompletion>> CompleteChatAsync(
+        IEnumerable<ChatMessage> messages,
+        ChatCompletionOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await base.CompleteChatAsync(messages, options, cancellationToken)
+            .ConfigureAwait(false);
+        _ = result.Value;
+        DisposeRawResponse(result);
+        return result;
+    }
+
+    public override ClientResult<ChatCompletion> CompleteChat(
+        IEnumerable<ChatMessage> messages,
+        ChatCompletionOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        var result = base.CompleteChat(messages, options, cancellationToken);
+        _ = result.Value;
+        DisposeRawResponse(result);
+        return result;
+    }
+
+    private static void DisposeRawResponse(ClientResult<ChatCompletion> result)
+    {
+        IDisposable? rawResponse;
+        try
+        {
+            rawResponse = result.GetRawResponse();
+        }
+        catch
+        {
+            // Cleanup lookup must not replace a successfully materialized model response.
+            return;
+        }
+
+        OpenAIResponseBodyLimitResourceCleanup.TryDispose(rawResponse);
     }
 }
 

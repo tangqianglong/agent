@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Security.Cryptography;
 using System.Text;
@@ -8,6 +9,7 @@ using CodingAgent.Application.Abstractions;
 using CodingAgent.Application.ActionJournal;
 using CodingAgent.Application.Configuration;
 using CodingAgent.Application.Observability;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.SemanticKernel;
 using Microsoft.SemanticKernel.ChatCompletion;
@@ -33,6 +35,10 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
     private const string ProviderTokenUsageMissingCode = "provider_token_usage_missing";
     private const string ProviderTokenUsageInvalidCode = "provider_token_usage_invalid";
     private const string ProviderTokenUsageExceedsReservationCode = "provider_token_usage_exceeds_reservation";
+    private const string CodexAutoReviewModelId = "codex-auto-review";
+    private const double DefaultTemperature = 0.1;
+    private const string DefaultTemperatureIdentity = "0.1";
+    private const string OmittedTemperatureIdentity = "omitted";
     private static readonly TimeSpan DefaultProviderCancellationGrace = TimeSpan.FromSeconds(1);
 
     private enum ProviderRequestMode
@@ -74,6 +80,20 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         MaxDepth = 64
     };
     private static readonly JsonSerializerOptions StrictJsonOptions = CreateJsonOptions();
+    private static readonly JsonSerializerOptions StructuredOutputSchemaJsonOptions =
+        CreateStructuredOutputSchemaJsonOptions();
+    private static readonly ConcurrentDictionary<Type, StructuredOutputContract> StructuredOutputContracts = new();
+    private static readonly AIJsonSchemaCreateOptions StrictSchemaOptions = new()
+    {
+        TransformOptions = new AIJsonSchemaTransformOptions
+        {
+            DisallowAdditionalProperties = true,
+            RequireAllProperties = true
+        }
+    };
+
+    private sealed record StructuredOutputContract(JsonElement Schema, bool UsesEnvelope);
+    private sealed record StructuredOutputEnvelope<T>(T Result);
 
     private sealed record CompletionLimits(
         int JsonRetryCount,
@@ -410,7 +430,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                     EndpointFingerprint = _endpoint.EndpointFingerprint,
                     TransportFingerprint = _transport.TransportFingerprint,
                     StructuredOutput = structuredOutput,
-                    Temperature = "0.1"
+                    Temperature = GetTemperatureIdentity(routeModelId)
                 },
                 new
                 {
@@ -568,7 +588,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                 definition.RouteModelId,
                 RouteFingerprint = definition.RouteFingerprint,
                 StructuredOutput = useStructuredOutput,
-                Temperature = "0.1",
+                Temperature = GetTemperatureIdentity(definition.RouteModelId),
                 ReservedInputTokens = reservedInputTokens,
                 ReservedOutputTokens = reservedOutputTokens,
                 ReservedTotalTokens = reservedTotalTokens,
@@ -622,13 +642,10 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                                 requestToken);
                             var history = new ChatHistory(normalizedSystemPrompt);
                             history.AddUserMessage(requestUserPrompt);
-                            var settings = new OpenAIPromptExecutionSettings
-                            {
-                                Temperature = 0.1,
-                                MaxTokens = _completionLimits.MaxOutputTokensPerCall
-                            };
-                            if (useStructuredOutput)
-                                settings.ResponseFormat = typeof(T);
+                            var settings = CreatePromptExecutionSettings(
+                                definition.RouteModelId,
+                                typeof(T),
+                                useStructuredOutput);
 
                             return await completion.ChatCompletionService.GetChatMessageContentAsync(
                                 history, settings, completion.Kernel, requestToken);
@@ -913,7 +930,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                     "local_response_limit", RawResponseTooLargeCode, cancellationToken);
             }
 
-            var parsed = DeserializeJsonResponse<T>(raw, parserVersion);
+            var parsed = DeserializeProviderResponse<T>(raw, parserVersion, dispatch.StructuredOutput);
             if (!CanonicalJsonV1.TrySerializeWithinCharacterLimit(
                     parsed, DurableLlmPayloadLimits.MaximumParsedResponseCharacters,
                     out var canonical, out var canonicalCharacters))
@@ -1320,13 +1337,10 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
             {
                 completion = await _chatCompletionProvider.GetAsync(
                     routingRequest, excludedModels, cancellationToken);
-                var settings = new OpenAIPromptExecutionSettings
-                {
-                    Temperature = 0.1,
-                    MaxTokens = _completionLimits.MaxOutputTokensPerCall
-                };
-                if (useStructuredOutput)
-                    settings.ResponseFormat = typeof(T);
+                var settings = CreatePromptExecutionSettings(
+                    completion.ModelId,
+                    typeof(T),
+                    useStructuredOutput);
 
                 _executionBudget.ConsumeLlmCall();
 
@@ -1357,7 +1371,10 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                     "Agent model completed: purpose={Purpose}, responseType={ResponseType}, model={ModelId}, attempt={Attempt}.",
                     purpose, typeof(T).Name, completion.ModelId, attempt + 1));
                 cancellationToken.ThrowIfCancellationRequested();
-                return DeserializeJsonResponse<T>(content);
+                return DeserializeProviderResponse<T>(
+                    content,
+                    LlmJsonParserContracts.StrictSingleObjectV1,
+                    useStructuredOutput);
             }
             catch (HttpOperationException ex) when (
                 completion is not null && useStructuredOutput && IsStructuredOutputCompatibilityFailure(ex))
@@ -2001,6 +2018,28 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
             : FindResponseBodyLimitExceeded(exception.InnerException, depth + 1);
     }
 
+    private OpenAIPromptExecutionSettings CreatePromptExecutionSettings(
+        string modelId,
+        Type responseType,
+        bool useStructuredOutput)
+    {
+        var settings = new OpenAIPromptExecutionSettings
+        {
+            MaxTokens = _completionLimits.MaxOutputTokensPerCall
+        };
+        if (ShouldSendTemperature(modelId))
+            settings.Temperature = DefaultTemperature;
+        if (useStructuredOutput)
+            settings.ResponseFormat = CreateCanonicalStructuredOutputResponseFormat(responseType);
+        return settings;
+    }
+
+    private static string GetTemperatureIdentity(string modelId) =>
+        ShouldSendTemperature(modelId) ? DefaultTemperatureIdentity : OmittedTemperatureIdentity;
+
+    private static bool ShouldSendTemperature(string modelId) =>
+        !string.Equals(modelId, CodexAutoReviewModelId, StringComparison.OrdinalIgnoreCase);
+
     private static bool IsStructuredOutputCompatibilityFailure(HttpOperationException exception) =>
         exception.StatusCode is HttpStatusCode.BadRequest or
             HttpStatusCode.Forbidden or
@@ -2022,13 +2061,181 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
         await Task.Delay(TimeSpan.FromMilliseconds(boundedDelay + jitter), cancellationToken);
     }
 
+    internal static JsonElement CreateCanonicalStructuredOutputSchema(Type responseType)
+    {
+        ArgumentNullException.ThrowIfNull(responseType);
+        return GetStructuredOutputContract(responseType).Schema.Clone();
+    }
+
+    private static StructuredOutputContract GetStructuredOutputContract(Type responseType) =>
+        StructuredOutputContracts.GetOrAdd(responseType, static type =>
+        {
+            var inferredSchema = AIJsonUtilities.CreateJsonSchema(
+                type: type,
+                description: null,
+                hasDefaultValue: false,
+                defaultValue: null,
+                serializerOptions: StructuredOutputSchemaJsonOptions,
+                inferenceOptions: StrictSchemaOptions);
+            if (inferredSchema.ValueKind != JsonValueKind.Object ||
+                !inferredSchema.TryGetProperty("anyOf", out var alternatives) ||
+                alternatives.ValueKind != JsonValueKind.Array)
+                return new StructuredOutputContract(inferredSchema.Clone(), UsesEnvelope: false);
+
+            // OpenAI strict structured output permits a polymorphic anyOf beneath a
+            // property, but every object schema with properties must be independently
+            // typed and closed. The exporter puts type=object on the outer union shell
+            // instead of its derived alternatives; compatible providers reject both
+            // that shell and alternatives whose object type is only implicit.
+            var polymorphicUnionSchema = CreatePolymorphicUnionSchema(alternatives);
+            var envelopeSchema = JsonSerializer.SerializeToElement(new
+            {
+                type = "object",
+                properties = new Dictionary<string, JsonElement>
+                {
+                    ["result"] = polymorphicUnionSchema
+                },
+                required = new[] { "result" },
+                additionalProperties = false
+            });
+            return new StructuredOutputContract(envelopeSchema, UsesEnvelope: true);
+        });
+
+    private static JsonElement CreatePolymorphicUnionSchema(JsonElement alternatives)
+    {
+        var normalizedAlternatives = new List<JsonElement>();
+        foreach (var alternative in alternatives.EnumerateArray())
+        {
+            if (alternative.ValueKind != JsonValueKind.Object)
+                throw new InvalidOperationException("Polymorphic structured-output alternatives must be objects.");
+
+            var normalizedAlternative = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+            {
+                ["type"] = JsonSerializer.SerializeToElement("object")
+            };
+            var foundProperties = false;
+            foreach (var property in alternative.EnumerateObject())
+            {
+                if (string.Equals(property.Name, "type", StringComparison.Ordinal))
+                {
+                    if (property.Value.ValueKind != JsonValueKind.String ||
+                        !string.Equals(property.Value.GetString(), "object", StringComparison.Ordinal))
+                        throw new InvalidOperationException(
+                            "Polymorphic structured-output alternatives must use type=object.");
+                    continue;
+                }
+
+                if (string.Equals(property.Name, "properties", StringComparison.Ordinal))
+                {
+                    normalizedAlternative.Add(
+                        property.Name,
+                        NormalizePolymorphicDiscriminatorProperties(property.Value));
+                    foundProperties = true;
+                    continue;
+                }
+
+                normalizedAlternative.Add(property.Name, property.Value.Clone());
+            }
+
+            if (!foundProperties)
+                throw new InvalidOperationException(
+                    "Polymorphic structured-output alternatives must define properties.");
+
+            normalizedAlternatives.Add(JsonSerializer.SerializeToElement(normalizedAlternative));
+        }
+
+        return JsonSerializer.SerializeToElement(new
+        {
+            anyOf = normalizedAlternatives
+        });
+    }
+
+    private static JsonElement NormalizePolymorphicDiscriminatorProperties(JsonElement properties)
+    {
+        if (properties.ValueKind != JsonValueKind.Object)
+            throw new InvalidOperationException(
+                "Polymorphic structured-output alternative properties must be an object.");
+
+        var normalizedProperties = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        var foundDiscriminator = false;
+        foreach (var property in properties.EnumerateObject())
+        {
+            if (!string.Equals(property.Name, "type", StringComparison.Ordinal))
+            {
+                normalizedProperties.Add(property.Name, property.Value.Clone());
+                continue;
+            }
+
+            if (property.Value.ValueKind != JsonValueKind.Object ||
+                !property.Value.TryGetProperty("const", out var discriminator) ||
+                discriminator.ValueKind != JsonValueKind.String ||
+                string.IsNullOrWhiteSpace(discriminator.GetString()))
+                throw new InvalidOperationException(
+                    "Polymorphic structured-output alternatives must define a string discriminator const.");
+
+            normalizedProperties.Add(
+                property.Name,
+                JsonSerializer.SerializeToElement(new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["type"] = "string",
+                    ["const"] = discriminator.GetString()!
+                }));
+            foundDiscriminator = true;
+        }
+
+        if (!foundDiscriminator)
+            throw new InvalidOperationException(
+                "Polymorphic structured-output alternatives must define a type discriminator.");
+
+        return JsonSerializer.SerializeToElement(normalizedProperties);
+    }
+
+    private static OpenAI.Chat.ChatResponseFormat CreateCanonicalStructuredOutputResponseFormat(Type responseType)
+    {
+        var schema = CreateCanonicalStructuredOutputSchema(responseType);
+        return OpenAI.Chat.ChatResponseFormat.CreateJsonSchemaFormat(
+            jsonSchemaFormatName: CreateStructuredOutputSchemaName(responseType),
+            jsonSchema: BinaryData.FromString(schema.GetRawText()),
+            jsonSchemaFormatDescription: null,
+            jsonSchemaIsStrict: true);
+    }
+
+    private static string CreateStructuredOutputSchemaName(Type responseType)
+    {
+        const string prefix = "coding_agent_";
+        var name = new StringBuilder(prefix.Length + responseType.Name.Length);
+        name.Append(prefix);
+        foreach (var character in responseType.Name)
+            name.Append(char.IsAsciiLetterOrDigit(character) || character is '_' or '-' ? character : '_');
+
+        return name.Length <= 64 ? name.ToString() : name.ToString(0, 64);
+    }
+
     internal static T DeserializeJsonResponse<T>(string content) =>
         DeserializeJsonResponse<T>(content, LlmJsonParserContracts.StrictSingleObjectV1);
+
+    internal static T DeserializeStructuredOutputResponse<T>(string content) =>
+        DeserializeProviderResponse<T>(
+            content,
+            LlmJsonParserContracts.StrictSingleObjectV1,
+            structuredOutput: true);
 
     private static T DeserializeJsonResponse<T>(string content, string parserVersion)
     {
         EnsureSupportedParserVersion(parserVersion);
         return DeserializeSingleObject<T>(content, StrictJsonOptions);
+    }
+
+    private static T DeserializeProviderResponse<T>(
+        string content,
+        string parserVersion,
+        bool structuredOutput)
+    {
+        EnsureSupportedParserVersion(parserVersion);
+        if (!structuredOutput || !GetStructuredOutputContract(typeof(T)).UsesEnvelope)
+            return DeserializeSingleObject<T>(content, StrictJsonOptions);
+
+        return DeserializeSingleObject<StructuredOutputEnvelope<T>>(content, StrictJsonOptions).Result;
     }
 
     private static T DeserializeCanonicalResponse<T>(string content, string parserVersion)
@@ -2070,6 +2277,14 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
             UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
         };
         options.Converters.Add(new StrictProtocolEnumConverterFactory());
+        return options;
+    }
+
+    private static JsonSerializerOptions CreateStructuredOutputSchemaJsonOptions()
+    {
+        var options = new JsonSerializerOptions(StrictJsonOptions);
+        options.Converters.Clear();
+        options.Converters.Add(new JsonStringEnumConverter(namingPolicy: null, allowIntegerValues: false));
         return options;
     }
 

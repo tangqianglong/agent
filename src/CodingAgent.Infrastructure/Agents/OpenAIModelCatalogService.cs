@@ -26,8 +26,8 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
 
     private static readonly TimeSpan DefaultCancellationGrace = TimeSpan.FromSeconds(1);
 
-    private readonly OpenAIOptions _options;
     private readonly OpenAIModelRoutingSnapshot _routingSnapshot;
+    private readonly TimeSpan _cacheLifetime;
     private readonly int _maximumResponseCharacters;
     private readonly string _apiKey;
     private readonly OpenAIEndpointDescriptor _endpoint;
@@ -39,7 +39,7 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
     private readonly object _refreshSync = new();
     private RefreshOperation? _refreshOperation;
     private OpenAIModelCatalog? _cached;
-    private DateTimeOffset _cacheExpiresAt;
+    private long _cachePublishedTimestamp;
     private bool _disposed;
 
     public OpenAIModelCatalogService(OpenAIOptions options, ILogger<OpenAIModelCatalogService> logger)
@@ -110,8 +110,8 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
         options.ValidateProductionRanges();
 
         _timeProvider = timeProvider ?? TimeProvider.System;
-        _options = options;
         _routingSnapshot = routingSnapshot;
+        _cacheLifetime = TimeSpan.FromSeconds(options.ModelCatalogCacheSeconds);
         _maximumResponseCharacters = maximumResponseCharacters;
         // Bind credentials to the frozen endpoint; rotation requires a new service instance.
         _apiKey = options.ApiKey;
@@ -135,8 +135,8 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
 
-            var now = _timeProvider.GetUtcNow();
-            if (_cached is not null && now < _cacheExpiresAt)
+            var now = _timeProvider.GetTimestamp();
+            if (_cached is not null && IsCacheFresh(now))
                 return Task.FromResult(_cached);
 
             if (_refreshOperation is null)
@@ -283,8 +283,8 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
         {
             if (!_disposed)
             {
+                _cachePublishedTimestamp = _timeProvider.GetTimestamp();
                 _cached = result;
-                _cacheExpiresAt = completedAt.AddSeconds(_options.ModelCatalogCacheSeconds);
             }
         }
 
@@ -436,6 +436,12 @@ public sealed class OpenAIModelCatalogService : IOpenAIModelCatalog, IDisposable
         {
             // A logging provider must never change refresh success, cache publication, or settlement cleanup.
         }
+    }
+
+    private bool IsCacheFresh(long nowTimestamp)
+    {
+        var elapsed = _timeProvider.GetElapsedTime(_cachePublishedTimestamp, nowTimestamp);
+        return elapsed >= TimeSpan.Zero && elapsed < _cacheLifetime;
     }
 
     private static void EnsurePositive(TimeSpan value, string parameterName)

@@ -107,7 +107,10 @@ internal static class GitCommandEnvironmentPolicy
                 environment["GIT_COMMITTER_EMAIL"] != "coding-agent@localhost.invalid")
                 return false;
 
-            return IsAuthorizedIndexPath(paths, indexPath);
+            // Ordinary `git commit` uses the worktree index and still needs a deterministic
+            // identity because the hardened environment deliberately hides ambient Git config.
+            // commit-tree operations supply a private temporary index and retain its custody check.
+            return indexPath is null || IsAuthorizedIndexPath(paths, indexPath);
         }
         catch (Exception exception) when (exception is
                    ArgumentException or

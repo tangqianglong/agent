@@ -84,6 +84,76 @@ public sealed class AgentChatCompletionProviderTests
     }
 
     [Fact]
+    public async Task KernelFactory_SequentialCompletionsDisposeRawResponsesAndReleaseSharedBufferBudget()
+    {
+        const int maximumResponseBodyBytes = 1024;
+        var budget = new OpenAIResponseBufferBudget(
+            capacityBytes: maximumResponseBodyBytes * 4L,
+            maximumWaiters: 4,
+            admissionTimeout: TimeSpan.FromMilliseconds(100));
+        var successHandler = new RecordingSuccessHandler();
+        var boundedHandler = new OpenAIResponseBodyLimitHandler(
+            successHandler,
+            maximumResponseBodyBytes,
+            budget);
+        var factory = new AgentKernelFactory(
+            new OpenAIOptions { ApiKey = "test-secret" },
+            NullLogger<OpenAICompatibilityHandler>.Instance,
+            () => boundedHandler);
+        var instance = factory.Create("test-model", "test-route");
+        using var transportLifetime = instance.TransportLifetime;
+        var context = instance.Context;
+        var history = new ChatHistory();
+        history.AddUserMessage("Return a short reply.");
+
+        for (var call = 0; call < 6; call++)
+        {
+            var response = await context.ChatCompletionService.GetChatMessageContentAsync(
+                history,
+                executionSettings: null,
+                context.Kernel,
+                CancellationToken.None);
+
+            Assert.Equal("ok", response.Content);
+            Assert.Equal(0, budget.ReservedBytes);
+        }
+
+        Assert.Equal(6, successHandler.CallCount);
+    }
+
+    [Fact]
+    public async Task KernelFactory_MalformedCompletionDisposesRawResponseAndReleasesSharedBufferBudget()
+    {
+        const int maximumResponseBodyBytes = 1024;
+        var budget = new OpenAIResponseBufferBudget(
+            capacityBytes: maximumResponseBodyBytes,
+            maximumWaiters: 1,
+            admissionTimeout: TimeSpan.FromMilliseconds(100));
+        var boundedHandler = new OpenAIResponseBodyLimitHandler(
+            new MalformedSuccessHandler(),
+            maximumResponseBodyBytes,
+            budget);
+        var factory = new AgentKernelFactory(
+            new OpenAIOptions { ApiKey = "test-secret" },
+            NullLogger<OpenAICompatibilityHandler>.Instance,
+            () => boundedHandler);
+        var instance = factory.Create("test-model", "test-route");
+        using var transportLifetime = instance.TransportLifetime;
+        var context = instance.Context;
+        var history = new ChatHistory();
+        history.AddUserMessage("Return a short reply.");
+
+        await Assert.ThrowsAnyAsync<Exception>(() =>
+            context.ChatCompletionService.GetChatMessageContentAsync(
+                history,
+                executionSettings: null,
+                context.Kernel,
+                CancellationToken.None));
+
+        Assert.Equal(0, budget.ReservedBytes);
+    }
+
+    [Fact]
     public async Task KernelFactory_ChatSdkRequestDeclaresExactNonChunkedContentLength()
     {
         var handler = new RequestCaptureSuccessHandler();
@@ -392,12 +462,16 @@ public sealed class AgentChatCompletionProviderTests
 
     private sealed class RecordingSuccessHandler : HttpMessageHandler
     {
+        private int _callCount;
+
         public Uri? LastRequestUri { get; private set; }
+        public int CallCount => Volatile.Read(ref _callCount);
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            Interlocked.Increment(ref _callCount);
             LastRequestUri = request.RequestUri;
             return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
             {
@@ -422,6 +496,17 @@ public sealed class AgentChatCompletionProviderTests
                     "application/json")
             });
         }
+    }
+
+    private sealed class MalformedSuccessHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{", Encoding.UTF8, "application/json")
+            });
     }
 
     private sealed class RequestCaptureSuccessHandler : HttpMessageHandler

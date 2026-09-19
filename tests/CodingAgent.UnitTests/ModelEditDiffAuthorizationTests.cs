@@ -83,12 +83,10 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
     [Theory, MemberData(nameof(DeferredDenials))]
     public async Task OrdinaryValidationFailure_CannotMaskLaterAuthorizationOrUnicodeDenial(int mode, int denial)
     {
-        var f = await OpenAsync(denial == 0 ? Sensitive(0) : "before", first: mode == 2 ? null : "before");
-        if (denial == 2)
-        {
-            await File.WriteAllBytesAsync(Path.Combine(f.Session.WorkingPath, Relative), [0xff]);
-            f.Session.ExpectedWorkspaceSnapshotSha256 = await new WorkspaceFingerprintProvider().ComputeAsync(f.Session.WorkingPath, CancellationToken.None);
-        }
+        var f = await OpenAsync(
+            denial == 0 ? Sensitive(0) : "before",
+            first: mode == 2 ? null : "before",
+            rawContent: denial == 2 ? [0xff] : null);
         var last = Edit(Relative, denial == 0 ? Sensitive(0) : "before", PatchOperation.Update);
         if (denial == 1) last.Replacement = Sensitive(1);
         var r = await CaptureAsync(f, () => ExecuteAsync(f, [.. InvalidEdits(First, mode), last]));
@@ -205,12 +203,7 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
     [Theory, InlineData(false), InlineData(true)]
     public async Task MalformedUnicode_RemainsFailClosed(bool replacement)
     {
-        var f = await OpenAsync("before");
-        if (!replacement)
-        {
-            await File.WriteAllBytesAsync(Path.Combine(f.Session.WorkingPath, Relative), [0xff]);
-            f.Session.ExpectedWorkspaceSnapshotSha256 = await new WorkspaceFingerprintProvider().ComputeAsync(f.Session.WorkingPath, CancellationToken.None);
-        }
+        var f = await OpenAsync("before", rawContent: replacement ? null : [0xff]);
         var edit = Edit(Relative, "before", PatchOperation.Update);
         if (replacement) edit.Replacement = "\ud800";
         var r = await CaptureAsync(f, () => ExecuteAsync(f, edit));
@@ -228,13 +221,20 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
     }
 
     private sealed record Fixture(string Source, DeveloperToolExecutor Executor, DeveloperToolSession Session, RecordingMutations Mutations);
-    private async Task<Fixture> OpenAsync(string? content, int indexMode = 0, string relative = Relative, string? first = null, Encoding? encoding = null)
+    private async Task<Fixture> OpenAsync(
+        string? content,
+        int indexMode = 0,
+        string relative = Relative,
+        string? first = null,
+        Encoding? encoding = null,
+        byte[]? rawContent = null)
     {
         var source = Path.Combine(root, "source"); Directory.CreateDirectory(source);
         var options = new AgentOptions { WorkspaceRoot = Path.Combine(root, "sessions"), MaxDeveloperObservationCharacters = 128, MaxIndexFileBytes = 4096 };
         if (indexMode != 0) await WriteAsync(source, relative, indexMode == 2 ? Sensitive(0) : "before", Encoding.UTF8);
         var index = await new ProjectIndexer(options).BuildIndexAsync(source, CancellationToken.None);
-        if (content is not null) await WriteAsync(source, relative, content, encoding ?? new UTF8Encoding(false));
+        if (rawContent is not null) await WriteBytesAsync(source, relative, rawContent);
+        else if (content is not null) await WriteAsync(source, relative, content, encoding ?? new UTF8Encoding(false));
         else if (indexMode != 0)
         {
             // Retain the owned index seed outside source rather than deleting it.
@@ -249,10 +249,13 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
         return new Fixture(source, executor, await executor.OpenAsync(context, CancellationToken.None), mutations);
     }
 
-    private static async Task WriteAsync(string folder, string relative, string content, Encoding encoding)
+    private static async Task WriteAsync(string folder, string relative, string content, Encoding encoding) =>
+        await WriteBytesAsync(folder, relative, [.. encoding.GetPreamble(), .. encoding.GetBytes(content)]);
+
+    private static async Task WriteBytesAsync(string folder, string relative, byte[] content)
     {
         var path = Path.Combine(folder, relative); Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        await File.WriteAllBytesAsync(path, [.. encoding.GetPreamble(), .. encoding.GetBytes(content)]);
+        await File.WriteAllBytesAsync(path, content);
     }
     private static Encoding Codec(int id) => id switch { 0 => new UTF8Encoding(false, true), 1 => new UTF8Encoding(true, true), 2 => new UnicodeEncoding(false, true, true), 3 => new UnicodeEncoding(true, true, true), 4 => new UTF32Encoding(false, true, true), _ => new UTF32Encoding(true, true, true) };
     private static TextEdit Edit(string path, string text, PatchOperation operation, string old = "before", string replacement = "after") => new() { FilePath = path, Operation = operation, ExpectedFileHash = Hash(text), OldText = old, Replacement = replacement, Reason = "owned fixture" };

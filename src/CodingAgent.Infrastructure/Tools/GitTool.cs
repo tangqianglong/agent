@@ -731,7 +731,9 @@ public sealed class GitTool : IGitTool
         await EnsureMutationAuthorityAsync(mutationLease, cancellationToken);
         pathKinds = CheckCommitPathKinds(projectPath, paths!, cancellationToken);
         if (pathKinds is not null) return pathKinds;
-        return await _shell.ExecuteAsync(CreateCommand(projectPath, commitArguments), cancellationToken);
+        return await _shell.ExecuteAsync(
+            CreateCommand(projectPath, commitArguments, CreateCommitIdentityEnvironment()),
+            cancellationToken);
     }
     public async Task<string?> GetRepositoryRootAsync(string projectPath, CancellationToken cancellationToken)
     {
@@ -892,7 +894,9 @@ public sealed class GitTool : IGitTool
     {
         if (string.IsNullOrWhiteSpace(commitSha) || commitSha.Any(ch => !Uri.IsHexDigit(ch)) || commitSha.Length is < 7 or > 64)
             return Task.FromResult(Rejected("Cherry-pick commit SHA 非法。"));
-        return _shell.ExecuteAsync(CreateCommand(repositoryRoot, ["cherry-pick", "-x", commitSha]), cancellationToken);
+        return _shell.ExecuteAsync(
+            CreateCommand(repositoryRoot, ["cherry-pick", "-x", commitSha], CreateCommitIdentityEnvironment()),
+            cancellationToken);
     }
 
     public Task<CommandResult> AbortCherryPickAsync(string repositoryRoot, CancellationToken cancellationToken) =>
@@ -1385,15 +1389,23 @@ public sealed class GitTool : IGitTool
             EnvironmentVariables: GitCommandEnvironmentPolicy.CreateEnvironment(environmentOverrides),
             ClearInheritedEnvironment: true);
 
-    private static IReadOnlyDictionary<string, string?> CreateTemporaryIndexEnvironment(string indexPath) =>
+    private static IReadOnlyDictionary<string, string?> CreateCommitIdentityEnvironment() =>
         new Dictionary<string, string?>(StringComparer.Ordinal)
         {
-            ["GIT_INDEX_FILE"] = indexPath,
             ["GIT_AUTHOR_NAME"] = "Coding Agent",
             ["GIT_AUTHOR_EMAIL"] = "coding-agent@localhost.invalid",
             ["GIT_COMMITTER_NAME"] = "Coding Agent",
             ["GIT_COMMITTER_EMAIL"] = "coding-agent@localhost.invalid"
         };
+
+    private static IReadOnlyDictionary<string, string?> CreateTemporaryIndexEnvironment(string indexPath)
+    {
+        var environment = new Dictionary<string, string?>(CreateCommitIdentityEnvironment(), StringComparer.Ordinal)
+        {
+            ["GIT_INDEX_FILE"] = indexPath
+        };
+        return environment;
+    }
 
     private static GitCommitObjectResult RejectedCommitObject(string error) => new()
     {

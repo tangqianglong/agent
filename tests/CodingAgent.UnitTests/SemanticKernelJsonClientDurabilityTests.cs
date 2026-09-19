@@ -351,6 +351,81 @@ public sealed partial class SemanticKernelJsonClientDurabilityTests
     }
 
     [Fact]
+    public async Task DurableDeveloperActionStructuredOutput_UnwrapsEnvelopeAndPersistsDirectCanonicalReplay()
+    {
+        var operation = TestOperation with
+        {
+            ActionKey = "developer-action/structured-envelope",
+            ResponseContractId = "developer-action"
+        };
+        const string raw = "{\"result\":{\"type\":\"readFile\",\"filePath\":\"src/Agent.cs\",\"reason\":\"inspect\"}}";
+        var store = new InMemoryLlmOperationStore();
+        var fixture = CreateFixture(store, ScriptedChatCompletionService.Returning(raw));
+
+        DeveloperAction result;
+        using (fixture.LeaseAccessor.Push(fixture.Lease))
+        {
+            result = await fixture.Client.CompleteAsync<DeveloperAction>(
+                operation,
+                AgentModelPurpose.Coding,
+                SystemPrompt,
+                UserPrompt,
+                CancellationToken.None);
+        }
+
+        var read = Assert.IsType<ReadFileAction>(result);
+        Assert.Equal("src/Agent.cs", read.FilePath);
+        Assert.Equal([true], fixture.Chat.StructuredOutputRequests);
+        Assert.DoesNotContain("\"result\"", store.Current.ParsedResponse, StringComparison.Ordinal);
+        Assert.Equal(CanonicalJsonV1.Serialize(result), store.Current.ParsedResponse);
+
+        using (fixture.LeaseAccessor.Push(fixture.Lease))
+        {
+            result = await fixture.Client.CompleteAsync<DeveloperAction>(
+                operation,
+                AgentModelPurpose.Coding,
+                SystemPrompt,
+                UserPrompt,
+                CancellationToken.None);
+        }
+
+        Assert.IsType<ReadFileAction>(result);
+        Assert.Equal(1, fixture.Chat.CallCount);
+    }
+
+    [Fact]
+    public async Task DurableDeveloperActionStructuredOutputRejection_FallsBackToDirectStrictJson()
+    {
+        var operation = TestOperation with
+        {
+            ActionKey = "developer-action/structured-fallback",
+            ResponseContractId = "developer-action"
+        };
+        var chat = new ScriptedChatCompletionService(
+            _ => Task.FromException<string>(StructuredOutputRejected()),
+            _ => Task.FromResult("{\"type\":\"getDiff\",\"reason\":\"inspect\"}"));
+        var store = new InMemoryLlmOperationStore();
+        var fixture = CreateFixture(store, chat, jsonRetryCount: 1);
+
+        DeveloperAction result;
+        using (fixture.LeaseAccessor.Push(fixture.Lease))
+        {
+            result = await fixture.Client.CompleteAsync<DeveloperAction>(
+                operation,
+                AgentModelPurpose.Coding,
+                SystemPrompt,
+                UserPrompt,
+                CancellationToken.None);
+        }
+
+        Assert.IsType<GetDiffAction>(result);
+        Assert.Equal([true, false], chat.StructuredOutputRequests);
+        Assert.Equal([true, false], store.AuthorizedAttempts.Select(static attempt => attempt.StructuredOutput).ToArray());
+        Assert.DoesNotContain("\"result\"", store.Current.ParsedResponse, StringComparison.Ordinal);
+        Assert.Equal(LlmOperationStatus.Verified, store.Current.Status);
+    }
+
+    [Fact]
     public async Task UnsupportedFrozenParserContract_IsRejectedBeforeRoutingOrProviderDispatch()
     {
         var store = new InMemoryLlmOperationStore();
@@ -433,6 +508,8 @@ public sealed partial class SemanticKernelJsonClientDurabilityTests
 
         Assert.Equal("plain", result.Value);
         Assert.Equal([true, false], chat.StructuredOutputRequests);
+        Assert.IsAssignableFrom<OpenAI.Chat.ChatResponseFormat>(chat.ResponseFormats[0]);
+        Assert.Null(chat.ResponseFormats[1]);
         Assert.Equal([true, false], store.AuthorizedAttempts.Select(item => item.StructuredOutput).ToArray());
         Assert.Equal(2, store.AuthorizeCalls);
         Assert.Equal(1, store.RecordDefinitiveFailureCalls);
@@ -2472,6 +2549,7 @@ public sealed partial class SemanticKernelJsonClientDurabilityTests
         private readonly object _sync = new();
         private readonly Queue<Func<CancellationToken, Task<ScriptedCompletion>>> _responses;
         private readonly List<bool> _structuredOutputRequests = [];
+        private readonly List<object?> _responseFormats = [];
         private readonly List<int?> _maxTokenRequests = [];
         private int _callCount;
 
@@ -2521,6 +2599,13 @@ public sealed partial class SemanticKernelJsonClientDurabilityTests
                 lock (_sync) return _structuredOutputRequests.ToArray();
             }
         }
+        public object?[] ResponseFormats
+        {
+            get
+            {
+                lock (_sync) return _responseFormats.ToArray();
+            }
+        }
         public int?[] MaxTokenRequests
         {
             get
@@ -2543,6 +2628,7 @@ public sealed partial class SemanticKernelJsonClientDurabilityTests
                 response = _responses.Dequeue();
                 var openAISettings = executionSettings as OpenAIPromptExecutionSettings;
                 _structuredOutputRequests.Add(openAISettings?.ResponseFormat is not null);
+                _responseFormats.Add(openAISettings?.ResponseFormat);
                 _maxTokenRequests.Add(openAISettings?.MaxTokens);
             }
 

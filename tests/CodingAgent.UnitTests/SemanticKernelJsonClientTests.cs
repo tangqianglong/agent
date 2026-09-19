@@ -1,3 +1,4 @@
+using System.ClientModel.Primitives;
 using System.Text.Json;
 using CodingAgent.Application.ActionJournal;
 using CodingAgent.Application.Configuration;
@@ -42,6 +43,140 @@ public sealed class SemanticKernelJsonClientTests
         Assert.Equal(AgentModelPurpose.General, provider.LastRequest?.Purpose);
         Assert.Equal(1, chat.CallCount);
         Assert.Equal([1_234], chat.MaxTokenRequests);
+        Assert.Equal([0.1], chat.Temperatures);
+        var responseFormat = Assert.IsAssignableFrom<OpenAI.Chat.ChatResponseFormat>(Assert.Single(chat.ResponseFormats));
+        using var responseFormatDocument = JsonDocument.Parse(
+            ModelReaderWriter.Write(responseFormat, ModelReaderWriterOptions.Json));
+        Assert.Equal("json_schema", responseFormatDocument.RootElement.GetProperty("type").GetString());
+        var responseFormatContract = responseFormatDocument.RootElement.GetProperty("json_schema");
+        Assert.True(responseFormatContract.GetProperty("strict").GetBoolean());
+        var responseSchema = responseFormatContract.GetProperty("schema");
+        Assert.True(responseSchema.GetProperty("properties").TryGetProperty("value", out _));
+        Assert.False(responseSchema.GetProperty("properties").TryGetProperty("Value", out _));
+    }
+
+    [Fact]
+    public async Task CompleteAsync_OmitsTemperatureForCodexAutoReviewModel()
+    {
+        var chat = new StubChatCompletionService("{\"value\":\"ok\"}");
+        var provider = new StubChatCompletionProvider(new AgentChatCompletionContext(
+            "CoDeX-AuTo-ReViEw",
+            "review-model",
+            Kernel.CreateBuilder().Build(),
+            chat));
+        var client = new SemanticKernelJsonClient(
+            provider,
+            new OpenAIOptions
+            {
+                ApiKey = "test-secret",
+                ModelId = "legacy-fixed-model",
+                JsonRetryCount = 0,
+                MaxOutputTokensPerCall = 1_234
+            },
+            new AgentOptions(),
+            new AgentExecutionBudget(),
+            NullLogger<SemanticKernelJsonClient>.Instance);
+
+        var result = await client.CompleteAsync<TestReply>("system", "user", CancellationToken.None);
+
+        Assert.Equal("ok", result.Value);
+        Assert.Null(Assert.Single(chat.Temperatures));
+        Assert.NotNull(Assert.Single(chat.ResponseFormats));
+    }
+
+    [Fact]
+    public void CreateCanonicalStructuredOutputSchema_UsesClosedCamelCaseTaskPlanContract()
+    {
+        var schema = SemanticKernelJsonClient.CreateCanonicalStructuredOutputSchema(typeof(TaskPlan));
+        var propertyNames = CollectSchemaPropertyNames(schema);
+
+        Assert.Contains("goal", propertyNames);
+        Assert.Contains("summary", propertyNames);
+        Assert.Contains("rootPath", propertyNames);
+        Assert.Contains("requiredRole", propertyNames);
+        Assert.Contains("acceptanceCriteria", propertyNames);
+        Assert.DoesNotContain("Goal", propertyNames);
+        Assert.DoesNotContain("RootPath", propertyNames);
+        Assert.DoesNotContain("RequiredRole", propertyNames);
+        Assert.DoesNotContain(propertyNames, static name => name.Length > 0 && char.IsUpper(name[0]));
+        AssertObjectSchemasAreClosedAndRequired(schema);
+    }
+
+    [Fact]
+    public void CreateCanonicalStructuredOutputSchema_EnvelopesPolymorphicDeveloperActionAndUsesStrictEnumSchema()
+    {
+        var schema = SemanticKernelJsonClient.CreateCanonicalStructuredOutputSchema(typeof(DeveloperAction));
+
+        Assert.Equal("object", schema.GetProperty("type").GetString());
+        Assert.False(schema.TryGetProperty("anyOf", out _));
+        var properties = schema.GetProperty("properties");
+        Assert.Equal(["result"], properties.EnumerateObject().Select(static property => property.Name).ToArray());
+        Assert.Equal(["result"], schema.GetProperty("required").EnumerateArray()
+            .Select(static item => item.GetString()!).ToArray());
+        Assert.Equal(JsonValueKind.False, schema.GetProperty("additionalProperties").ValueKind);
+
+        var resultSchema = properties.GetProperty("result");
+        Assert.Equal(["anyOf"], resultSchema.EnumerateObject()
+            .Select(static property => property.Name).ToArray());
+        Assert.True(resultSchema.TryGetProperty("anyOf", out var alternatives));
+        Assert.NotEmpty(alternatives.EnumerateArray());
+        var discriminatorValues = alternatives.EnumerateArray()
+            .Select(static alternative =>
+            {
+                Assert.Equal("object", alternative.GetProperty("type").GetString());
+                var discriminator = alternative.GetProperty("properties").GetProperty("type");
+                Assert.Equal("string", discriminator.GetProperty("type").GetString());
+                Assert.Equal(JsonValueKind.String, discriminator.GetProperty("const").ValueKind);
+                return discriminator.GetProperty("const").GetString()!;
+            })
+            .ToArray();
+        Assert.Equal(
+            alternatives.GetArrayLength(),
+            discriminatorValues.Distinct(StringComparer.Ordinal).Count());
+        var operationSchema = Assert.Single(CollectSchemaProperties(schema, "operation"));
+        Assert.Equal("string", operationSchema.GetProperty("type").GetString());
+        Assert.Equal(
+            ["Create", "Update", "Delete"],
+            operationSchema.GetProperty("enum").EnumerateArray()
+                .Select(static item => item.GetString()!).ToArray());
+        AssertObjectSchemasAreClosedAndRequired(schema);
+    }
+
+    [Fact]
+    public void CreateCanonicalStructuredOutputSchema_LeavesNonPolymorphicContractDirect()
+    {
+        var schema = SemanticKernelJsonClient.CreateCanonicalStructuredOutputSchema(typeof(TestReply));
+
+        Assert.True(schema.GetProperty("properties").TryGetProperty("value", out _));
+        Assert.False(schema.GetProperty("properties").TryGetProperty("result", out _));
+        Assert.False(schema.TryGetProperty("anyOf", out _));
+        Assert.Equal(
+            "ok",
+            SemanticKernelJsonClient.DeserializeStructuredOutputResponse<TestReply>("{\"value\":\"ok\"}").Value);
+        AssertStructuredJsonRejected<TestReply>("{\"result\":{\"value\":\"ok\"}}");
+    }
+
+    [Fact]
+    public void DeserializeStructuredOutputResponse_UnwrapsPolymorphicDeveloperAction()
+    {
+        const string response = "{\"result\":{\"type\":\"applyTextEdits\",\"reason\":\"edit\",\"edits\":[{\"filePath\":\"src/A.cs\",\"operation\":\"Update\",\"replacement\":\"x\",\"reason\":\"edit\"}]}}";
+
+        var action = SemanticKernelJsonClient.DeserializeStructuredOutputResponse<DeveloperAction>(response);
+
+        var edit = Assert.Single(Assert.IsType<ApplyTextEditsAction>(action).Edits);
+        Assert.Equal("src/A.cs", edit.FilePath);
+        Assert.Equal(PatchOperation.Update, edit.Operation);
+    }
+
+    [Theory]
+    [InlineData("{}")]
+    [InlineData("{\"result\":{\"type\":\"getDiff\",\"reason\":\"inspect\"},\"extra\":true}")]
+    [InlineData("{\"result\":{\"type\":\"unknown\",\"reason\":\"inspect\"}}")]
+    [InlineData("{\"result\":{\"type\":\"applyTextEdits\",\"reason\":\"edit\",\"edits\":[{\"filePath\":\"src/A.cs\",\"operation\":\"update\",\"replacement\":\"x\",\"reason\":\"edit\"}]}}")]
+    [InlineData("{\"type\":\"getDiff\",\"reason\":\"inspect\"}")]
+    public void DeserializeStructuredOutputResponse_RejectsMalformedPolymorphicEnvelope(string response)
+    {
+        AssertStructuredJsonRejected<DeveloperAction>(response);
     }
 
     [Fact]
@@ -449,6 +584,97 @@ public sealed class SemanticKernelJsonClientTests
         Assert.Equal(canonical, CanonicalJsonV1.Serialize(actual));
     }
 
+    private static HashSet<string> CollectSchemaPropertyNames(JsonElement schema)
+    {
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        Visit(schema);
+        return names;
+
+        void Visit(JsonElement element)
+        {
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                if (element.TryGetProperty("properties", out var properties) &&
+                    properties.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var property in properties.EnumerateObject())
+                        names.Add(property.Name);
+                }
+
+                foreach (var property in element.EnumerateObject())
+                    Visit(property.Value);
+            }
+            else if (element.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in element.EnumerateArray())
+                    Visit(item);
+            }
+        }
+    }
+
+    private static List<JsonElement> CollectSchemaProperties(JsonElement schema, string propertyName)
+    {
+        var values = new List<JsonElement>();
+        Visit(schema);
+        return values;
+
+        void Visit(JsonElement element)
+        {
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                if (element.TryGetProperty("properties", out var properties) &&
+                    properties.ValueKind == JsonValueKind.Object &&
+                    properties.TryGetProperty(propertyName, out var propertySchema))
+                    values.Add(propertySchema.Clone());
+
+                foreach (var property in element.EnumerateObject())
+                    Visit(property.Value);
+            }
+            else if (element.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in element.EnumerateArray())
+                    Visit(item);
+            }
+        }
+    }
+
+    private static void AssertObjectSchemasAreClosedAndRequired(JsonElement schema)
+    {
+        Visit(schema);
+
+        static void Visit(JsonElement element)
+        {
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                if (element.TryGetProperty("properties", out var properties) &&
+                    properties.ValueKind == JsonValueKind.Object)
+                {
+                    Assert.True(
+                        element.TryGetProperty("additionalProperties", out var additionalProperties),
+                        $"Object schema is missing additionalProperties=false: {element.GetRawText()}");
+                    Assert.Equal(JsonValueKind.False, additionalProperties.ValueKind);
+                    Assert.True(
+                        element.TryGetProperty("required", out var required) &&
+                        required.ValueKind == JsonValueKind.Array,
+                        $"Object schema is missing a required array: {element.GetRawText()}");
+                    var requiredNames = required.EnumerateArray()
+                        .Select(static item => item.GetString())
+                        .ToHashSet(StringComparer.Ordinal);
+                    foreach (var property in properties.EnumerateObject())
+                        Assert.Contains(property.Name, requiredNames);
+                }
+
+                foreach (var property in element.EnumerateObject())
+                    Visit(property.Value);
+            }
+            else if (element.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in element.EnumerateArray())
+                    Visit(item);
+            }
+        }
+    }
+
     private static void AssertStrictJsonRejected<T>(string response)
     {
         var exception = Record.Exception(() => SemanticKernelJsonClient.DeserializeJsonResponse<T>(response));
@@ -457,6 +683,18 @@ public sealed class SemanticKernelJsonClientTests
         Assert.True(
             exception is JsonException or NotSupportedException,
             $"Expected strict JSON rejection, got {exception.GetType().FullName}: {exception.Message}");
+    }
+
+
+    private static void AssertStructuredJsonRejected<T>(string response)
+    {
+        var exception = Record.Exception(() =>
+            SemanticKernelJsonClient.DeserializeStructuredOutputResponse<T>(response));
+
+        Assert.NotNull(exception);
+        Assert.True(
+            exception is JsonException or NotSupportedException,
+            $"Expected strict structured JSON rejection, got {exception.GetType().FullName}: {exception.Message}");
     }
 
     private sealed record TestReply(string Value);
@@ -564,11 +802,15 @@ public sealed class SemanticKernelJsonClientTests
     private sealed class StubChatCompletionService(string response) : IChatCompletionService
     {
         private readonly List<int?> _maxTokenRequests = [];
+        private readonly List<double?> _temperatures = [];
+        private readonly List<object?> _responseFormats = [];
 
         public IReadOnlyDictionary<string, object?> Attributes { get; } =
             new Dictionary<string, object?> { ["ModelId"] = "gpt-5.3-codex" };
         public int CallCount { get; private set; }
         public int?[] MaxTokenRequests => _maxTokenRequests.ToArray();
+        public double?[] Temperatures => _temperatures.ToArray();
+        public object?[] ResponseFormats => _responseFormats.ToArray();
 
         public Task<IReadOnlyList<ChatMessageContent>> GetChatMessageContentsAsync(
             ChatHistory chatHistory,
@@ -577,7 +819,10 @@ public sealed class SemanticKernelJsonClientTests
             CancellationToken cancellationToken = default)
         {
             CallCount++;
-            _maxTokenRequests.Add((executionSettings as OpenAIPromptExecutionSettings)?.MaxTokens);
+            var openAISettings = executionSettings as OpenAIPromptExecutionSettings;
+            _maxTokenRequests.Add(openAISettings?.MaxTokens);
+            _temperatures.Add(openAISettings?.Temperature);
+            _responseFormats.Add(openAISettings?.ResponseFormat);
             var usage = OpenAI.Chat.OpenAIChatModelFactory.ChatTokenUsage(
                 outputTokenCount: 3,
                 inputTokenCount: 5,

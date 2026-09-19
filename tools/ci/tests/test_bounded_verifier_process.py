@@ -234,9 +234,12 @@ class RealOwnedProcessTests(unittest.TestCase):
         # The fixture descendant is self-terminating. No PID discovery/termination
         # is used; production containment of descendants is explicitly not claimed.
         code = inherited_pipe_fixture.command(self.root)
+        start = time.monotonic()
         with self.assertRaises(gate.BoundedProcessError):
-            self.run_child(code, timeout=0.5)
+            self.run_child(code, timeout=2.0)
+        self.assertLess(time.monotonic() - start, 5)
         self.assert_reaped()
+        self.assertEqual((self.root / "descendant-started").read_bytes(), b"started")
         self.assertFalse((self.root / "descendant-finished").exists())
         deadline = time.monotonic() + 6
         while not (self.root / "descendant-finished").exists() and time.monotonic() < deadline:

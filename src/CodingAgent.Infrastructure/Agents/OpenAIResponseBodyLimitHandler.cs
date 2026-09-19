@@ -154,6 +154,32 @@ internal sealed class OpenAIResponseBodyLimitContent : HttpContent
     protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) =>
         SerializeToStreamAsync(stream, context, CancellationToken.None);
 
+    protected override Stream CreateContentReadStream(CancellationToken cancellationToken) =>
+        CreateContentReadStreamAsync(cancellationToken).GetAwaiter().GetResult();
+
+    protected override Task<Stream> CreateContentReadStreamAsync() =>
+        CreateContentReadStreamAsync(CancellationToken.None);
+
+    protected override async Task<Stream> CreateContentReadStreamAsync(
+        CancellationToken cancellationToken)
+    {
+        var initialCapacity = Headers.ContentLength is long declaredLength
+            ? checked((int)Math.Min(declaredLength, _maximumResponseBodyBytes))
+            : 0;
+        var buffer = initialCapacity > 0 ? new MemoryStream(initialCapacity) : new MemoryStream();
+        try
+        {
+            await SerializeToStreamAsync(buffer, context: null, cancellationToken).ConfigureAwait(false);
+            buffer.Position = 0;
+            return new OpenAIResponseBodyLimitReadStream(buffer, this);
+        }
+        catch
+        {
+            OpenAIResponseBodyLimitReadStream.ClearAndDispose(buffer);
+            throw;
+        }
+    }
+
     protected override async Task SerializeToStreamAsync(
         Stream stream,
         TransportContext? context,
@@ -324,6 +350,92 @@ internal sealed class OpenAIResponseBodyLimitContent : HttpContent
     {
         if (Interlocked.Exchange(ref _rejectionRecorded, 1) == 0)
             OpenAIResponseBodyLimitTelemetry.RecordBoundedCopyRejection();
+    }
+}
+
+internal sealed class OpenAIResponseBodyLimitReadStream : Stream
+{
+    private readonly MemoryStream _buffer;
+    private readonly OpenAIResponseBodyLimitContent _owner;
+    private int _disposed;
+
+    public OpenAIResponseBodyLimitReadStream(
+        MemoryStream buffer,
+        OpenAIResponseBodyLimitContent owner)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        ArgumentNullException.ThrowIfNull(owner);
+        _buffer = buffer;
+        _owner = owner;
+    }
+
+    public override bool CanRead => _buffer.CanRead;
+    public override bool CanSeek => _buffer.CanSeek;
+    public override bool CanWrite => false;
+    public override long Length => _buffer.Length;
+    public override long Position
+    {
+        get => _buffer.Position;
+        set => _buffer.Position = value;
+    }
+
+    public override void Flush() => _buffer.Flush();
+    public override int Read(byte[] buffer, int offset, int count) =>
+        _buffer.Read(buffer, offset, count);
+    public override int Read(Span<byte> buffer) => _buffer.Read(buffer);
+    public override int ReadByte() => _buffer.ReadByte();
+    public override Task<int> ReadAsync(
+        byte[] buffer,
+        int offset,
+        int count,
+        CancellationToken cancellationToken) =>
+        _buffer.ReadAsync(buffer, offset, count, cancellationToken);
+    public override ValueTask<int> ReadAsync(
+        Memory<byte> buffer,
+        CancellationToken cancellationToken = default) =>
+        _buffer.ReadAsync(buffer, cancellationToken);
+    public override long Seek(long offset, SeekOrigin origin) => _buffer.Seek(offset, origin);
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+    protected override void Dispose(bool disposing)
+    {
+        if (!disposing || Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            base.Dispose(disposing);
+            return;
+        }
+
+        try
+        {
+            ClearAndDispose(_buffer);
+        }
+        finally
+        {
+            try
+            {
+                // EOF alone does not release process-wide capacity. The SDK/raw-response owner must
+                // dispose this stream after typed materialization, which then settles content ownership.
+                _owner.Dispose();
+            }
+            finally
+            {
+                base.Dispose(true);
+            }
+        }
+    }
+
+    internal static void ClearAndDispose(MemoryStream buffer)
+    {
+        try
+        {
+            if (buffer.TryGetBuffer(out var segment) && segment.Array is not null)
+                CryptographicOperations.ZeroMemory(segment.Array);
+        }
+        finally
+        {
+            buffer.Dispose();
+        }
     }
 }
 

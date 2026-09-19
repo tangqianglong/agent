@@ -31,6 +31,9 @@ public sealed class GitToolTests
                 commit.Arguments));
 
         Assert.All(shell.Commands, AssertSafeGitEnvironment);
+        AssertNoCommitIdentity(shell.Commands[0]);
+        AssertNoCommitIdentity(shell.Commands[1]);
+        AssertCommitIdentity(shell.Commands[2]);
     }
 
     [Fact]
@@ -428,6 +431,7 @@ public sealed class GitToolTests
         var command = Assert.Single(shell.Commands);
         Assert.Equal(["cherry-pick", "-x", commitSha], command.Arguments);
         AssertSafeGitEnvironment(command);
+        AssertCommitIdentity(command);
     }
 
     [Fact]
@@ -528,6 +532,25 @@ public sealed class GitToolTests
         Assert.Empty(result);
         var command = Assert.Single(shell.Commands);
         Assert.Contains("--no-renames", command.Arguments);
+    }
+
+    private static void AssertCommitIdentity(ShellCommand command)
+    {
+        var environment = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string?>>(command.EnvironmentVariables);
+        Assert.Equal("Coding Agent", environment["GIT_AUTHOR_NAME"]);
+        Assert.Equal("coding-agent@localhost.invalid", environment["GIT_AUTHOR_EMAIL"]);
+        Assert.Equal("Coding Agent", environment["GIT_COMMITTER_NAME"]);
+        Assert.Equal("coding-agent@localhost.invalid", environment["GIT_COMMITTER_EMAIL"]);
+        Assert.Null(environment["GIT_INDEX_FILE"]);
+    }
+
+    private static void AssertNoCommitIdentity(ShellCommand command)
+    {
+        var environment = Assert.IsAssignableFrom<IReadOnlyDictionary<string, string?>>(command.EnvironmentVariables);
+        Assert.DoesNotContain("GIT_AUTHOR_NAME", environment.Keys);
+        Assert.DoesNotContain("GIT_AUTHOR_EMAIL", environment.Keys);
+        Assert.DoesNotContain("GIT_COMMITTER_NAME", environment.Keys);
+        Assert.DoesNotContain("GIT_COMMITTER_EMAIL", environment.Keys);
     }
 
     private static void AssertSafeGitEnvironment(ShellCommand command)
