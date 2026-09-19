@@ -49,6 +49,17 @@ public sealed class TodoService
         }
     }
 
+    public IReadOnlyList<TodoItem> GetByCompletionStatus(bool isCompleted)
+    {
+        lock (_syncRoot)
+        {
+            return _items
+                .Where(item => item.IsCompleted == isCompleted)
+                .Select(item => item with { })
+                .ToArray();
+        }
+    }
+
     public bool Complete(Guid id)
     {
         lock (_syncRoot)
@@ -87,9 +98,4 @@ public sealed class TodoService
         return false;
     }
 
-    // Architectural review note for the follow-up implementation step:
-    // - Add exactly one new public member: bool Delete(Guid id)
-    // - Return true only when an existing item with the matching Id is removed; otherwise return false
-    // - Keep the implementation local to TodoService, under the existing lock and against the existing _items list
-    // - Preserve the current service shape and behavior of Add, GetAll, and Complete without introducing new dependencies or refactors
 }

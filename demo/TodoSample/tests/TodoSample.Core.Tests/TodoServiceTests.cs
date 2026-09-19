@@ -127,6 +127,87 @@ public class TodoServiceTests
     }
 
     [Fact]
+    public void GetByCompletionStatus_ForIncompleteItems_ReturnsMatchesInInsertionOrder()
+    {
+        var service = new TodoService();
+        var firstIncomplete = service.Add("First incomplete");
+        var completed = service.Add("Completed");
+        var secondIncomplete = service.Add("Second incomplete");
+        Assert.True(service.Complete(completed.Id));
+
+        var results = service.GetByCompletionStatus(false);
+
+        Assert.Equal(2, results.Count);
+        Assert.Equal(firstIncomplete.Id, results[0].Id);
+        Assert.Equal(firstIncomplete.Title, results[0].Title);
+        Assert.False(results[0].IsCompleted);
+        Assert.Equal(secondIncomplete.Id, results[1].Id);
+        Assert.Equal(secondIncomplete.Title, results[1].Title);
+        Assert.False(results[1].IsCompleted);
+    }
+
+    [Fact]
+    public void GetByCompletionStatus_ForCompletedItems_ReturnsMatchesInInsertionOrder()
+    {
+        var service = new TodoService();
+        var firstCompleted = service.Add("First completed");
+        service.Add("Incomplete");
+        var secondCompleted = service.Add("Second completed");
+        Assert.True(service.Complete(firstCompleted.Id));
+        Assert.True(service.Complete(secondCompleted.Id));
+
+        var results = service.GetByCompletionStatus(true);
+
+        Assert.Equal(2, results.Count);
+        Assert.Equal(firstCompleted.Id, results[0].Id);
+        Assert.Equal(firstCompleted.Title, results[0].Title);
+        Assert.True(results[0].IsCompleted);
+        Assert.Equal(secondCompleted.Id, results[1].Id);
+        Assert.Equal(secondCompleted.Title, results[1].Title);
+        Assert.True(results[1].IsCompleted);
+    }
+
+    [Fact]
+    public void GetByCompletionStatus_WithNoMatchingItems_ReturnsEmptyResult()
+    {
+        var service = new TodoService();
+        service.Add("Incomplete item");
+
+        var results = service.GetByCompletionStatus(true);
+
+        Assert.Empty(results);
+    }
+
+    [Fact]
+    public void GetByCompletionStatus_ReturnsStableSnapshotAfterCompleteDeleteAndAdd()
+    {
+        var service = new TodoService();
+        var itemToComplete = service.Add("Complete after query");
+        var itemToDelete = service.Add("Delete after query");
+
+        var snapshot = service.GetByCompletionStatus(false);
+
+        Assert.True(service.Complete(itemToComplete.Id));
+        Assert.True(service.Delete(itemToDelete.Id));
+        var addedItem = service.Add("Add after query");
+        var current = service.GetAll();
+        var currentCompletedItem = Assert.Single(current, item => item.Id == itemToComplete.Id);
+        Assert.True(currentCompletedItem.IsCompleted);
+        Assert.DoesNotContain(current, item => item.Id == itemToDelete.Id);
+        Assert.Contains(current, item => item.Id == addedItem.Id);
+
+        Assert.Equal(2, snapshot.Count);
+        Assert.Equal(itemToComplete.Id, snapshot[0].Id);
+        Assert.Equal(itemToComplete.Title, snapshot[0].Title);
+        Assert.False(snapshot[0].IsCompleted);
+        Assert.Equal(itemToComplete.CreatedAtUtc, snapshot[0].CreatedAtUtc);
+        Assert.Equal(itemToDelete.Id, snapshot[1].Id);
+        Assert.Equal(itemToDelete.Title, snapshot[1].Title);
+        Assert.False(snapshot[1].IsCompleted);
+        Assert.Equal(itemToDelete.CreatedAtUtc, snapshot[1].CreatedAtUtc);
+    }
+
+    [Fact]
     public void Complete_WithExistingId_ReturnsTrueAndMarksItemCompleted()
     {
         var service = new TodoService();
