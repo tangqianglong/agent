@@ -291,6 +291,7 @@ public sealed class SqlServerDurableOperationStoreTests(SqlServerAgentJobStoreDa
         await ExecuteAsync(connectionString, $"""
             UPDATE agent.AgentActionOperations
             SET CommandExecutionContractSchemaVersion = 1,
+                CommandEnvironmentDescriptorContractId = N'{DurableCommandExecutionContractProtocol.LegacyDockerEnvironmentDescriptorContractId}',
                 CommandTargetEnvironmentSchemaVersion = NULL,
                 CommandTargetEnvironmentDescriptorContractId = NULL,
                 CommandTargetEnvironmentSha256 = NULL,
@@ -331,6 +332,7 @@ public sealed class SqlServerDurableOperationStoreTests(SqlServerAgentJobStoreDa
         await ExecuteAsync(connectionString, $"""
             UPDATE agent.AgentActionOperations
             SET CommandExecutionContractSchemaVersion = 3,
+                CommandEnvironmentDescriptorContractId = N'{DurableCommandExecutionContractProtocol.PreviousDockerEnvironmentDescriptorContractId}',
                 CommandTargetEnvironmentSchemaVersion = 1,
                 CommandTargetEnvironmentDescriptorContractId = N'command-target-environment/v1'
             WHERE OperationId IN ('{active.OperationId}', '{terminal.OperationId}');
