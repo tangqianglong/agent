@@ -2708,76 +2708,48 @@ public sealed class SqlServerLlmOperationStore(string connectionString) : ILlmOp
             throw Integrity(operation, $"contains an invalid {field} SHA-256 value");
     }
 
-    private static void ValidateRequiredLength(string value, int maximumLength, string parameterName)
-    {
-        ArgumentNullException.ThrowIfNull(value, parameterName);
-        if (string.IsNullOrWhiteSpace(value))
-            throw new ArgumentException("The value cannot be empty or whitespace.", parameterName);
-        if (value.Length > maximumLength)
-            throw new ArgumentOutOfRangeException(
-                parameterName,
-                $"The value cannot exceed {maximumLength} UTF-16 code units.");
-        if (!DurableLlmPayloadLimits.IsWellFormedUtf16(value))
-            throw new ArgumentException("The value contains malformed UTF-16.", parameterName);
-    }
+    private static void ValidateRequiredLength(string value, int maximumLength, string parameterName) =>
+        DurableLlmControlTextContract.ValidateRequired(value, maximumLength, parameterName);
 
-    private static void ValidateIdentityComponent(string value, int maximumLength, string parameterName)
-    {
-        ValidateRequiredLength(value, maximumLength, parameterName);
-        var normalized = value
-            .Replace("\r\n", "\n", StringComparison.Ordinal)
-            .Replace('\r', '\n')
-            .Normalize(NormalizationForm.FormC);
-        if (normalized.Contains('\n'))
-            throw new ArgumentException("A durable LLM identity component cannot contain line breaks.", parameterName);
-        if (!string.Equals(value, normalized, StringComparison.Ordinal))
-            throw new ArgumentException("A durable LLM identity component must already be NFC normalized.", parameterName);
-    }
+    private static void ValidateIdentityComponent(string value, int maximumLength, string parameterName) =>
+        DurableLlmControlTextContract.ValidateIdentity(value, maximumLength, parameterName);
 
     private static void ValidatePersistedOperationFields(PersistedOperation operation)
     {
-        try
-        {
-            ValidateIdentityComponent(operation.NodeKey, MaximumLogicalKeyLength, nameof(operation.NodeKey));
-            ValidateIdentityComponent(operation.ActionKey, MaximumLogicalKeyLength, nameof(operation.ActionKey));
-            ValidateIdentityComponent(operation.ActionType, MaximumActionTypeLength, nameof(operation.ActionType));
-            ValidateRequiredLength(operation.HandlerVersion, MaximumVersionLength, nameof(operation.HandlerVersion));
-            ValidateRequiredLength(operation.ResponseContractId, MaximumContractIdLength, nameof(operation.ResponseContractId));
-            ValidateRequiredLength(operation.ParserVersion, MaximumVersionLength, nameof(operation.ParserVersion));
-            ValidateRequiredLength(operation.ValidatorVersion, MaximumVersionLength, nameof(operation.ValidatorVersion));
-            ValidateRequiredLength(operation.RouteModelId, MaximumModelIdLength, nameof(operation.RouteModelId));
-        }
-        catch (ArgumentException exception)
-        {
-            throw Integrity(operation, "contains an invalid frozen logical contract field", exception);
-        }
+        DurableLlmControlTextContract.ValidatePersistedIdentity(
+            operation.OperationId, operation.NodeKey, MaximumLogicalKeyLength, nameof(operation.NodeKey));
+        DurableLlmControlTextContract.ValidatePersistedIdentity(
+            operation.OperationId, operation.ActionKey, MaximumLogicalKeyLength, nameof(operation.ActionKey));
+        DurableLlmControlTextContract.ValidatePersistedIdentity(
+            operation.OperationId, operation.ActionType, MaximumActionTypeLength, nameof(operation.ActionType));
+        DurableLlmControlTextContract.ValidatePersistedRequired(
+            operation.OperationId, operation.HandlerVersion, MaximumVersionLength, nameof(operation.HandlerVersion));
+        DurableLlmControlTextContract.ValidatePersistedRequired(
+            operation.OperationId, operation.ResponseContractId, MaximumContractIdLength,
+            nameof(operation.ResponseContractId));
+        DurableLlmControlTextContract.ValidatePersistedRequired(
+            operation.OperationId, operation.ParserVersion, MaximumVersionLength, nameof(operation.ParserVersion));
+        DurableLlmControlTextContract.ValidatePersistedRequired(
+            operation.OperationId, operation.ValidatorVersion, MaximumVersionLength, nameof(operation.ValidatorVersion));
+        DurableLlmControlTextContract.ValidatePersistedRequired(
+            operation.OperationId, operation.RouteModelId, MaximumModelIdLength, nameof(operation.RouteModelId));
     }
 
     private static void ValidatePersistedRequiredText(
         PersistedOperation operation,
         string value,
         int maximumLength,
-        string field)
-    {
-        try
-        {
-            ValidateRequiredLength(value, maximumLength, field);
-        }
-        catch (ArgumentException exception)
-        {
-            throw Integrity(operation, $"contains invalid {field} text", exception);
-        }
-    }
+        string field) =>
+        DurableLlmControlTextContract.ValidatePersistedRequired(
+            operation.OperationId, value, maximumLength, field);
 
     private static void ValidatePersistedOptionalText(
         PersistedOperation operation,
         string? value,
         int maximumLength,
-        string field)
-    {
-        if (value is null) return;
-        ValidatePersistedRequiredText(operation, value, maximumLength, field);
-    }
+        string field) =>
+        DurableLlmControlTextContract.ValidatePersistedOptional(
+            operation.OperationId, value, maximumLength, field);
 
     private static string ComputeHash(string value) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
