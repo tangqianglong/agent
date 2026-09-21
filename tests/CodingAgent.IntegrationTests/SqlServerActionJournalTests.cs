@@ -1751,6 +1751,90 @@ public sealed class SqlServerActionJournalTests(SqlServerAgentJobStoreDatabase d
             repository.PrepareNodeExecutionAsync(lease, node));
     }
 
+    [Theory]
+    [InlineData(0xd800)]
+    [InlineData(0xdc00)]
+    public void PersistedControlTextBoundary_RejectsMalformedRequiredAndOptionalTextWithoutDisclosure(
+        int malformedCodeUnit)
+    {
+        var malformed = new string((char)malformedCodeUnit, 1);
+        var operationId = Guid.Parse("6e94f7f1-2ec4-4613-9478-4d6910d747f7");
+        var entity = $"action operation {operationId}";
+        var field = nameof(ActionOperationDefinition.HandlerVersion);
+
+        var required = Assert.Throws<ActionJournalIntegrityException>(() =>
+            SqlServerActionJournalRepository.ValidatePersistedRequiredText(
+                malformed, 64, entity, field));
+        var optional = Assert.Throws<ActionJournalIntegrityException>(() =>
+            SqlServerActionJournalRepository.ValidatePersistedOptionalText(
+                malformed, 64, entity, field));
+
+        foreach (var exception in new[] { required, optional })
+        {
+            Assert.Contains(operationId.ToString(), exception.Message, StringComparison.Ordinal);
+            Assert.Contains(field, exception.Message, StringComparison.Ordinal);
+            Assert.IsAssignableFrom<ArgumentException>(exception.InnerException);
+            Assert.DoesNotContain(malformed, exception.ToString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void PersistedControlTextBoundary_PreservesNullAndLegalUnicodeScalars()
+    {
+        const string entity = "action operation 8ef887cd-67d7-427f-b67a-f3db0363f75d";
+        const string field = nameof(ActionOperationDefinition.HandlerVersion);
+        const string replacement = "\uFFFD";
+        var astral = char.ConvertFromUtf32(0x1f680);
+
+        Assert.Null(SqlServerActionJournalRepository.ValidatePersistedOptionalText(
+            null, 64, entity, field));
+        Assert.Same(replacement, SqlServerActionJournalRepository.ValidatePersistedRequiredText(
+            replacement, 64, entity, field));
+        Assert.Same(astral, SqlServerActionJournalRepository.ValidatePersistedOptionalText(
+            astral, 64, entity, field));
+    }
+
+    [Fact]
+    public void PersistedHashBoundary_RejectsMalformedAndNonCanonicalValuesWithoutDisclosure()
+    {
+        const string entity = "action operation a3e873bf-4f31-4694-80c0-433c30a096cb";
+        const string field = nameof(ActionOperationDefinition.InputHash);
+        var malformed = new string('\ud800', 1) + new string('a', 63);
+        var invalidValues = new[]
+        {
+            malformed,
+            new string('A', 64),
+            new string('a', 63),
+            new string('g', 64)
+        };
+
+        foreach (var value in invalidValues)
+        {
+            var exception = Assert.Throws<ActionJournalIntegrityException>(() =>
+                SqlServerActionJournalRepository.ValidatePersistedHash(value, entity, field));
+
+            Assert.Contains(entity, exception.Message, StringComparison.Ordinal);
+            Assert.Contains(field, exception.Message, StringComparison.Ordinal);
+            Assert.IsAssignableFrom<ArgumentException>(exception.InnerException);
+            Assert.DoesNotContain(value, exception.ToString(), StringComparison.Ordinal);
+        }
+    }
+
+    [Fact]
+    public void PersistedHashBoundary_PreservesNullAndCanonicalLowercaseHash()
+    {
+        const string entity = "action operation 0a743902-a681-4399-b61a-3dc83abc6e94";
+        const string field = nameof(ActionOperationDefinition.InputHash);
+        const string canonical = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+        Assert.Null(SqlServerActionJournalRepository.ValidatePersistedOptionalHash(
+            null, entity, field));
+        Assert.Same(canonical, SqlServerActionJournalRepository.ValidatePersistedHash(
+            canonical, entity, field));
+        Assert.Same(canonical, SqlServerActionJournalRepository.ValidatePersistedOptionalHash(
+            canonical, entity, field));
+    }
+
     [SqlServerConfiguredFact]
     public async Task RunAttemptWriterCompatibility_IsDirectionalPhaseScopedAndExpiresAtRuntime()
     {

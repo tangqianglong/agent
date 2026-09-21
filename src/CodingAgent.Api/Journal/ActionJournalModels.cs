@@ -256,7 +256,8 @@ public sealed class ActionJournalDeterminismException(string message) : InvalidO
 
 public sealed class ActionJournalTransitionException(string message) : InvalidOperationException(message);
 
-public sealed class ActionJournalIntegrityException(string message) : InvalidOperationException(message);
+public sealed class ActionJournalIntegrityException(string message, Exception? innerException = null)
+    : InvalidOperationException(message, innerException);
 
 public sealed class ActionJournalVersionIncompatibilityException(string message) : InvalidOperationException(message);
 

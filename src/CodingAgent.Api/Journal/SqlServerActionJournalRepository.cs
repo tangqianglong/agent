@@ -862,7 +862,7 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                 await using var reader = await select.ExecuteReaderAsync(cancellationToken);
                 if (!await reader.ReadAsync(cancellationToken))
                     throw LeaseRejected(lease, $"transition operation {operationId}");
-                current = PersistedOperation.Read(reader);
+                current = PersistedOperation.Read(reader, operationId);
             }
             EnsureOperationWriterArtifactCompatibility(current, requireWriterArtifactCompatibility);
 
@@ -1345,9 +1345,16 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
         command.Parameters.Add(new SqlParameter("@OperationId", SqlDbType.UniqueIdentifier) { Value = operationId });
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken)) return null;
+        var persistedOperationId = reader.GetGuid(0);
+        var entity = $"action operation {persistedOperationId}";
         return new VerifiedActionOutput(
-            reader.GetGuid(0), reader.GetString(1), GetNullableString(reader, 2),
-            reader.GetString(3), GetNullableString(reader, 4));
+            persistedOperationId,
+            ValidatePersistedHash(reader.GetString(1), entity, nameof(VerifiedActionOutput.OutputHash)),
+            ValidatePersistedOptionalText(
+                GetNullableString(reader, 2), 1024, entity, nameof(VerifiedActionOutput.OutputRef)),
+            ValidatePersistedHash(reader.GetString(3), entity, nameof(VerifiedActionOutput.VerificationHash)),
+            ValidatePersistedOptionalText(
+                GetNullableString(reader, 4), 1024, entity, nameof(VerifiedActionOutput.VerificationRef)));
     }
 
     public async Task<IReadOnlyList<ActionOperationEvent>> GetEventsAsync(
@@ -1369,12 +1376,22 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
         var events = new List<ActionOperationEvent>();
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
+        {
+            var journalEventId = reader.GetInt64(0);
+            var entity = $"action operation event {journalEventId}";
             events.Add(new ActionOperationEvent(
-                reader.GetInt64(0), reader.GetGuid(1), reader.GetGuid(2), reader.GetGuid(3), reader.GetGuid(4),
-                reader.GetInt32(5), reader.GetString(6),
+                journalEventId, reader.GetGuid(1), reader.GetGuid(2), reader.GetGuid(3), reader.GetGuid(4),
+                reader.GetInt32(5),
+                ValidatePersistedRequiredText(
+                    reader.GetString(6), 100, entity, nameof(ActionOperationEvent.EventType)),
                 reader.IsDBNull(7) ? null : (ActionOperationStatus)reader.GetByte(7),
-                (ActionOperationStatus)reader.GetByte(8), reader.GetString(9), reader.GetString(10),
+                (ActionOperationStatus)reader.GetByte(8),
+                ValidatePersistedRequiredText(
+                    reader.GetString(9), MaximumLeaseOwnerLength, entity, nameof(ActionOperationEvent.WorkerId)),
+                ValidatePersistedRequiredText(
+                    reader.GetString(10), MaximumVersionLength, entity, nameof(ActionOperationEvent.WorkerVersion)),
                 reader.GetInt64(11), reader.GetFieldValue<DateTimeOffset>(12)));
+        }
         return events;
     }
 
@@ -1410,19 +1427,27 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
             throw LeaseRejected(lease, $"append journal event for operation {operationId}");
     }
 
-    private static PersistedRunAttempt ReadRunAttempt(SqlDataReader reader) => new(
-        reader.GetGuid(0),
-        reader.GetGuid(1),
-        reader.GetInt32(2),
-        reader.GetGuid(3),
-        (RunAttemptStatus)reader.GetByte(4),
-        reader.GetString(5),
-        reader.GetString(6),
-        reader.GetString(7),
-        reader.GetInt16(8),
-        reader.IsDBNull(9) ? null : reader.GetInt16(9),
-        GetNullableString(reader, 10),
-        reader.IsDBNull(11) ? null : (RunAttemptStatus)reader.GetByte(11));
+    private static PersistedRunAttempt ReadRunAttempt(SqlDataReader reader)
+    {
+        var runAttemptId = reader.GetGuid(0);
+        var entity = $"run attempt {runAttemptId}";
+        return new PersistedRunAttempt(
+            runAttemptId,
+            reader.GetGuid(1),
+            reader.GetInt32(2),
+            reader.GetGuid(3),
+            (RunAttemptStatus)reader.GetByte(4),
+            ValidatePersistedHash(reader.GetString(5), entity, nameof(PersistedRunAttempt.InputHash)),
+            ValidatePersistedRequiredText(
+                reader.GetString(6), MaximumVersionLength, entity, nameof(PersistedRunAttempt.OrchestratorVersion)),
+            ValidatePersistedRequiredText(
+                reader.GetString(7), MaximumVersionLength, entity, nameof(PersistedRunAttempt.MinimumWorkerVersion)),
+            reader.GetInt16(8),
+            reader.IsDBNull(9) ? null : reader.GetInt16(9),
+            ValidatePersistedOptionalHash(
+                GetNullableString(reader, 10), entity, nameof(PersistedRunAttempt.WriterArtifactSha256)),
+            reader.IsDBNull(11) ? null : (RunAttemptStatus)reader.GetByte(11));
+    }
 
     private static RunAttemptHandle ReadPreparedRunAttemptHandle(
         PersistedRunAttempt existing,
@@ -1516,34 +1541,53 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
         };
     }
 
-    private static PersistedNodeExecution ReadNodeExecution(SqlDataReader reader) => new(
-        reader.GetGuid(0),
-        reader.GetGuid(1),
-        reader.GetString(2),
-        (NodeExecutionStatus)reader.GetByte(3),
-        reader.GetString(4),
-        reader.GetString(5),
-        reader.GetString(6),
-        reader.GetInt16(7),
-        reader.GetInt32(8));
+    private static PersistedNodeExecution ReadNodeExecution(SqlDataReader reader)
+    {
+        var nodeExecutionId = reader.GetGuid(0);
+        var entity = $"node execution {nodeExecutionId}";
+        return new PersistedNodeExecution(
+            nodeExecutionId,
+            reader.GetGuid(1),
+            ValidatePersistedRequiredText(
+                reader.GetString(2), 1024, entity, nameof(PersistedNodeExecution.NodeKey)),
+            (NodeExecutionStatus)reader.GetByte(3),
+            ValidatePersistedHash(reader.GetString(4), entity, nameof(PersistedNodeExecution.InputHash)),
+            ValidatePersistedRequiredText(
+                reader.GetString(5), 100, entity, nameof(PersistedNodeExecution.NodeType)),
+            ValidatePersistedRequiredText(
+                reader.GetString(6), MaximumVersionLength, entity, nameof(PersistedNodeExecution.HandlerVersion)),
+            reader.GetInt16(7),
+            reader.GetInt32(8));
+    }
 
-    private static PersistedPreparedAction ReadActionOperation(SqlDataReader reader) => new(
-        reader.GetGuid(0),
-        reader.GetGuid(1),
-        reader.GetString(2),
-        (ActionOperationStatus)reader.GetByte(3),
-        reader.GetInt32(4),
-        reader.GetInt32(5),
-        reader.GetString(6),
-        reader.GetString(7),
-        (ActionReplayClass)reader.GetByte(8),
-        reader.GetString(9),
-        reader.GetInt16(10),
-        GetNullableString(reader, 11),
-        reader.IsDBNull(12) ? null : reader.GetInt16(12),
-        GetNullableString(reader, 13),
-        reader.IsDBNull(14) ? null : reader.GetInt16(14),
-        GetNullableString(reader, 15));
+    private static PersistedPreparedAction ReadActionOperation(SqlDataReader reader)
+    {
+        var operationId = reader.GetGuid(0);
+        var entity = $"action operation {operationId}";
+        return new PersistedPreparedAction(
+            operationId,
+            reader.GetGuid(1),
+            ValidatePersistedRequiredText(
+                reader.GetString(2), 1024, entity, nameof(PersistedPreparedAction.ActionKey)),
+            (ActionOperationStatus)reader.GetByte(3),
+            reader.GetInt32(4),
+            reader.GetInt32(5),
+            ValidatePersistedHash(reader.GetString(6), entity, nameof(PersistedPreparedAction.InputHash)),
+            ValidatePersistedRequiredText(
+                reader.GetString(7), 100, entity, nameof(PersistedPreparedAction.ActionType)),
+            (ActionReplayClass)reader.GetByte(8),
+            ValidatePersistedRequiredText(
+                reader.GetString(9), MaximumVersionLength, entity, nameof(PersistedPreparedAction.HandlerVersion)),
+            reader.GetInt16(10),
+            ValidatePersistedOptionalText(
+                GetNullableString(reader, 11), 1024, entity, nameof(PersistedPreparedAction.InputRef)),
+            reader.IsDBNull(12) ? null : reader.GetInt16(12),
+            ValidatePersistedOptionalHash(
+                GetNullableString(reader, 13), entity, nameof(PersistedPreparedAction.PreparedWriterArtifactSha256)),
+            reader.IsDBNull(14) ? null : reader.GetInt16(14),
+            ValidatePersistedOptionalHash(
+                GetNullableString(reader, 15), entity, nameof(PersistedPreparedAction.DispatchWriterArtifactSha256)));
+    }
 
     private void EnsureRunAttemptContract(
         PersistedRunAttempt existing,
@@ -2063,6 +2107,63 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
         if (!DurableTextEncoding.IsWellFormedUtf16(value))
             throw new ArgumentException("Value contains malformed UTF-16.", parameterName);
     }
+
+    internal static string ValidatePersistedRequiredText(
+        string value,
+        int maximumLength,
+        string entity,
+        string field)
+    {
+        try
+        {
+            ValidateRequiredLength(value, maximumLength, field);
+            return value;
+        }
+        catch (ArgumentException exception)
+        {
+            throw InvalidPersistedText(entity, field, exception);
+        }
+    }
+
+    internal static string? ValidatePersistedOptionalText(
+        string? value,
+        int maximumLength,
+        string entity,
+        string field)
+    {
+        if (value is null) return null;
+        try
+        {
+            ValidateLength(value, maximumLength, field);
+            return value;
+        }
+        catch (ArgumentException exception)
+        {
+            throw InvalidPersistedText(entity, field, exception);
+        }
+    }
+
+    internal static string ValidatePersistedHash(string value, string entity, string field)
+    {
+        try
+        {
+            ValidateHash(value, field);
+            return value;
+        }
+        catch (ArgumentException exception)
+        {
+            throw InvalidPersistedText(entity, field, exception);
+        }
+    }
+
+    internal static string? ValidatePersistedOptionalHash(string? value, string entity, string field) =>
+        value is null ? null : ValidatePersistedHash(value, entity, field);
+
+    private static ActionJournalIntegrityException InvalidPersistedText(
+        string entity,
+        string field,
+        ArgumentException innerException) =>
+        new($"Persisted {entity} contains invalid {field} text.", innerException);
 
     private async Task ValidateChildMutationRunAttemptWriterArtifactAsync(
         SqlConnection connection,
@@ -2620,13 +2721,34 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
         short? DispatchWriterArtifactSchemaVersion,
         string? DispatchWriterArtifactSha256)
     {
-        public static PersistedOperation Read(SqlDataReader reader) => new(
-            reader.GetGuid(0), (ActionOperationStatus)reader.GetByte(1), reader.GetInt32(2), reader.GetInt32(3),
-            GetNullableString(reader, 4), GetNullableString(reader, 5), GetNullableString(reader, 6),
-            GetNullableString(reader, 7), GetNullableString(reader, 8), GetNullableString(reader, 9),
-            GetNullableString(reader, 10), GetNullableString(reader, 11), GetNullableString(reader, 12),
-            reader.IsDBNull(13) ? null : reader.GetInt16(13), GetNullableString(reader, 14),
-            reader.IsDBNull(15) ? null : reader.GetInt16(15), GetNullableString(reader, 16));
+        public static PersistedOperation Read(SqlDataReader reader, Guid operationId)
+        {
+            var entity = $"action operation {operationId}";
+            return new PersistedOperation(
+                reader.GetGuid(0), (ActionOperationStatus)reader.GetByte(1), reader.GetInt32(2), reader.GetInt32(3),
+                ValidatePersistedOptionalText(
+                    GetNullableString(reader, 4), 512, entity, nameof(ExternalIdentity)),
+                ValidatePersistedOptionalHash(GetNullableString(reader, 5), entity, nameof(OutputHash)),
+                ValidatePersistedOptionalText(
+                    GetNullableString(reader, 6), 1024, entity, nameof(OutputRef)),
+                ValidatePersistedOptionalHash(GetNullableString(reader, 7), entity, nameof(VerificationHash)),
+                ValidatePersistedOptionalText(
+                    GetNullableString(reader, 8), 1024, entity, nameof(VerificationRef)),
+                ValidatePersistedOptionalText(
+                    GetNullableString(reader, 9), 64, entity, nameof(FailureClass)),
+                ValidatePersistedOptionalText(
+                    GetNullableString(reader, 10), 64, entity, nameof(RetryDisposition)),
+                ValidatePersistedOptionalText(
+                    GetNullableString(reader, 11), 128, entity, nameof(ErrorCode)),
+                ValidatePersistedOptionalText(
+                    GetNullableString(reader, 12), 1024, entity, nameof(ErrorRef)),
+                reader.IsDBNull(13) ? null : reader.GetInt16(13),
+                ValidatePersistedOptionalHash(
+                    GetNullableString(reader, 14), entity, nameof(PreparedWriterArtifactSha256)),
+                reader.IsDBNull(15) ? null : reader.GetInt16(15),
+                ValidatePersistedOptionalHash(
+                    GetNullableString(reader, 16), entity, nameof(DispatchWriterArtifactSha256)));
+        }
 
         public ActionOperationHandle ToHandle(Guid operationId) =>
             new(operationId, NodeExecutionId, Status, DispatchCount, EventSequence);
