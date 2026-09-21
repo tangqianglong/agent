@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
@@ -207,6 +208,238 @@ public sealed class OtlpNodeHttpHandlerSecurityTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task CancelledH2ConnectOnlyOutlivesCallerWhenAnotherWaiterNeedsIt(bool retainSecondWaiter)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        var reviewedNode = RequireReviewedNodePeerPath();
+        var reviewedWorker = RepositoryTestPaths.GetRepositoryFile(
+            "src", "CodingAgent.Api", "OtlpTransport", "agent-otlp-node-worker.cjs");
+        using var authorityKey = RSA.Create(2048);
+        using var authority = CreateCertificateAuthority(authorityKey);
+        using var serverKey = RSA.Create(2048);
+        using var server = CreateIssuedCertificate(
+            authority,
+            serverKey,
+            "otlp-cancel-server",
+            "1.3.6.1.5.5.7.3.1",
+            IPAddress.Loopback);
+        using var clientKey = RSA.Create(2048);
+        using var client = CreateIssuedCertificate(
+            authority,
+            clientKey,
+            "otlp-cancel-client",
+            "1.3.6.1.5.5.7.3.2",
+            ipAddress: null);
+        var caPem = Encoding.ASCII.GetBytes(authority.ExportCertificatePem());
+        var clientCertificatePem = Encoding.ASCII.GetBytes(
+            client.ExportCertificatePem() + "\n" + authority.ExportCertificatePem());
+        var clientKeyPem = Encoding.ASCII.GetBytes(clientKey.ExportPkcs8PrivateKeyPem());
+        byte[]? initialization = null;
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var peer = StartCancellationPeer(reviewedNode, Path.GetDirectoryName(reviewedWorker)!);
+        using var helper = StartReviewedWorker(reviewedNode, reviewedWorker);
+
+        try
+        {
+            var peerConfiguration = JsonSerializer.Serialize(new
+            {
+                kind = "init",
+                ca = authority.ExportCertificatePem(),
+                certificate = server.ExportCertificatePem() + "\n" + authority.ExportCertificatePem(),
+                key = serverKey.ExportPkcs8PrivateKeyPem()
+            });
+            await peer.StandardInput.WriteLineAsync(peerConfiguration.AsMemory(), deadline.Token);
+            await peer.StandardInput.FlushAsync(deadline.Token);
+            var ready = ParsePeerFrame(
+                await peer.StandardOutput.ReadLineAsync(deadline.Token),
+                "ready");
+            var port = ready.GetProperty("port").GetInt32();
+            var origin = new Uri($"https://127.0.0.1:{port}/", UriKind.Absolute);
+
+            initialization = CreateWorkerInitialization(
+                origin,
+                caPem,
+                clientCertificatePem,
+                clientKeyPem);
+            await helper.StandardInput.BaseStream.WriteAsync(initialization, deadline.Token);
+            await helper.StandardInput.BaseStream.FlushAsync(deadline.Token);
+            ParsePeerFrame(
+                await helper.StandardOutput.ReadLineAsync(deadline.Token),
+                "ready");
+
+            var frames = new List<object>
+            {
+                new
+                {
+                    kind = "request",
+                    id = 1,
+                    uri = new Uri(origin, "v1/traces").AbsoluteUri,
+                    method = "POST",
+                    protocol = "h2",
+                    headers = Array.Empty<string[]>(),
+                    body = string.Empty
+                }
+            };
+            if (retainSecondWaiter)
+            {
+                frames.Add(new
+                {
+                    kind = "request",
+                    id = 2,
+                    uri = new Uri(origin, "v1/metrics").AbsoluteUri,
+                    method = "POST",
+                    protocol = "h2",
+                    headers = Array.Empty<string[]>(),
+                    body = string.Empty
+                });
+            }
+            frames.Add(new { kind = "cancel", id = 1 });
+            var controlBytes = Encoding.UTF8.GetBytes(
+                string.Join("\n", frames.Select(frame => JsonSerializer.Serialize(frame))) + "\n");
+            try
+            {
+                await helper.StandardInput.BaseStream.WriteAsync(controlBytes, deadline.Token);
+                await helper.StandardInput.BaseStream.FlushAsync(deadline.Token);
+            }
+            finally
+            {
+                CryptographicOperations.ZeroMemory(controlBytes);
+            }
+
+            var responseCount = retainSecondWaiter ? 2 : 1;
+            var responses = new Dictionary<long, JsonElement>();
+            for (var index = 0; index < responseCount; index++)
+            {
+                var response = ParsePeerFrame(
+                    await helper.StandardOutput.ReadLineAsync(deadline.Token),
+                    "response");
+                responses.Add(response.GetProperty("id").GetInt64(), response);
+            }
+
+            Assert.Equal("cancelled", responses[1].GetProperty("error").GetString());
+            Assert.Equal(0, responses[1].GetProperty("tlsVerified").GetInt32());
+            if (retainSecondWaiter)
+            {
+                Assert.Equal(JsonValueKind.Null, responses[2].GetProperty("error").ValueKind);
+                Assert.Equal(200, responses[2].GetProperty("status").GetInt32());
+                Assert.Equal("b2s=", responses[2].GetProperty("body").GetString());
+                Assert.Equal(1, responses[2].GetProperty("tlsVerified").GetInt32());
+            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(250), deadline.Token);
+            await peer.StandardInput.WriteLineAsync("{\"kind\":\"report\"}".AsMemory(), deadline.Token);
+            await peer.StandardInput.FlushAsync(deadline.Token);
+            var report = ParsePeerFrame(
+                await peer.StandardOutput.ReadLineAsync(deadline.Token),
+                "report");
+            Assert.Equal(retainSecondWaiter ? 1 : 0, report.GetProperty("secure").GetInt32());
+            Assert.Equal(retainSecondWaiter ? 1 : 0, report.GetProperty("sessions").GetInt32());
+            Assert.Equal(retainSecondWaiter ? 1 : 0, report.GetProperty("streams").GetInt32());
+            Assert.False(
+                helper.HasExited,
+                "The reviewed helper must remain available after the cancellation boundary.");
+        }
+        finally
+        {
+            if (!helper.HasExited)
+            {
+                try
+                {
+                    var shutdown = "{\"kind\":\"shutdown\"}\n"u8.ToArray();
+                    await helper.StandardInput.BaseStream.WriteAsync(shutdown, CancellationToken.None);
+                    await helper.StandardInput.BaseStream.FlushAsync(CancellationToken.None);
+                }
+                catch (Exception error) when (error is IOException or InvalidOperationException) { }
+            }
+            await StopProcessAsync(helper);
+            await StopProcessAsync(peer);
+            if (initialization is not null)
+                CryptographicOperations.ZeroMemory(initialization);
+            CryptographicOperations.ZeroMemory(caPem);
+            CryptographicOperations.ZeroMemory(clientCertificatePem);
+            CryptographicOperations.ZeroMemory(clientKeyPem);
+        }
+    }
+
+    private static Process StartCancellationPeer(string reviewedNode, string workingDirectory) =>
+        StartNode(reviewedNode, workingDirectory, "-e", H2CancellationPeerScript);
+
+    private static Process StartReviewedWorker(string reviewedNode, string reviewedWorker) =>
+        StartNode(reviewedNode, Path.GetDirectoryName(reviewedWorker)!, reviewedWorker);
+
+    private static Process StartNode(
+        string reviewedNode,
+        string workingDirectory,
+        params string[] arguments)
+    {
+        var start = new ProcessStartInfo(reviewedNode)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = workingDirectory
+        };
+        start.Environment.Clear();
+        foreach (var name in new[] { "SystemRoot", "WINDIR" })
+        {
+            if (Environment.GetEnvironmentVariable(name) is { } value)
+                start.Environment[name] = value;
+        }
+        foreach (var argument in arguments)
+            start.ArgumentList.Add(argument);
+        return Process.Start(start) ?? throw new InvalidOperationException("Unable to start the reviewed Node process.");
+    }
+
+    private static byte[] CreateWorkerInitialization(
+        Uri origin,
+        ReadOnlySpan<byte> caPem,
+        ReadOnlySpan<byte> clientCertificatePem,
+        ReadOnlySpan<byte> clientKeyPem)
+    {
+        var originBytes = Encoding.UTF8.GetBytes(origin.AbsoluteUri);
+        var frame = GC.AllocateUninitializedArray<byte>(checked(
+            24 + originBytes.Length + caPem.Length + clientCertificatePem.Length + clientKeyPem.Length));
+        "CAOTLP01"u8.CopyTo(frame);
+        BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(8, 4), originBytes.Length);
+        BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(12, 4), caPem.Length);
+        BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(16, 4), clientCertificatePem.Length);
+        BinaryPrimitives.WriteInt32BigEndian(frame.AsSpan(20, 4), clientKeyPem.Length);
+        var offset = 24;
+        originBytes.CopyTo(frame, offset);
+        offset += originBytes.Length;
+        caPem.CopyTo(frame.AsSpan(offset));
+        offset += caPem.Length;
+        clientCertificatePem.CopyTo(frame.AsSpan(offset));
+        offset += clientCertificatePem.Length;
+        clientKeyPem.CopyTo(frame.AsSpan(offset));
+        CryptographicOperations.ZeroMemory(originBytes);
+        return frame;
+    }
+
+    private static async Task StopProcessAsync(Process process)
+    {
+        if (!process.HasExited)
+        {
+            try
+            {
+                using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                await process.WaitForExitAsync(stop.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                process.Kill(entireProcessTree: true);
+                await process.WaitForExitAsync(CancellationToken.None);
+            }
+        }
+    }
+
     private static Process StartIpv6Peer(string reviewedNode, string workingDirectory)
     {
         var start = new ProcessStartInfo(reviewedNode)
@@ -289,6 +522,52 @@ public sealed class OtlpNodeHttpHandlerSecurityTests
             RandomNumberGenerator.GetBytes(16));
         return issued.CopyWithPrivateKey(key);
     }
+
+    private const string H2CancellationPeerScript = """
+        'use strict';
+        const http2 = require('node:http2');
+        let input = '';
+        let server;
+        let secure = 0;
+        let sessions = 0;
+        let streams = 0;
+        process.stdin.setEncoding('utf8');
+        process.stdin.on('data', chunk => {
+          input += chunk;
+          for (;;) {
+            const end = input.indexOf('\n');
+            if (end < 0) return;
+            const frame = JSON.parse(input.slice(0, end));
+            input = input.slice(end + 1);
+            if (frame.kind === 'init') {
+              server = http2.createSecureServer({
+                key: frame.key,
+                cert: frame.certificate,
+                ca: frame.ca,
+                requestCert: true,
+                rejectUnauthorized: true,
+                allowHTTP1: false,
+                minVersion: 'TLSv1.2',
+                maxVersion: 'TLSv1.3'
+              });
+              server.on('secureConnection', () => secure++);
+              server.on('session', () => sessions++);
+              server.on('stream', stream => {
+                streams++;
+                stream.respond({':status': 200});
+                stream.end('ok');
+              });
+              server.on('tlsClientError', () => {});
+              server.listen({host: '127.0.0.1', port: 0}, () => {
+                console.log(JSON.stringify({kind: 'ready', port: server.address().port}));
+              });
+            } else if (frame.kind === 'report') {
+              console.log(JSON.stringify({kind: 'report', secure, sessions, streams}));
+              server.close();
+            }
+          }
+        });
+        """;
 
     private const string Ipv6PeerScript = """
         'use strict';

@@ -26,11 +26,11 @@ else:
 REJECTION = "Node helper bundle staging failed."
 MANIFEST_NAME = "bundle-manifest.json"
 STAGING_PREFIX = ".node-otlp-staging-"
-WORKER_SHA256 = "6e6c9d3007c16bb9f3a0385e1a8268c3bb1bce89f0a2e2382a5ece51e9a89de8"
+WORKER_SHA256 = "057a49546424fbffe1b05f4f79fb531d63e112739b02edce25ab287c6df3a4e4"
 SIGNATURE_SHA256 = "5a7fc9409213d5b08c232c683cae2c018b8985fecd4fdeed5c2314a1f902607b"
 FILES = {
     "node.exe": (release.IMAGE_SIZE, release.IMAGE_SHA256),
-    "agent-otlp-node-worker.cjs": (13997, WORKER_SHA256),
+    "agent-otlp-node-worker.cjs": (15161, WORKER_SHA256),
     "SHASUMS256.txt": (3171, release.MANIFEST_SHA256),
     "SHASUMS256.txt.sig": (119, SIGNATURE_SHA256),
     "nodejs-keyring.kbx": (95960, release.KEYRING_SHA256),

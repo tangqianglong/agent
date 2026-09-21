@@ -110,7 +110,7 @@ function networkHostname(url) {
   return hostname;
 }
 
-function handshake(protocol) {
+function handshake(protocol, observe) {
   return new Promise((resolve, reject) => {
     if (stopping) return reject(Error('shutdown'));
     const options = {
@@ -124,6 +124,7 @@ function handshake(protocol) {
     };
     if (!net.isIP(config.hostname)) options.servername = config.hostname;
     const socket = tls.connect(options);
+    if (observe) observe(socket);
     sockets.add(socket);
     socket.once('close', () => sockets.delete(socket));
     connections++;
@@ -159,20 +160,48 @@ function handshake(protocol) {
   });
 }
 
-async function h2session() {
-  if (session && !session.closed && !session.destroyed) return session;
-  if (connecting) return connecting;
-  connecting = (async () => {
-    const socket = await handshake('h2');
-    if (stopping) {
+function releaseConnectionWaiter(item) {
+  const state = item.connecting;
+  if (!state) return;
+  item.connecting = null;
+  state.waiters.delete(item);
+  if (!state.waiters.size && !state.claimed) {
+    state.aborted = true;
+    state.candidate?.destroy();
+    state.socket?.destroy(Error('cancelled'));
+  }
+}
+
+function abandon(item) {
+  item.cancelled = true;
+  item.request?.destroy();
+  releaseConnectionWaiter(item);
+}
+
+function beginH2Connection() {
+  const state = {
+    aborted: false,
+    candidate: null,
+    claimed: false,
+    promise: null,
+    socket: null,
+    waiters: new Set()
+  };
+  state.promise = (async () => {
+    const socket = await handshake('h2', value => {
+      state.socket = value;
+      if (state.aborted) value.destroy(Error('cancelled'));
+    });
+    if (stopping || state.aborted) {
       socket.destroy();
-      throw Error('shutdown');
+      throw Error(stopping ? 'shutdown' : 'cancelled');
     }
     const next = http2.connect(config.origin, {
       createConnection: () => socket,
       settings: {enablePush: false, maxHeaderListSize: 65536},
       maxSessionMemory: 8
     });
+    state.candidate = next;
     sessions.add(next);
     next.once('close', () => sessions.delete(next));
     next.on('error', () => {});
@@ -184,14 +213,30 @@ async function h2session() {
       next.once('connect', resolve);
       next.once('error', reject);
     });
-    if (stopping) {
+    if (stopping || state.aborted) {
       next.destroy();
-      throw Error('shutdown');
+      throw Error(stopping ? 'shutdown' : 'cancelled');
     }
     session = next;
     return next;
-  })();
-  try { return await connecting; } finally { connecting = undefined; }
+  })().finally(() => {
+    if (connecting === state) connecting = undefined;
+  });
+  return state;
+}
+
+async function h2session(item) {
+  if (session && !session.closed && !session.destroyed) return session;
+  const state = connecting || (connecting = beginH2Connection());
+  state.waiters.add(item);
+  item.connecting = state;
+  try {
+    const active = await state.promise;
+    if (!item.cancelled && pending.get(item.id) === item) state.claimed = true;
+    return active;
+  } finally {
+    releaseConnectionWaiter(item);
+  }
 }
 
 function complete(id, response, error, diagnostic = null) {
@@ -205,8 +250,7 @@ function complete(id, response, error, diagnostic = null) {
 function cancel(id) {
   const item = pending.get(id);
   if (!item) return;
-  item.cancelled = true;
-  item.request?.destroy();
+  abandon(item);
   complete(id, null, 'cancelled');
 }
 
@@ -240,8 +284,8 @@ async function request(frame) {
     return emit({kind: 'response', id: frame.id, error: 'policy'});
   }
 
-  const item = {cancelled: false, request: null, timer: setTimeout(() => {
-    item.request?.destroy();
+  const item = {id: frame.id, cancelled: false, connecting: null, request: null, timer: setTimeout(() => {
+    abandon(item);
     complete(frame.id, null, 'timeout');
   }, 120000)};
   pending.set(frame.id, item);
@@ -275,7 +319,7 @@ async function request(frame) {
 
   try {
     if (frame.protocol === 'h2') {
-      const active = await h2session();
+      const active = await h2session(item);
       if (item.cancelled || !pending.has(frame.id)) return;
       const stream = active.request({':method': frame.method, ':path': url.pathname, ':scheme': 'https', ':authority': url.host, ...headers});
       item.request = stream;

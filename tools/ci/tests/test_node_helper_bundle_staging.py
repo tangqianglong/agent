@@ -341,10 +341,10 @@ class PublicationBoundaryTests(unittest.TestCase):
                 self.assertTrue(stage.is_dir())
 
     def test_expected_manifest_pins_exact_bundle(self):
-        self.assertEqual(gate.bundle_name(), "node-otlp-v1-990d992d728496d51401e1775e74f6d22572f53ad0528b62e329eb372e95b8e5")
+        self.assertEqual(gate.bundle_name(), "node-otlp-v1-28ef62b770a5f5141585cd48d3e88236db768147bd351519e9e6b997a6518683")
         self.assertEqual(len(gate.manifest_bytes()), 776)
         self.assertEqual(set(gate.FILES), {"node.exe", "agent-otlp-node-worker.cjs", "SHASUMS256.txt", "SHASUMS256.txt.sig", "nodejs-keyring.kbx"})
-        self.assertEqual(gate.WORKER_SHA256, "6e6c9d3007c16bb9f3a0385e1a8268c3bb1bce89f0a2e2382a5ece51e9a89de8")
+        self.assertEqual(gate.WORKER_SHA256, "057a49546424fbffe1b05f4f79fb531d63e112739b02edce25ab287c6df3a4e4")
         self.assertEqual(gate.SIGNATURE_SHA256, "5a7fc9409213d5b08c232c683cae2c018b8985fecd4fdeed5c2314a1f902607b")
 
     def test_no_cli_pin_skip_or_overwrite_switches(self):

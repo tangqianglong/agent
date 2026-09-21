@@ -22,7 +22,7 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
     private const int MaximumNodeBytes = 128 * 1024 * 1024;
     private const int MaximumWorkerBytes = 64 * 1024;
     private const string NodeSha256 = "5c976096e04e5c2c1f091938926234cc9fbebfe9787ddd149351b3b0ecc707b5";
-    private const string WorkerSha256 = "6e6c9d3007c16bb9f3a0385e1a8268c3bb1bce89f0a2e2382a5ece51e9a89de8";
+    private const string WorkerSha256 = "057a49546424fbffe1b05f4f79fb531d63e112739b02edce25ab287c6df3a4e4";
     private static readonly byte[] InitializationMagic = "CAOTLP01"u8.ToArray();
     private static readonly TimeSpan CancellationControlTimeout = TimeSpan.FromSeconds(2);
 
