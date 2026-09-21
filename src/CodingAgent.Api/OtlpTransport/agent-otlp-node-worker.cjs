@@ -100,6 +100,16 @@ function normalize(headers) {
   return result;
 }
 
+function networkHostname(url) {
+  const hostname = url.hostname;
+  if (hostname.startsWith('[') && hostname.endsWith(']')) {
+    const unbracketed = hostname.slice(1, -1);
+    if (net.isIP(unbracketed) !== 6) throw Error();
+    return unbracketed;
+  }
+  return hostname;
+}
+
 function handshake(protocol) {
   return new Promise((resolve, reject) => {
     if (stopping) return reject(Error('shutdown'));
@@ -333,7 +343,7 @@ function initialize() {
       minVersion: 'TLSv1.2',
       maxVersion: 'TLSv1.3'
     });
-    config = {origin: url.origin, hostname: url.hostname, port: Number(url.port || 443)};
+    config = {origin: url.origin, hostname: networkHostname(url), port: Number(url.port || 443)};
     agent = new https.Agent({keepAlive: true, maxSockets: 2, maxFreeSockets: 2, timeout: 15000});
     agent.createConnection = (_options, callback) => {
       handshake('http/1.1').then(socket => callback(null, socket), error => callback(error));
