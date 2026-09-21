@@ -419,6 +419,19 @@ public sealed class WorkerExecutionAdmissionGateTests
     }
 
     [Fact]
+    public void NormalizeDurableClaimFailureReason_BoundsMetricCardinality()
+    {
+        Assert.Equal(
+            "fencing-token-exhausted",
+            AgentJobManager.NormalizeDurableClaimFailureReason(
+                new AgentJobFencingTokenExhaustedException()));
+        Assert.Equal(
+            "claim-failed",
+            AgentJobManager.NormalizeDurableClaimFailureReason(
+                new InvalidOperationException($"tenant-specific-{Guid.NewGuid():N}")));
+    }
+
+    [Fact]
     public async Task AgentJobManager_MalformedAcceptedDecisionFailsClosedBeforeClaims()
     {
         var gate = new StaticAdmissionGate(
@@ -636,6 +649,86 @@ public sealed class WorkerExecutionAdmissionGateTests
     }
 
     [Fact]
+    public async Task AgentJobManager_DurableClaimMetricsUseBoundedFailureReasons()
+    {
+        var measurements = new ConcurrentQueue<(string Instrument, string? WorkerKind, string? Reason)>();
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (instrument.Meter.Name == AgentDiagnostics.SourceName &&
+                instrument.Name is
+                    "coding_agent.durable_claim.errors" or
+                    "coding_agent.durable_claim.backoff")
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>((instrument, _, tags, _) =>
+        {
+            var (workerKind, reason) = ReadClaimMetricTags(tags);
+            measurements.Enqueue((instrument.Name, workerKind, reason));
+        });
+        listener.SetMeasurementEventCallback<double>((instrument, _, tags, _) =>
+        {
+            var (workerKind, reason) = ReadClaimMetricTags(tags);
+            measurements.Enqueue((instrument.Name, workerKind, reason));
+        });
+        listener.Start();
+        var store = new RecoveringClaimStore();
+        await using var services = new ServiceCollection().BuildServiceProvider();
+        using var manager = CreateDurableWorkerManager(
+            services,
+            store,
+            TestAdmissionGates.OpenWorker,
+            "claim-reason-observability-test");
+
+        await manager.StartAsync(CancellationToken.None);
+        try
+        {
+            await Task.WhenAll(
+                store.RunClaimRecovered.Task,
+                store.DecisionClaimRecovered.Task).WaitAsync(TimeSpan.FromSeconds(2));
+
+            Assert.Contains(
+                measurements,
+                measurement => measurement is
+                {
+                    Instrument: "coding_agent.durable_claim.errors",
+                    WorkerKind: "run",
+                    Reason: "fencing-token-exhausted"
+                });
+            Assert.Contains(
+                measurements,
+                measurement => measurement is
+                {
+                    Instrument: "coding_agent.durable_claim.backoff",
+                    WorkerKind: "run",
+                    Reason: "fencing-token-exhausted"
+                });
+            Assert.Contains(
+                measurements,
+                measurement => measurement is
+                {
+                    Instrument: "coding_agent.durable_claim.errors",
+                    WorkerKind: "decision",
+                    Reason: "claim-failed"
+                });
+            Assert.Contains(
+                measurements,
+                measurement => measurement is
+                {
+                    Instrument: "coding_agent.durable_claim.backoff",
+                    WorkerKind: "decision",
+                    Reason: "claim-failed"
+                });
+        }
+        finally
+        {
+            await manager.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2));
+        }
+    }
+
+    [Fact]
     public async Task AgentJobManager_HostileClaimObservabilityDoesNotStopBackoffRecovery()
     {
         using var listener = new MeterListener();
@@ -727,6 +820,22 @@ public sealed class WorkerExecutionAdmissionGateTests
         {
             await manager.StopAsync(CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(2));
         }
+    }
+
+    private static (string? WorkerKind, string? Reason) ReadClaimMetricTags(
+        ReadOnlySpan<KeyValuePair<string, object?>> tags)
+    {
+        string? workerKind = null;
+        string? reason = null;
+        foreach (var tag in tags)
+        {
+            if (tag.Key == "worker.kind")
+                workerKind = tag.Value as string;
+            else if (tag.Key == "reason")
+                reason = tag.Value as string;
+        }
+
+        return (workerKind, reason);
     }
 
     private static AgentJobManager CreateDurableWorkerManager(
@@ -1052,7 +1161,7 @@ public sealed class WorkerExecutionAdmissionGateTests
         {
             cancellationToken.ThrowIfCancellationRequested();
             if (Interlocked.Increment(ref _runClaimAttempts) == 1)
-                throw new InvalidOperationException("simulated run claim failure");
+                throw new AgentJobFencingTokenExhaustedException();
 
             RunClaimRecovered.TrySetResult();
             return Task.FromResult<AgentJobLease?>(null);

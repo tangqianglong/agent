@@ -3947,6 +3947,14 @@ public sealed class AgentJobManager : BackgroundService
             _ => "runtime-gate-denied"
         };
 
+    internal static string NormalizeDurableClaimFailureReason(Exception exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        return exception is AgentJobFencingTokenExhaustedException
+            ? "fencing-token-exhausted"
+            : "claim-failed";
+    }
+
     private DurableClaimBackoff CreateDurableClaimBackoff() =>
         new(_durablePollInterval, _durablePollMaxBackoff, _durablePollJitterRatio);
 
@@ -3958,7 +3966,12 @@ public sealed class AgentJobManager : BackgroundService
         CancellationToken stoppingToken)
     {
         var delay = claimBackoff.GetNextFailureDelay();
-        var tags = new TagList { { "worker.kind", workerKind } };
+        var reason = NormalizeDurableClaimFailureReason(exception);
+        var tags = new TagList
+        {
+            { "worker.kind", workerKind },
+            { "reason", reason }
+        };
         TryRecordWorkerMetric(
             () => AgentDiagnostics.DurableClaimErrors.Add(1, tags),
             AgentDiagnostics.DurableClaimErrors.Name);
@@ -3967,9 +3980,10 @@ public sealed class AgentJobManager : BackgroundService
             AgentDiagnostics.DurableClaimBackoffMilliseconds.Name);
         TryLog(() => _logger.LogError(
             exception,
-            "Durable {WorkerKind} worker {WorkerId} failed to claim work; consecutive failures {ConsecutiveFailures}; retrying in {BackoffMilliseconds:F0} ms",
+            "Durable {WorkerKind} worker {WorkerId} failed to claim work; reason {FailureReason}; consecutive failures {ConsecutiveFailures}; retrying in {BackoffMilliseconds:F0} ms",
             workerKind,
             workerName,
+            reason,
             claimBackoff.ConsecutiveFailures,
             delay.TotalMilliseconds));
         await Task.Delay(delay, stoppingToken);

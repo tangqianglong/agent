@@ -995,8 +995,8 @@ Worker 停机使用 signal-anchored 应用级 drain，而不是收到停止信�
 
 SQL claim 故障不会再按固定 500ms 重试：每个 run/decision Worker 独立指数退避并加 jitter，成功查询后复位。排障时同时查看：
 
-- `coding_agent.durable_claim.errors{worker.kind=run|decision}`：claim 异常计数；
-- `coding_agent.durable_claim.backoff{worker.kind=run|decision}`：实际退避毫秒；
+- `coding_agent.durable_claim.errors{worker.kind=run|decision,reason=fencing-token-exhausted|claim-failed}`：claim 异常计数；`fencing-token-exhausted` 表示对应队列仍有可领取工作但其 SQL `bigint` fencing token 容量已耗尽，必须人工检查并处置，不能只等待自动恢复；
+- `coding_agent.durable_claim.backoff{worker.kind=run|decision,reason=fencing-token-exhausted|claim-failed}`：实际退避毫秒；
 - `coding_agent.worker.active_jobs{worker.kind=run|decision}`：`ObservableGauge<long>`，当前进程已接纳、尚未结束的执行；`worker.kind` 只允许固定值 `run|decision`；
 - `coding_agent.worker.draining`：`ObservableGauge<long>`，当前进程是否正在 drain，正常应从 0 变 1 再回 0；
 - `coding_agent.worker.drain.forced`：`Counter<long>`，deadline 到达后的强制取消次数，任意增长都应审计；

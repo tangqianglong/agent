@@ -134,6 +134,8 @@ public sealed class AgentJobControlErrorBoundaryTests
     [InlineData("retry", "idempotency-conflict", HttpStatusCode.Conflict)]
     [InlineData("approve", "unavailable", HttpStatusCode.ServiceUnavailable)]
     [InlineData("reject", "unavailable", HttpStatusCode.ServiceUnavailable)]
+    [InlineData("approve", "fencing-exhausted", HttpStatusCode.ServiceUnavailable)]
+    [InlineData("reject", "fencing-exhausted", HttpStatusCode.ServiceUnavailable)]
     [InlineData("retry", "queue-full", HttpStatusCode.TooManyRequests)]
     public async Task HealthyControl_ExplicitTypedErrors_RetainTheirPublicContract(
         string action,
@@ -146,6 +148,7 @@ public sealed class AgentJobControlErrorBoundaryTests
             "idempotency-conflict" when action == "retry" => new AgentJobIdempotencyConflictException(),
             "idempotency-conflict" => new AgentJobDecisionIdempotencyConflictException(JobId),
             "unavailable" => new AgentJobDecisionIdempotencyUnavailableException(),
+            "fencing-exhausted" => new AgentJobFencingTokenExhaustedException(),
             "queue-full" => new AgentJobQueueFullException(100),
             _ => throw new ArgumentOutOfRangeException(nameof(kind))
         };
@@ -161,6 +164,14 @@ public sealed class AgentJobControlErrorBoundaryTests
         Assert.Equal((int)expectedStatus, problem.Status);
         Assert.Equal(failure.Message, problem.Detail);
         Assert.Equal(CorrelationId, Assert.IsType<JsonElement>(problem.Extensions["correlationId"]).GetString());
+        if (kind == "fencing-exhausted")
+        {
+            Assert.Equal("urn:coding-agent:problem:fencing-token-capacity-exhausted", problem.Type);
+            Assert.Equal("任务租约 fencing token 容量已耗尽", problem.Title);
+            Assert.Equal(
+                "fencing_token_capacity_exhausted",
+                Assert.IsType<JsonElement>(problem.Extensions["code"]).GetString());
+        }
         Assert.Equal(1, store.ReadCount);
         Assert.Equal(0, store.WriteCount);
         if (kind == "queue-full")

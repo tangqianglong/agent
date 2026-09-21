@@ -534,6 +534,10 @@ public sealed class AgentJobsController(
                 Status = StatusCodes.Status503ServiceUnavailable
             });
         }
+        catch (AgentJobFencingTokenExhaustedException ex)
+        {
+            return FencingTokenCapacityExhausted(ex);
+        }
         catch (InvalidOperationException)
         {
             return Conflict(new ProblemDetails
@@ -609,6 +613,10 @@ public sealed class AgentJobsController(
                 Detail = ex.Message,
                 Status = StatusCodes.Status503ServiceUnavailable
             });
+        }
+        catch (AgentJobFencingTokenExhaustedException ex)
+        {
+            return FencingTokenCapacityExhausted(ex);
         }
         catch (InvalidOperationException)
         {
@@ -789,6 +797,20 @@ public sealed class AgentJobsController(
             ["correlationId"] = CorrelationIdMiddleware.GetCorrelationId(HttpContext)
         }
     };
+
+    private ObjectResult FencingTokenCapacityExhausted(AgentJobFencingTokenExhaustedException exception) =>
+        StatusCode(StatusCodes.Status503ServiceUnavailable, new ProblemDetails
+        {
+            Type = "urn:coding-agent:problem:fencing-token-capacity-exhausted",
+            Title = "任务租约 fencing token 容量已耗尽",
+            Detail = exception.Message,
+            Status = StatusCodes.Status503ServiceUnavailable,
+            Extensions =
+            {
+                ["code"] = "fencing_token_capacity_exhausted",
+                ["correlationId"] = CorrelationIdMiddleware.GetCorrelationId(HttpContext)
+            }
+        });
 
     private ObjectResult SubmissionUnavailable(TimeSpan retryAfter)
     {

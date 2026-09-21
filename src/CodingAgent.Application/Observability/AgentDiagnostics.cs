@@ -325,7 +325,11 @@ public static class AgentDiagnostics
             SqlDeadlockExhaustionMetricName,
             "{exhaustion}",
             "SQL Server deadlock victims that reached the configured total-attempt boundary.");
-    public static readonly Counter<long> DurableClaimErrors = Meter.CreateCounter<long>("coding_agent.durable_claim.errors");
+    public static readonly Counter<long> DurableClaimErrors =
+        Meter.CreateCounter<long>(
+            "coding_agent.durable_claim.errors",
+            "{failure}",
+            "Durable work-claim failures by fixed worker kind and reason.");
     public static readonly Counter<long> WorkerRuntimeAdmissionDenied =
         Meter.CreateCounter<long>("coding_agent.worker.runtime_admission.denied");
     public static readonly Histogram<double> WorkerRuntimeAdmissionRetryDelayMilliseconds =
@@ -339,7 +343,10 @@ public static class AgentDiagnostics
     public static readonly Counter<long> DockerRuntimeOperationAdmissionDenied =
         Meter.CreateCounter<long>("coding_agent.docker.runtime_operation_admission.denied");
     public static readonly Histogram<double> DurableClaimBackoffMilliseconds =
-        Meter.CreateHistogram<double>("coding_agent.durable_claim.backoff", "ms");
+        Meter.CreateHistogram<double>(
+            "coding_agent.durable_claim.backoff",
+            "ms",
+            "Durable work-claim retry delay by fixed worker kind and reason.");
 
     private static long _workerActiveJobsRun;
     private static long _workerActiveJobsDecision;
