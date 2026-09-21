@@ -910,6 +910,150 @@ public sealed partial class SqlServerLlmOperationStoreTests(SqlServerAgentJobSto
         Assert.Contains("malformed UTF-16", error.Message, StringComparison.Ordinal);
     }
 
+    [Theory]
+    [InlineData("node-key", 0xd800)]
+    [InlineData("node-key", 0xdc00)]
+    [InlineData("action-key", 0xd800)]
+    [InlineData("action-key", 0xdc00)]
+    [InlineData("action-type", 0xd800)]
+    [InlineData("action-type", 0xdc00)]
+    [InlineData("handler", 0xd800)]
+    [InlineData("handler", 0xdc00)]
+    [InlineData("response-contract", 0xd800)]
+    [InlineData("response-contract", 0xdc00)]
+    [InlineData("parser", 0xd800)]
+    [InlineData("parser", 0xdc00)]
+    [InlineData("validator", 0xd800)]
+    [InlineData("validator", 0xdc00)]
+    [InlineData("model", 0xd800)]
+    [InlineData("model", 0xdc00)]
+    public async Task DurableControlTextBoundary_RejectsMalformedDefinitionBeforeOpeningSqlConnection(
+        string field, int malformedCodeUnit)
+    {
+        var store = CreateUnavailableStore();
+        var lease = CreateDetachedLease();
+        var malformed = new string((char)malformedCodeUnit, 1);
+        var definition = CreateDefinition(lease.RunAttemptId, "control-text-definition");
+        definition = field switch
+        {
+            "node-key" => definition with { NodeKey = malformed },
+            "action-key" => definition with { ActionKey = malformed },
+            "action-type" => definition with { ActionType = malformed },
+            "handler" => definition with { HandlerVersion = malformed },
+            "response-contract" => definition with { ResponseContractId = malformed },
+            "parser" => definition with { ParserVersion = malformed },
+            "validator" => definition with { ValidatorVersion = malformed },
+            "model" => definition with { RouteModelId = malformed },
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            store.GetOrPrepareAsync(lease, definition));
+
+        Assert.Contains("malformed UTF-16", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("owner", 0xd800)]
+    [InlineData("owner", 0xdc00)]
+    [InlineData("worker", 0xd800)]
+    [InlineData("worker", 0xdc00)]
+    [InlineData("orchestrator", 0xd800)]
+    [InlineData("orchestrator", 0xdc00)]
+    public async Task DurableControlTextBoundary_RejectsMalformedLeaseBeforeOpeningSqlConnection(
+        string field, int malformedCodeUnit)
+    {
+        var store = CreateUnavailableStore();
+        var malformed = new string((char)malformedCodeUnit, 1);
+        var lease = field switch
+        {
+            "owner" => CreateDetachedLease() with { LeaseOwner = malformed },
+            "worker" => CreateDetachedLease() with { WorkerVersion = malformed },
+            "orchestrator" => CreateDetachedLease() with { OrchestratorVersion = malformed },
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            store.GetAsync(lease, Guid.NewGuid()));
+
+        Assert.Contains("malformed UTF-16", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("owner", 0xd800)]
+    [InlineData("owner", 0xdc00)]
+    [InlineData("worker", 0xd800)]
+    [InlineData("worker", 0xdc00)]
+    [InlineData("orchestrator", 0xd800)]
+    [InlineData("orchestrator", 0xdc00)]
+    public async Task DurableControlTextBoundary_RejectsMalformedFinalizationLeaseBeforeOpeningSqlConnection(
+        string field, int malformedCodeUnit)
+    {
+        var store = CreateUnavailableStore();
+        var malformed = new string((char)malformedCodeUnit, 1);
+        var lease = field switch
+        {
+            "owner" => CreateDetachedFinalizationLease() with { LeaseOwner = malformed },
+            "worker" => CreateDetachedFinalizationLease() with { WorkerVersion = malformed },
+            "orchestrator" => CreateDetachedFinalizationLease() with { OrchestratorVersion = malformed },
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            store.ConvergeRunAttemptLlmOperationsAsync(lease, Guid.NewGuid()));
+
+        Assert.Contains("malformed UTF-16", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(0xd800)]
+    [InlineData(0xdc00)]
+    public async Task DurableControlTextBoundary_RejectsMalformedDispatchModelBeforeOpeningSqlConnection(
+        int malformedCodeUnit)
+    {
+        var store = CreateUnavailableStore();
+        var lease = CreateDetachedLease();
+        var attempt = CreateDispatchAttempt() with
+        {
+            ModelId = new string((char)malformedCodeUnit, 1)
+        };
+
+        var error = await Assert.ThrowsAsync<ArgumentException>(() =>
+            store.AuthorizeDispatchAsync(lease, Guid.NewGuid(), attempt));
+
+        Assert.Contains("malformed UTF-16", error.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("failure-class", 0xd800)]
+    [InlineData("failure-class", 0xdc00)]
+    [InlineData("error-code", 0xd800)]
+    [InlineData("error-code", 0xdc00)]
+    [InlineData("recovery-reason", 0xd800)]
+    [InlineData("recovery-reason", 0xdc00)]
+    public async Task DurableControlTextBoundary_RejectsMalformedOutcomeBeforeOpeningSqlConnection(
+        string field, int malformedCodeUnit)
+    {
+        var store = CreateUnavailableStore();
+        var lease = CreateDetachedLease();
+        var malformed = new string((char)malformedCodeUnit, 1);
+
+        var error = field switch
+        {
+            "failure-class" => await Assert.ThrowsAsync<ArgumentException>(() =>
+                store.RecordDefinitiveFailureAsync(
+                    lease, Guid.NewGuid(), 1, malformed, "error-code")),
+            "error-code" => await Assert.ThrowsAsync<ArgumentException>(() =>
+                store.RecordDefinitiveFailureAsync(
+                    lease, Guid.NewGuid(), 1, "failure-class", malformed)),
+            "recovery-reason" => await Assert.ThrowsAsync<ArgumentException>(() =>
+                store.MarkManualRecoveryAsync(lease, Guid.NewGuid(), malformed)),
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
+
+        Assert.Contains("malformed UTF-16", error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task DurablePayloadBoundary_RejectsOversizedPayloadsBeforeOpeningSqlConnection()
     {
@@ -1905,6 +2049,19 @@ public sealed partial class SqlServerLlmOperationStoreTests(SqlServerAgentJobSto
             true,
             Hash("system:" + identity),
             Hash("user:" + identity));
+
+    private static SqlServerLlmOperationStore CreateUnavailableStore() =>
+        new("Server=127.0.0.1,1;Database=missing;Integrated Security=true;Encrypt=false;Connect Timeout=1");
+
+    private static AgentJournalExecutionLease CreateDetachedLease() =>
+        new(
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 1,
+            "control-text-worker", 1, "worker/v1", "orchestrator/v1", 1,
+            1_000, 400, 1_200);
+
+    private static ActionJournalLease CreateDetachedFinalizationLease() =>
+        new(Guid.NewGuid(), "control-text-worker", 1, "worker/v1", "orchestrator/v1");
+
     private Task<string> CreateSchemaDatabaseAsync() =>
         database.CreateDatabaseAsync(File.ReadAllText(SqlServerAgentJobStoreDatabase.FindSchemaScript()));
 

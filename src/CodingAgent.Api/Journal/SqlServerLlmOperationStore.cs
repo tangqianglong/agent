@@ -1996,10 +1996,27 @@ public sealed class SqlServerLlmOperationStore(string connectionString) : ILlmOp
         if (dispatches.Count != operation.AuthorizedDispatches)
             throw Integrity(operation, "authorized dispatch count does not match physical dispatch rows");
 
+        ValidatePersistedOptionalText(
+            operation, operation.FailureClass, MaximumFailureClassLength, nameof(operation.FailureClass));
+        ValidatePersistedOptionalText(
+            operation, operation.ErrorCode, MaximumErrorCodeLength, nameof(operation.ErrorCode));
+        ValidatePersistedOptionalText(
+            operation, operation.ManualRecoveryReasonCode, MaximumReasonCodeLength,
+            nameof(operation.ManualRecoveryReasonCode));
+
         var fallbackSeen = false;
         for (var index = 0; index < dispatches.Count; index++)
         {
             var dispatch = dispatches[index];
+            ValidatePersistedRequiredText(
+                operation, dispatch.ModelId, MaximumModelIdLength,
+                $"dispatch {dispatch.DispatchNo} ModelId");
+            ValidatePersistedOptionalText(
+                operation, dispatch.FailureClass, MaximumFailureClassLength,
+                $"dispatch {dispatch.DispatchNo} FailureClass");
+            ValidatePersistedOptionalText(
+                operation, dispatch.ErrorCode, MaximumErrorCodeLength,
+                $"dispatch {dispatch.DispatchNo} ErrorCode");
             if (dispatch.DispatchNo != index + 1 || !Enum.IsDefined(dispatch.Status))
                 throw Integrity(operation, "contains a non-contiguous or unknown dispatch sequence");
             if (!string.Equals(dispatch.ModelId, operation.RouteModelId, StringComparison.Ordinal) ||
@@ -2700,6 +2717,8 @@ public sealed class SqlServerLlmOperationStore(string connectionString) : ILlmOp
             throw new ArgumentOutOfRangeException(
                 parameterName,
                 $"The value cannot exceed {maximumLength} UTF-16 code units.");
+        if (!DurableLlmPayloadLimits.IsWellFormedUtf16(value))
+            throw new ArgumentException("The value contains malformed UTF-16.", parameterName);
     }
 
     private static void ValidateIdentityComponent(string value, int maximumLength, string parameterName)
@@ -2732,6 +2751,32 @@ public sealed class SqlServerLlmOperationStore(string connectionString) : ILlmOp
         {
             throw Integrity(operation, "contains an invalid frozen logical contract field", exception);
         }
+    }
+
+    private static void ValidatePersistedRequiredText(
+        PersistedOperation operation,
+        string value,
+        int maximumLength,
+        string field)
+    {
+        try
+        {
+            ValidateRequiredLength(value, maximumLength, field);
+        }
+        catch (ArgumentException exception)
+        {
+            throw Integrity(operation, $"contains invalid {field} text", exception);
+        }
+    }
+
+    private static void ValidatePersistedOptionalText(
+        PersistedOperation operation,
+        string? value,
+        int maximumLength,
+        string field)
+    {
+        if (value is null) return;
+        ValidatePersistedRequiredText(operation, value, maximumLength, field);
     }
 
     private static string ComputeHash(string value) =>
