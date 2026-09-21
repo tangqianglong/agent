@@ -211,6 +211,20 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
         }
     }
 
+    internal static void ClearSensitiveFrameBuffer(MemoryStream buffer)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        var length = checked((int)buffer.Length);
+        if (length != 0)
+        {
+            if (!buffer.TryGetBuffer(out var segment))
+                throw new InvalidOperationException("Sensitive OTLP frame buffer is not exposable.");
+            CryptographicOperations.ZeroMemory(segment.AsSpan(0, length));
+        }
+        buffer.SetLength(0);
+        buffer.Position = 0;
+    }
+
     private sealed class WorkerSession : IDisposable
     {
         private readonly Process _process;
@@ -570,53 +584,60 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
 
         private async Task ReadFramesAsync()
         {
+            var buffer = new byte[8192];
+            using var line = new MemoryStream();
             try
             {
-                var buffer = new byte[8192];
-                using var line = new MemoryStream();
                 int count;
                 while ((count = await _process.StandardOutput.BaseStream.ReadAsync(buffer, _lifetime.Token).ConfigureAwait(false)) != 0)
                 {
-                    for (var index = 0; index < count; index++)
+                    try
                     {
-                        if (buffer[index] != (byte)'\n')
+                        for (var index = 0; index < count; index++)
                         {
-                            if (line.Length == MaximumFrameBytes)
-                                throw new JsonException();
-                            line.WriteByte(buffer[index]);
-                            continue;
-                        }
+                            if (buffer[index] != (byte)'\n')
+                            {
+                                if (line.Length == MaximumFrameBytes)
+                                    throw new JsonException();
+                                line.WriteByte(buffer[index]);
+                                continue;
+                            }
 
-                        var frameBytes = line.ToArray();
-                        line.SetLength(0);
-                        try
-                        {
-                            using var document = JsonDocument.Parse(frameBytes);
-                            var frame = document.RootElement;
-                            var names = frame.EnumerateObject().Select(property => property.Name).ToArray();
-                            if (names.Length != names.Distinct(StringComparer.Ordinal).Count())
-                                throw new JsonException();
-                            var kind = frame.GetProperty("kind").GetString();
-                            if (kind == "ready")
+                            var frameBytes = line.ToArray();
+                            try
                             {
-                                if (frame.GetProperty("schemaVersion").GetInt32() != 2 || !_ready.TrySetResult())
+                                ClearSensitiveFrameBuffer(line);
+                                using var document = JsonDocument.Parse(frameBytes);
+                                var frame = document.RootElement;
+                                var names = frame.EnumerateObject().Select(property => property.Name).ToArray();
+                                if (names.Length != names.Distinct(StringComparer.Ordinal).Count())
                                     throw new JsonException();
-                            }
-                            else if (kind == "response" &&
-                                     _pending.TryGetValue(frame.GetProperty("id").GetInt64(), out var waiting))
-                            {
-                                if (!waiting.TrySetResult(frame.Clone()))
+                                var kind = frame.GetProperty("kind").GetString();
+                                if (kind == "ready")
+                                {
+                                    if (frame.GetProperty("schemaVersion").GetInt32() != 2 || !_ready.TrySetResult())
+                                        throw new JsonException();
+                                }
+                                else if (kind == "response" &&
+                                         _pending.TryGetValue(frame.GetProperty("id").GetInt64(), out var waiting))
+                                {
+                                    if (!waiting.TrySetResult(frame.Clone()))
+                                        throw new JsonException();
+                                }
+                                else
+                                {
                                     throw new JsonException();
+                                }
                             }
-                            else
+                            finally
                             {
-                                throw new JsonException();
+                                CryptographicOperations.ZeroMemory(frameBytes);
                             }
                         }
-                        finally
-                        {
-                            CryptographicOperations.ZeroMemory(frameBytes);
-                        }
+                    }
+                    finally
+                    {
+                        CryptographicOperations.ZeroMemory(buffer.AsSpan(0, count));
                     }
                 }
             }
@@ -627,7 +648,21 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
             }
             finally
             {
-                BreakWorker();
+                try
+                {
+                    ClearSensitiveFrameBuffer(line);
+                }
+                finally
+                {
+                    try
+                    {
+                        CryptographicOperations.ZeroMemory(buffer);
+                    }
+                    finally
+                    {
+                        BreakWorker();
+                    }
+                }
             }
         }
 

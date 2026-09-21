@@ -190,6 +190,62 @@ public sealed class OtlpNodeHttpHandlerSecurityTests
     }
 
     [Fact]
+    public void SensitiveFrameBufferClearZeroesBackingStorage()
+    {
+        var secret = Encoding.ASCII.GetBytes("OTLP-SENSITIVE-FRAME-7B4E");
+        using var buffer = new MemoryStream();
+        byte[]? backing = null;
+        var backingOffset = 0;
+        try
+        {
+            buffer.Write(secret);
+            Assert.True(buffer.TryGetBuffer(out var before));
+            backing = Assert.IsType<byte[]>(before.Array);
+            backingOffset = before.Offset;
+            Assert.Equal(secret, backing.AsSpan(backingOffset, secret.Length).ToArray());
+
+            AgentOtlpNodeHttpHandler.ClearSensitiveFrameBuffer(buffer);
+
+            Assert.Equal(0, buffer.Length);
+            Assert.Equal(0, buffer.Position);
+            Assert.All(
+                backing.AsSpan(backingOffset, secret.Length).ToArray(),
+                value => Assert.Equal(0, value));
+        }
+        finally
+        {
+            if (backing is not null)
+                CryptographicOperations.ZeroMemory(backing);
+            CryptographicOperations.ZeroMemory(secret);
+        }
+    }
+
+    [Fact]
+    public void SensitiveFrameBufferClearRejectsNonExposableStorage()
+    {
+        var secret = Encoding.ASCII.GetBytes("OTLP-NONEXPOSABLE-FRAME-2C91");
+        using var buffer = new MemoryStream(
+            secret,
+            0,
+            secret.Length,
+            writable: true,
+            publiclyVisible: false);
+        try
+        {
+            var exception = Assert.Throws<InvalidOperationException>(
+                () => AgentOtlpNodeHttpHandler.ClearSensitiveFrameBuffer(buffer));
+
+            Assert.Equal("Sensitive OTLP frame buffer is not exposable.", exception.Message);
+            Assert.Equal(secret.Length, buffer.Length);
+            Assert.Equal(0, buffer.Position);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(secret);
+        }
+    }
+
+    [Fact]
     public async Task Ipv6LiteralUsesIpSanWithoutBracketedSni()
     {
         if (!OperatingSystem.IsWindows() || !Socket.OSSupportsIPv6)
