@@ -10,7 +10,7 @@ using Xunit.Abstractions;
 
 namespace CodingAgent.UnitTests;
 
-public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
+public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output) : IDisposable
 {
     private const string Message = "Text content is not valid Unicode for its encoding.";
     private static readonly byte[][] InvalidBytes =
@@ -23,6 +23,8 @@ public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
         [0xff, 0xfe, 0, 0, 0, 0xd8, 0, 0], [0, 0, 0xfe, 0xff, 0, 0, 0xd8, 0]
     ];
     private static readonly string[] Texts = ["", "alpha\r\nβ😀\0Z", "\ufffd", "\ufeffinner", "A\rB\nC", "e\u0301 vs é"];
+    private readonly List<string> fixtureRoots = [];
+    private bool testCompleted;
     private static readonly string[] Golden = ["E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855", "4331D7D16EFFB10310E46B700B6167CAAEB9D48455F4914DC1D568241833FC69", "83D544CCC223C057D2BF80D3F2A32982C32C3C0DB8E2674820DA5064783FB097", "2AD7DAF660F3E0CB3DA98D15C0A1E58FCA46F3B53B1AB4A0E382A2CFEC21D70F", "C7C3403B0B74FDB411EBB6F00033165386A7CE605689E0DFF7F35FF7708D532B", "832CACA12D18B70335221A2F851239BCAF2705D20438FBD146ADFFDF6099865D"];
     public static IEnumerable<object[]> InvalidCases() => Enumerable.Range(0, InvalidBytes.Length).Select(id => new object[] { id });
     public static IEnumerable<object[]> AdmissionCases() => from id in Enumerable.Range(0, InvalidBytes.Length) from mode in Enumerable.Range(0, 4) select new object[] { id, mode };
@@ -36,6 +38,7 @@ public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
     {
         var error = Assert.Throws<InvalidDataException>(() => TextContentHasher.Compute(InvalidBytes[id]));
         AssertSafe(error);
+        testCompleted = true;
     }
 
     [Theory, InlineData(0), InlineData(1), InlineData(2)]
@@ -43,6 +46,7 @@ public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
     {
         var text = id switch { 0 => "\ud800", 1 => "\udc00", _ => "x\ud800y" };
         AssertSafe(Assert.Throws<InvalidDataException>(() => TextContentHasher.Compute(text)));
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(AdmissionCases))]
@@ -60,6 +64,7 @@ public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
         });
         AssertSafe(error);
         Assert.Equal(InvalidBytes[id], await File.ReadAllBytesAsync(target));
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(DriftCases))]
@@ -77,6 +82,7 @@ public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
         Assert.Equal(typeof(DurableFileMutationExecutor).GetNestedType("FileMutationStateConflictException", System.Reflection.BindingFlags.NonPublic), error.GetType());
         Assert.Equal(InvalidBytes[id], remaining);
         Assert.Single(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(FrozenCases))]
@@ -100,6 +106,7 @@ public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
         Assert.Equal(0, store.Calls);
         Assert.Equal(before, remaining);
         Assert.Single(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(ExactCases))]
@@ -116,6 +123,7 @@ public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
         var replay = await sut.ExecuteAsync(request, CancellationToken.None);
         Assert.True(replay.ReconciledExistingState);
         Assert.Equal(after, File.Exists(target) ? await File.ReadAllBytesAsync(target) : null);
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(ValidCases))]
@@ -133,6 +141,7 @@ public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
         var result = await Executor().ExecuteAsync(Request(target, DurableFileMutationKind.Update, Encode(expectedText, 1), Encoding.UTF8.GetBytes("changed"), DurableFileContentComparison.BomAwareText, DurableFileContentComparison.ExactBytes), CancellationToken.None);
         Assert.False(result.ReconciledExistingState); Assert.Equal("changed", await File.ReadAllTextAsync(target));
         output.WriteLine($"Valid text vector: id={id}; codec={codec}; hash={expectedHash}");
+        testCompleted = true;
     }
 
     [Fact]
@@ -141,6 +150,16 @@ public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
         var (root, target) = Fixture(InvalidBytes[0]);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => SafeFileAccess.ReadAllTextAsync(root, target, 1024, new CancellationToken(true)));
         Assert.Equal(InvalidBytes[0], await File.ReadAllBytesAsync(target));
+        testCompleted = true;
+    }
+
+    public void Dispose()
+    {
+        if (!testCompleted) return;
+        foreach (var root in fixtureRoots)
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
     }
 
     private static void AssertSafe(InvalidDataException error) { Assert.Equal(Message, error.Message); Assert.Null(error.InnerException); }
@@ -150,11 +169,12 @@ public sealed class LosslessTextMutationIdentityTests(ITestOutputHelper output)
         Encoding encoding = codec switch { 0 => new UTF8Encoding(false, true), 1 => new UTF8Encoding(true, true), 2 => new UnicodeEncoding(false, true, true), 3 => new UnicodeEncoding(true, true, true), 4 => new UTF32Encoding(false, true, true), _ => new UTF32Encoding(true, true, true) };
         return [.. encoding.GetPreamble(), .. encoding.GetBytes(text)];
     }
-    private static (string Root, string Target) Fixture(byte[]? bytes)
+    private (string Root, string Target) Fixture(byte[]? bytes)
     {
         var root = Path.Combine(Path.GetTempPath(), "coding-agent-lossless-text-445", Guid.NewGuid().ToString("N"));
+        fixtureRoots.Add(root);
         Directory.CreateDirectory(root); var target = Path.Combine(root, "Value.md"); if (bytes is not null) File.WriteAllBytes(target, bytes);
-        return (root, target); // Owned small fixtures retained as evidence; no user file cleanup.
+        return (root, target);
     }
     private static DurableFileMutationExecutor Executor() => new(DisabledDurableOperationStore.Instance, new AgentExecutionLeaseAccessor());
     private static DurableFileMutationRequest Request(string target, DurableFileMutationKind operation, byte[]? before, byte[]? after, DurableFileContentComparison beforeComparison, DurableFileContentComparison afterComparison)
