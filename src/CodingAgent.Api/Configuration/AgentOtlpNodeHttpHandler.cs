@@ -29,9 +29,10 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
     private readonly string _nodePath;
     private readonly string _workerPath;
     private readonly string _scratchPath;
-    private readonly ReadOnlyMemory<byte> _caPem;
-    private readonly ReadOnlyMemory<byte> _clientCertificatePem;
-    private readonly ReadOnlyMemory<byte> _clientKeyPem;
+    // Handler-owned copies prevent caller mutation and are scrubbed after the first startup attempt or disposal.
+    private byte[]? _caPem;
+    private byte[]? _clientCertificatePem;
+    private byte[]? _clientKeyPem;
     private readonly TimeSpan _requestTimeout;
     private readonly SemaphoreSlim _startupGate = new(1, 1);
     private WorkerSession? _session;
@@ -58,10 +59,27 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
         _nodePath = Path.GetFullPath(nodePath);
         _workerPath = Path.GetFullPath(workerPath);
         _scratchPath = Path.GetFullPath(scratchPath);
-        _caPem = caPem;
-        _clientCertificatePem = clientCertificatePem;
-        _clientKeyPem = clientKeyPem;
         _requestTimeout = requestTimeout;
+
+        byte[]? ownedCaPem = null;
+        byte[]? ownedClientCertificatePem = null;
+        byte[]? ownedClientKeyPem = null;
+        try
+        {
+            ownedCaPem = caPem.ToArray();
+            ownedClientCertificatePem = clientCertificatePem.ToArray();
+            ownedClientKeyPem = clientKeyPem.ToArray();
+            _caPem = ownedCaPem;
+            _clientCertificatePem = ownedClientCertificatePem;
+            _clientKeyPem = ownedClientKeyPem;
+        }
+        catch
+        {
+            ZeroTlsMaterial(ownedClientKeyPem);
+            ZeroTlsMaterial(ownedClientCertificatePem);
+            ZeroTlsMaterial(ownedCaPem);
+            throw;
+        }
     }
 
     protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken) =>
@@ -106,14 +124,20 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
                 throw new HttpRequestException("Configured OTLP mutual TLS transport is bound to a different authority.");
 
             _origin = authority;
+            var caPem = Volatile.Read(ref _caPem)
+                ?? throw new ObjectDisposedException(nameof(AgentOtlpNodeHttpHandler));
+            var clientCertificatePem = Volatile.Read(ref _clientCertificatePem)
+                ?? throw new ObjectDisposedException(nameof(AgentOtlpNodeHttpHandler));
+            var clientKeyPem = Volatile.Read(ref _clientKeyPem)
+                ?? throw new ObjectDisposedException(nameof(AgentOtlpNodeHttpHandler));
             var created = await WorkerSession.CreateAsync(
                 _nodePath,
                 _workerPath,
                 _scratchPath,
                 new Uri(authority + "/", UriKind.Absolute),
-                _caPem,
-                _clientCertificatePem,
-                _clientKeyPem,
+                caPem,
+                clientCertificatePem,
+                clientKeyPem,
                 _requestTimeout,
                 cancellationToken).ConfigureAwait(false);
             if (Interlocked.CompareExchange(ref _session, created, null) is not null)
@@ -140,7 +164,15 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
         }
         finally
         {
-            _startupGate.Release();
+            try
+            {
+                // The session has consumed its own bounded initialization frame; retain no handler copy.
+                ClearTlsMaterial();
+            }
+            finally
+            {
+                _startupGate.Release();
+            }
         }
     }
 
@@ -175,9 +207,55 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing && Interlocked.Exchange(ref _disposed, 1) == 0)
-            Interlocked.Exchange(ref _session, null)?.Dispose();
-        base.Dispose(disposing);
+        try
+        {
+            if (disposing)
+            {
+                Interlocked.Exchange(ref _disposed, 1);
+                try
+                {
+                    Interlocked.Exchange(ref _session, null)?.Dispose();
+                }
+                finally
+                {
+                    ClearTlsMaterial();
+                }
+            }
+        }
+        finally
+        {
+            base.Dispose(disposing);
+        }
+    }
+
+    private void ClearTlsMaterial()
+    {
+        try
+        {
+            ClearTlsMaterial(ref _clientKeyPem);
+        }
+        finally
+        {
+            try
+            {
+                ClearTlsMaterial(ref _clientCertificatePem);
+            }
+            finally
+            {
+                ClearTlsMaterial(ref _caPem);
+            }
+        }
+    }
+
+    private static void ClearTlsMaterial(ref byte[]? material)
+    {
+        ZeroTlsMaterial(Interlocked.Exchange(ref material, null));
+    }
+
+    private static void ZeroTlsMaterial(byte[]? material)
+    {
+        if (material is not null)
+            CryptographicOperations.ZeroMemory(material);
     }
 
     internal static async Task<byte[]> ReadRequestBodyAsync(

@@ -246,6 +246,123 @@ public sealed class OtlpNodeHttpHandlerSecurityTests
     }
 
     [Fact]
+    public void TlsMaterialIsCopiedAndClearedOnDispose()
+    {
+        var caPem = Encoding.ASCII.GetBytes("synthetic-ca-lifetime");
+        var clientCertificatePem = Encoding.ASCII.GetBytes("synthetic-certificate-lifetime");
+        var clientKeyPem = Encoding.ASCII.GetBytes("synthetic-private-key-lifetime");
+        AgentOtlpNodeHttpHandler? handler = null;
+        byte[]? ownedCaPem = null;
+        byte[]? ownedClientCertificatePem = null;
+        byte[]? ownedClientKeyPem = null;
+        try
+        {
+            handler = new AgentOtlpNodeHttpHandler(
+                Path.Combine(Path.GetTempPath(), "missing-node.exe"),
+                Path.Combine(Path.GetTempPath(), "missing-worker.cjs"),
+                Path.GetTempPath(),
+                caPem,
+                clientCertificatePem,
+                clientKeyPem,
+                TimeSpan.FromSeconds(2));
+            ownedCaPem = RequireOwnedTlsMaterial(handler, "_caPem");
+            ownedClientCertificatePem = RequireOwnedTlsMaterial(handler, "_clientCertificatePem");
+            ownedClientKeyPem = RequireOwnedTlsMaterial(handler, "_clientKeyPem");
+
+            Assert.NotSame(caPem, ownedCaPem);
+            Assert.NotSame(clientCertificatePem, ownedClientCertificatePem);
+            Assert.NotSame(clientKeyPem, ownedClientKeyPem);
+            Assert.Equal(caPem, ownedCaPem);
+            Assert.Equal(clientCertificatePem, ownedClientCertificatePem);
+            Assert.Equal(clientKeyPem, ownedClientKeyPem);
+
+            var ownedCaFirst = ownedCaPem[0];
+            var ownedCertificateFirst = ownedClientCertificatePem[0];
+            var ownedKeyFirst = ownedClientKeyPem[0];
+            caPem[0] ^= 0xff;
+            clientCertificatePem[0] ^= 0xff;
+            clientKeyPem[0] ^= 0xff;
+            Assert.Equal(ownedCaFirst, ownedCaPem[0]);
+            Assert.Equal(ownedCertificateFirst, ownedClientCertificatePem[0]);
+            Assert.Equal(ownedKeyFirst, ownedClientKeyPem[0]);
+
+            handler.Dispose();
+
+            AssertOwnedTlsMaterialCleared(
+                handler,
+                ownedCaPem,
+                ownedClientCertificatePem,
+                ownedClientKeyPem);
+        }
+        finally
+        {
+            handler?.Dispose();
+            ZeroTestMaterial(ownedClientKeyPem);
+            ZeroTestMaterial(ownedClientCertificatePem);
+            ZeroTestMaterial(ownedCaPem);
+            ZeroTestMaterial(clientKeyPem);
+            ZeroTestMaterial(clientCertificatePem);
+            ZeroTestMaterial(caPem);
+        }
+    }
+
+    [Fact]
+    public async Task TlsMaterialIsClearedAfterRejectedStartupAttempt()
+    {
+        var caPem = Encoding.ASCII.GetBytes("synthetic-ca-startup");
+        var clientCertificatePem = Encoding.ASCII.GetBytes("synthetic-certificate-startup");
+        var clientKeyPem = Encoding.ASCII.GetBytes("synthetic-private-key-startup");
+        var missingRoot = Path.Combine(Path.GetTempPath(), $"coding-agent-missing-{Guid.NewGuid():N}");
+        AgentOtlpNodeHttpHandler? handler = null;
+        byte[]? ownedCaPem = null;
+        byte[]? ownedClientCertificatePem = null;
+        byte[]? ownedClientKeyPem = null;
+        try
+        {
+            Assert.False(Directory.Exists(missingRoot));
+            handler = new AgentOtlpNodeHttpHandler(
+                Path.Combine(missingRoot, "node.exe"),
+                Path.Combine(missingRoot, "worker.cjs"),
+                Path.Combine(missingRoot, "scratch"),
+                caPem,
+                clientCertificatePem,
+                clientKeyPem,
+                TimeSpan.FromSeconds(2));
+            ownedCaPem = RequireOwnedTlsMaterial(handler, "_caPem");
+            ownedClientCertificatePem = RequireOwnedTlsMaterial(handler, "_clientCertificatePem");
+            ownedClientKeyPem = RequireOwnedTlsMaterial(handler, "_clientKeyPem");
+            using var invoker = new HttpMessageInvoker(handler, disposeHandler: false);
+            using var request = new HttpRequestMessage(HttpMethod.Post, "https://127.0.0.1:9/v1/traces")
+            {
+                Version = HttpVersion.Version11,
+                VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+                Content = new ByteArrayContent([])
+            };
+
+            var exception = await Assert.ThrowsAsync<InvalidOperationException>(
+                () => invoker.SendAsync(request, CancellationToken.None));
+
+            Assert.Equal("The configured OTLP helper scratch directory is invalid.", exception.Message);
+            AssertOwnedTlsMaterialCleared(
+                handler,
+                ownedCaPem,
+                ownedClientCertificatePem,
+                ownedClientKeyPem);
+            Assert.False(Directory.Exists(missingRoot));
+        }
+        finally
+        {
+            handler?.Dispose();
+            ZeroTestMaterial(ownedClientKeyPem);
+            ZeroTestMaterial(ownedClientCertificatePem);
+            ZeroTestMaterial(ownedCaPem);
+            ZeroTestMaterial(clientKeyPem);
+            ZeroTestMaterial(clientCertificatePem);
+            ZeroTestMaterial(caPem);
+        }
+    }
+
+    [Fact]
     public async Task Ipv6LiteralUsesIpSanWithoutBracketedSni()
     {
         if (!OperatingSystem.IsWindows() || !Socket.OSSupportsIPv6)
@@ -753,6 +870,38 @@ public sealed class OtlpNodeHttpHandlerSecurityTests
           });
         });
         """;
+
+    private static byte[] RequireOwnedTlsMaterial(AgentOtlpNodeHttpHandler handler, string fieldName)
+    {
+        var field = typeof(AgentOtlpNodeHttpHandler).GetField(
+            fieldName,
+            BindingFlags.Instance | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException($"Unable to inspect {fieldName}.");
+        return Assert.IsType<byte[]>(field.GetValue(handler));
+    }
+
+    private static void AssertOwnedTlsMaterialCleared(
+        AgentOtlpNodeHttpHandler handler,
+        params byte[][] ownedMaterials)
+    {
+        foreach (var fieldName in new[] { "_caPem", "_clientCertificatePem", "_clientKeyPem" })
+        {
+            var field = typeof(AgentOtlpNodeHttpHandler).GetField(
+                fieldName,
+                BindingFlags.Instance | BindingFlags.NonPublic)
+                ?? throw new InvalidOperationException($"Unable to inspect {fieldName}.");
+            Assert.Null(field.GetValue(handler));
+        }
+
+        foreach (var material in ownedMaterials)
+            Assert.All(material, value => Assert.Equal(0, value));
+    }
+
+    private static void ZeroTestMaterial(byte[]? material)
+    {
+        if (material is not null)
+            CryptographicOperations.ZeroMemory(material);
+    }
 
     private static string RequireReviewedNodePath()
     {
