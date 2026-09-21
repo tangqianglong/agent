@@ -41,6 +41,10 @@ class LocalRuntimeAclTests(unittest.TestCase):
         return self.m.evaluate_private_descriptor(descriptor() if data is None else data,
                                                    caller, require_protected=directory)
 
+    def evaluate_exact(self, data=None, *, caller=USER):
+        return self.m.evaluate_exact_runtime_directory_descriptor(
+            descriptor() if data is None else data, caller)
+
     def test_protected_private_directory_accepts_only_trusted_principals(self):
         result = self.evaluate()
         self.assertEqual('caller', result.owner_role)
@@ -48,6 +52,36 @@ class LocalRuntimeAclTests(unittest.TestCase):
         self.assertEqual(3, result.ace_count)
         self.assertNotIn(USER, repr(result))
 
+    def test_exact_runtime_directory_matches_the_initializer_contract(self):
+        for data in (descriptor(), descriptor(aces=[
+                (0, 3, FULL, ADMIN), (0, 3, FULL, USER), (0, 3, FULL, SYSTEM)])):
+            with self.subTest(data=data):
+                result = self.evaluate_exact(data)
+                self.assertEqual('caller', result.owner_role)
+                self.assertTrue(result.dacl_protected)
+                self.assertEqual(3, result.ace_count)
+
+    def test_exact_runtime_directory_rejects_any_nonidentical_acl_with_one_code(self):
+        variants = (
+            descriptor(owner=SYSTEM),
+            descriptor(owner=ADMIN),
+            descriptor(owner=OTHER),
+            descriptor(control=0x8004),
+            descriptor(aces=[(0, 3, FULL, USER), (0, 3, FULL, SYSTEM)]),
+            descriptor(aces=[(0, 3, FULL, USER), (0, 3, FULL, SYSTEM),
+                             (0, 3, FULL, ADMIN), (0, 3, FULL, ADMIN)]),
+            descriptor(aces=[(0, 0, FULL, USER), (0, 3, FULL, SYSTEM),
+                             (0, 3, FULL, ADMIN)]),
+            descriptor(aces=[(0, 3, 1, USER), (0, 3, FULL, SYSTEM),
+                             (0, 3, FULL, ADMIN)]),
+            descriptor(aces=[(1, 3, FULL, USER), (0, 3, FULL, SYSTEM),
+                             (0, 3, FULL, ADMIN)]),
+        )
+        for data in variants:
+            with self.subTest(data=data):
+                with self.assertRaisesRegex(self.m.SecurityPolicyError,
+                                            'runtime_directory_acl_not_exact'):
+                    self.evaluate_exact(data)
     def test_system_and_admin_owners_are_the_only_other_trusted_owners(self):
         for owner, role in ((SYSTEM, 'system'), (ADMIN, 'administrators')):
             self.assertEqual(role, self.evaluate(descriptor(owner=owner)).owner_role)

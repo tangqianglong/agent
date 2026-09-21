@@ -201,6 +201,13 @@ class SecurityNativeTests(unittest.TestCase):
         self.assertEqual(1, len(self.kernel.LocalFree.calls))
         self.assertEqual(1, len(self.kernel.CloseHandle.calls))
 
+    def test_exact_runtime_directory_check_uses_the_same_held_handle(self):
+        result = self.api.check_exact_runtime_directory(123)
+        self.assertEqual('caller', result.owner_role)
+        self.assertEqual(1, len(self.advapi.GetSecurityInfo.calls))
+        self.assertEqual(1, len(self.kernel.LocalFree.calls))
+        self.assertEqual(1, len(self.kernel.CloseHandle.calls))
+
 
 class PrivateStagingTests(unittest.TestCase):
     def setUp(self):

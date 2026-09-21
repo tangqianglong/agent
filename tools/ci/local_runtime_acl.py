@@ -123,6 +123,34 @@ def evaluate_private_descriptor(data, caller_sid, *, require_protected=True):
     return PrivateDescriptor(roles[owner_sid], protected, count)
 
 
+def evaluate_exact_runtime_directory_descriptor(data, caller_sid):
+    """Require the exact private-directory ACL emitted by the initializer."""
+    caller_sid = _canonical_caller(caller_sid)
+    try:
+        result = evaluate_private_descriptor(data, caller_sid, require_protected=True)
+    except SecurityPolicyError:
+        raise SecurityPolicyError("runtime_directory_acl_not_exact") from None
+    if result.owner_role != "caller" or result.ace_count != 3:
+        raise SecurityPolicyError("runtime_directory_acl_not_exact")
+
+    dacl = struct.unpack_from("<BBHIIII", data)[6]
+    count = struct.unpack_from("<BBHHH", data, dacl)[3]
+    cursor = dacl + 8
+    expected = {caller_sid, SYSTEM, ADMINISTRATORS}
+    seen = set()
+    for _ in range(count):
+        kind, flags, length, mask = struct.unpack_from("<BBHI", data, cursor)
+        principal, _ = _sid(data, cursor + 8, cursor + length)
+        if (kind != 0 or flags != 3 or mask != 0x1f01ff
+                or principal not in expected or principal in seen):
+            raise SecurityPolicyError("runtime_directory_acl_not_exact")
+        seen.add(principal)
+        cursor += length
+    if seen != expected:
+        raise SecurityPolicyError("runtime_directory_acl_not_exact")
+    return result
+
+
 DWORD, HANDLE, BOOL = C.c_uint32, C.c_void_p, C.c_int32
 
 
@@ -241,3 +269,7 @@ class _WindowsSecurityApi:
         caller = self.caller_sid()
         return evaluate_private_descriptor(self.descriptor(handle), caller,
                                            require_protected=require_protected)
+
+    def check_exact_runtime_directory(self, handle):
+        caller = self.caller_sid()
+        return evaluate_exact_runtime_directory_descriptor(self.descriptor(handle), caller)

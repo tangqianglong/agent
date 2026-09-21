@@ -410,7 +410,7 @@ class _Inventory:
 
 class _MediaWindowsApi(_PrivateWindowsApi):
     def __init__(self, *, kernel=None, ntdll=None, security=None, inventory=None):
-        super().__init__(kernel=kernel, ntdll=ntdll, security=security)
+        super().__init__(kernel=kernel, ntdll=ntdll, security=security, exact_directories=True)
         self.inventory = inventory if inventory is not None else _Inventory(kernel=kernel)
 
     def open_directory(self, path, *, lock_writes):

@@ -463,14 +463,25 @@ class _WindowsApi:
 class _PrivateWindowsApi(_WindowsApi):
     """ACL admission on exactly the handles used by staging, before payload writes."""
 
-    def __init__(self, *, kernel=None, ntdll=None, security=None):
+    def __init__(self, *, kernel=None, ntdll=None, security=None, exact_directories=False):
+        if type(exact_directories) is not bool:
+            raise SecurityPolicyError("exact_directory_policy_invalid")
         super().__init__(kernel=kernel, ntdll=ntdll, read_security=True)
         self._security = security if security is not None else _WindowsSecurityApi()
+        self._exact_directories = exact_directories
         self._private_handles = {}
+
+    def _check_directory(self, handle):
+        if self._exact_directories:
+            return self._security.check_exact_runtime_directory(handle)
+        return self._security.check_private(handle, require_protected=True)
 
     def _admit(self, handle, *, directory):
         try:
-            self._security.check_private(handle, require_protected=directory)
+            if directory:
+                self._check_directory(handle)
+            else:
+                self._security.check_private(handle, require_protected=False)
         except BaseException as error:
             try:
                 self.close(handle)
@@ -489,7 +500,7 @@ class _PrivateWindowsApi(_WindowsApi):
     def create_relative(self, parent, leaf):
         if self._private_handles.get(parent) is not True:
             raise SecurityPolicyError("private_parent_required")
-        self._security.check_private(parent, require_protected=True)
+        self._check_directory(parent)
         handle = super().create_relative(parent, leaf)
         # The new file is empty and exclusive. Reject unsafe inheritance before
         # any payload; leave no acceptance receipt and do not delete on failure.
@@ -498,14 +509,17 @@ class _PrivateWindowsApi(_WindowsApi):
     def open_existing_relative(self, parent, leaf):
         if self._private_handles.get(parent) is not True:
             raise SecurityPolicyError("private_parent_required")
-        self._security.check_private(parent, require_protected=True)
+        self._check_directory(parent)
         handle = super().open_existing_relative(parent, leaf)
         return self._admit(handle, directory=False)
 
     def describe(self, handle):
         result = super().describe(handle)
         if handle in self._private_handles:
-            self._security.check_private(handle, require_protected=self._private_handles[handle])
+            if self._private_handles[handle]:
+                self._check_directory(handle)
+            else:
+                self._security.check_private(handle, require_protected=False)
         return result
 
     def close(self, handle):

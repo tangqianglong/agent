@@ -199,7 +199,8 @@ class PrivateApiTests(unittest.TestCase):
         self.kernel.CreateFileW.result = 123
         self.assertEqual(123, self.api.open_directory(ROOT, lock_writes=True))
         self.assertEqual((ROOT, 0x200a1, 1, None, 3, 0x2200000, None), self.kernel.CreateFileW.calls[-1])
-        self.security.check_private.assert_called_once_with(123, require_protected=True)
+        self.security.check_exact_runtime_directory.assert_called_once_with(123)
+        self.security.check_private.assert_not_called()
         self.assertIs(self.api._private_handles[123], True)
 
     def test_existing_media_requires_private_parent_and_rechecks_file_acl(self):
@@ -212,15 +213,37 @@ class PrivateApiTests(unittest.TestCase):
         self.nt.NtCreateFile.action = opened
         self.assertEqual(789, self.api.open_existing_relative(456, m.FINAL_LEAF))
         self.assertEqual(0x120081, self.nt.NtCreateFile.calls[-1][1])
-        self.assertEqual([mock.call(456, require_protected=True),
-                          mock.call(789, require_protected=False)],
-                         self.security.check_private.call_args_list)
+        self.security.check_exact_runtime_directory.assert_called_once_with(456)
+        self.security.check_private.assert_called_once_with(789, require_protected=False)
         self.assertIs(self.api._private_handles[789], False)
+
+    def test_new_media_rechecks_exact_parent_before_admitting_empty_child(self):
+        self.api._private_handles[456] = True
+        def created(handle, access, attrs, iosb, *args):
+            C.cast(handle, C.POINTER(m.HANDLE)).contents.value = 789
+            state = C.cast(iosb, C.POINTER(staging._IoStatus)).contents
+            state.Status, state.Information = 0, 2
+            return 0
+        self.nt.NtCreateFile.action = created
+        self.assertEqual(789, self.api.create_relative(456, m.PARTIAL_LEAF))
+        self.security.check_exact_runtime_directory.assert_called_once_with(456)
+        self.security.check_private.assert_called_once_with(789, require_protected=False)
+        self.assertIs(self.api._private_handles[789], False)
+
+    def test_held_media_directories_use_exact_acl_on_describe(self):
+        self.api._private_handles.update({123: True, 789: False})
+        with mock.patch.object(staging._WindowsApi, 'describe', return_value={'attributes': 128}):
+            self.api.describe(123)
+            self.api.describe(789)
+            self.api.describe(999)
+        self.security.check_exact_runtime_directory.assert_called_once_with(123)
+        self.security.check_private.assert_called_once_with(789, require_protected=False)
 
     def test_existing_media_never_opens_beneath_nonprivate_parent(self):
         with self.assertRaisesRegex(Exception, 'private_parent_required'):
             self.api.open_existing_relative(456, m.FINAL_LEAF)
         self.assertEqual([], self.nt.NtCreateFile.calls)
+        self.security.check_exact_runtime_directory.assert_not_called()
         self.security.check_private.assert_not_called()
 
     def test_nonprivate_ancestor_cannot_be_enumerated(self):
@@ -229,12 +252,13 @@ class PrivateApiTests(unittest.TestCase):
         self.assertEqual(0xa0, self.kernel.CreateFileW.calls[-1][1])
         with self.assertRaises(m.PreparationError): self.api.entries(123, lambda: None)
         with self.assertRaises(m.PreparationError): self.api.usage(123, directory=True)
+        self.security.check_exact_runtime_directory.assert_not_called()
         self.security.check_private.assert_not_called()
         self.inventory.entries.assert_not_called()
 
     def test_failed_acl_closes_handle_without_inventory_fallback(self):
         self.kernel.CreateFileW.result = 123
-        self.security.check_private.side_effect = RuntimeError("acl-denied")
+        self.security.check_exact_runtime_directory.side_effect = RuntimeError("acl-denied")
         with self.assertRaisesRegex(RuntimeError, "acl-denied"): self.api.open_directory(ROOT, lock_writes=True)
         self.assertEqual([(123,)], self.kernel.CloseHandle.calls)
         self.inventory.entries.assert_not_called()
@@ -244,6 +268,7 @@ class PrivateApiTests(unittest.TestCase):
             with self.subTest(handle=handle):
                 self.setUp(); self.kernel.CreateFileW.result = handle
                 with self.assertRaises(OSError): self.api.open_directory(ROOT, lock_writes=True)
+                self.security.check_exact_runtime_directory.assert_not_called()
                 self.security.check_private.assert_not_called()
 
 
