@@ -452,16 +452,10 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
                 if (!_pending.TryAdd(id, completion))
                     throw new HttpRequestException("OTLP helper request identity collision.");
 
-                await WriteJsonAsync(new
-                {
-                    kind = "request",
-                    id,
-                    uri = uri.AbsoluteUri,
-                    method = request.Method.Method,
-                    protocol = request.Version.Major == 2 ? "h2" : "http/1.1",
-                    headers,
-                    body = Convert.ToBase64String(body)
-                }, linked.Token).ConfigureAwait(false);
+                await WriteBytesAsync(
+                    () => CreateRequestFrame(id, uri, request.Method, request.Version, headers, body),
+                    appendNewline: true,
+                    linked.Token).ConfigureAwait(false);
 
                 JsonElement frame;
                 try
@@ -828,6 +822,34 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
     }
 
     private sealed class WorkerProtocolException(string message) : Exception(message);
+
+    internal static byte[] CreateRequestFrame(
+        long id,
+        Uri uri,
+        HttpMethod method,
+        Version version,
+        IReadOnlyList<string[]> headers,
+        byte[] body)
+    {
+        ArgumentNullException.ThrowIfNull(uri);
+        ArgumentNullException.ThrowIfNull(method);
+        ArgumentNullException.ThrowIfNull(version);
+        ArgumentNullException.ThrowIfNull(headers);
+        ArgumentNullException.ThrowIfNull(body);
+
+        // Keep request content as mutable binary until System.Text.Json writes base64 directly
+        // into the bounded frame. Avoid an immutable base64 string that cannot be scrubbed.
+        return JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            kind = "request",
+            id,
+            uri = uri.AbsoluteUri,
+            method = method.Method,
+            protocol = version.Major == 2 ? "h2" : "http/1.1",
+            headers,
+            body
+        });
+    }
 
     private static string NormalizeWorkerDiagnostic(JsonElement frame)
     {

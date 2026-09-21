@@ -190,6 +190,46 @@ public sealed class OtlpNodeHttpHandlerSecurityTests
     }
 
     [Fact]
+    public void RequestFrameSerializationKeepsBodyBinaryUntilJsonSerialization()
+    {
+        var body = new byte[] { 0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff };
+        byte[]? frame = null;
+        byte[]? decodedBody = null;
+        try
+        {
+            frame = AgentOtlpNodeHttpHandler.CreateRequestFrame(
+                17,
+                new Uri("https://127.0.0.1:4318/v1/traces"),
+                HttpMethod.Post,
+                HttpVersion.Version20,
+                new List<string[]> { new[] { "content-type", "application/x-protobuf" } },
+                body);
+
+            using var document = JsonDocument.Parse(frame);
+            var root = document.RootElement;
+            Assert.Equal("request", root.GetProperty("kind").GetString());
+            Assert.Equal(17, root.GetProperty("id").GetInt64());
+            Assert.Equal("https://127.0.0.1:4318/v1/traces", root.GetProperty("uri").GetString());
+            Assert.Equal("POST", root.GetProperty("method").GetString());
+            Assert.Equal("h2", root.GetProperty("protocol").GetString());
+            Assert.Equal("content-type", root.GetProperty("headers")[0][0].GetString());
+            Assert.Equal("application/x-protobuf", root.GetProperty("headers")[0][1].GetString());
+            decodedBody = root.GetProperty("body").GetBytesFromBase64();
+            Assert.Equal(body, decodedBody);
+
+            var source = File.ReadAllText(RepositoryTestPaths.GetRepositoryFile(
+                "src", "CodingAgent.Api", "Configuration", "AgentOtlpNodeHttpHandler.cs"));
+            Assert.DoesNotContain("Convert.ToBase64String(body)", source, StringComparison.Ordinal);
+        }
+        finally
+        {
+            ZeroTestMaterial(decodedBody);
+            ZeroTestMaterial(frame);
+            ZeroTestMaterial(body);
+        }
+    }
+
+    [Fact]
     public void SensitiveFrameBufferClearZeroesBackingStorage()
     {
         var secret = Encoding.ASCII.GetBytes("OTLP-SENSITIVE-FRAME-7B4E");
