@@ -1835,6 +1835,74 @@ public sealed class SqlServerActionJournalTests(SqlServerAgentJobStoreDatabase d
             canonical, entity, field));
     }
 
+    [Fact]
+    public void PersistedEnumBoundary_RejectsUnknownValuesWithoutDisclosure()
+    {
+        const string entity = "action operation 12c34e7a-2105-4db0-9018-66af05dd3661";
+        const string rejectedValue = "255";
+
+        var exceptions = new[]
+        {
+            Assert.Throws<ActionJournalIntegrityException>(() =>
+                SqlServerActionJournalRepository.ValidatePersistedEnum(
+                    (RunAttemptStatus)byte.MaxValue, entity, nameof(RunAttemptStatus))),
+            Assert.Throws<ActionJournalIntegrityException>(() =>
+                SqlServerActionJournalRepository.ValidatePersistedEnum(
+                    (NodeExecutionStatus)byte.MaxValue, entity, nameof(NodeExecutionStatus))),
+            Assert.Throws<ActionJournalIntegrityException>(() =>
+                SqlServerActionJournalRepository.ValidatePersistedEnum(
+                    (ActionOperationStatus)byte.MaxValue, entity, nameof(ActionOperationStatus))),
+            Assert.Throws<ActionJournalIntegrityException>(() =>
+                SqlServerActionJournalRepository.ValidatePersistedEnum(
+                    (ActionReplayClass)byte.MaxValue, entity, nameof(ActionReplayClass)))
+        };
+
+        foreach (var exception in exceptions)
+        {
+            Assert.Contains(entity, exception.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain(rejectedValue, exception.ToString(), StringComparison.Ordinal);
+            Assert.Null(exception.InnerException);
+        }
+    }
+
+    [Fact]
+    public void PersistedEnumBoundary_PreservesEveryDefinedValue()
+    {
+        AssertDefinedValuesPreserved<RunAttemptStatus>();
+        AssertDefinedValuesPreserved<NodeExecutionStatus>();
+        AssertDefinedValuesPreserved<ActionOperationStatus>();
+        AssertDefinedValuesPreserved<ActionReplayClass>();
+
+        static void AssertDefinedValuesPreserved<TEnum>() where TEnum : struct, Enum
+        {
+            foreach (var value in Enum.GetValues<TEnum>())
+            {
+                Assert.Equal(value, SqlServerActionJournalRepository.ValidatePersistedEnum(
+                    value, "defined enum fixture", typeof(TEnum).Name));
+            }
+        }
+    }
+
+    [Fact]
+    public void PersistedRunFinalizationTextBoundary_RejectsOversizedFieldsWithoutDisclosure()
+    {
+        const string entity = "action operation 24b5ba9f-15f5-4d20-a1f4-dd0920bd9dd0";
+        var oversizedFailureClass = new string('f', 65);
+        var oversizedErrorCode = new string('e', 129);
+
+        var failureClassException = Assert.Throws<ActionJournalIntegrityException>(() =>
+            SqlServerActionJournalRepository.ValidatePersistedOptionalText(
+                oversizedFailureClass, 64, entity, "FailureClass"));
+        var errorCodeException = Assert.Throws<ActionJournalIntegrityException>(() =>
+            SqlServerActionJournalRepository.ValidatePersistedOptionalText(
+                oversizedErrorCode, 128, entity, "ErrorCode"));
+
+        Assert.Contains("FailureClass", failureClassException.Message, StringComparison.Ordinal);
+        Assert.Contains("ErrorCode", errorCodeException.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(oversizedFailureClass, failureClassException.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(oversizedErrorCode, errorCodeException.ToString(), StringComparison.Ordinal);
+    }
+
     [SqlServerConfiguredFact]
     public async Task RunAttemptWriterCompatibility_IsDirectionalPhaseScopedAndExpiresAtRuntime()
     {

@@ -239,8 +239,16 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                 WithFrozenRunAttemptDeadline(
                     new RunAttemptHandle(
                         inserted.GetGuid(0), inserted.GetGuid(1), inserted.GetInt32(2), inserted.GetGuid(3),
-                        (RunAttemptStatus)inserted.GetByte(4),
-                        inserted.IsDBNull(5) ? null : (RunAttemptStatus)inserted.GetByte(5)),
+                        ValidatePersistedEnum(
+                            (RunAttemptStatus)inserted.GetByte(4),
+                            $"run attempt {definition.RunAttemptId}",
+                            nameof(RunAttemptHandle.Status)),
+                        inserted.IsDBNull(5)
+                            ? null
+                            : ValidatePersistedEnum(
+                                (RunAttemptStatus)inserted.GetByte(5),
+                                $"run attempt {definition.RunAttemptId}",
+                                nameof(RunAttemptHandle.FinalizationTargetStatus))),
                     inserted.GetFieldValue<DateTimeOffset>(6),
                     inserted.GetFieldValue<DateTimeOffset>(7),
                     inserted.GetFieldValue<DateTimeOffset>(8)),
@@ -373,8 +381,16 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                 throw LeaseRejected(lease, $"begin finalization for run attempt {runAttemptId}");
             return new RunAttemptHandle(
                 updated.GetGuid(0), updated.GetGuid(1), updated.GetInt32(2), updated.GetGuid(3),
-                (RunAttemptStatus)updated.GetByte(4),
-                updated.IsDBNull(5) ? null : (RunAttemptStatus)updated.GetByte(5));
+                ValidatePersistedEnum(
+                    (RunAttemptStatus)updated.GetByte(4),
+                    $"run attempt {runAttemptId}",
+                    nameof(RunAttemptHandle.Status)),
+                updated.IsDBNull(5)
+                    ? null
+                    : ValidatePersistedEnum(
+                        (RunAttemptStatus)updated.GetByte(5),
+                        $"run attempt {runAttemptId}",
+                        nameof(RunAttemptHandle.FinalizationTargetStatus)));
         }, cancellationToken);
     }
 
@@ -445,12 +461,17 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                 await using var reader = await selectOperations.ExecuteReaderAsync(cancellationToken);
                 while (await reader.ReadAsync(cancellationToken))
                 {
+                    var operationId = reader.GetGuid(0);
+                    var entity = $"action operation {operationId}";
                     operations.Add(new RunFinalizationOperation(
-                        reader.GetGuid(0),
-                        (ActionOperationStatus)reader.GetByte(1),
+                        operationId,
+                        ValidatePersistedEnum(
+                            (ActionOperationStatus)reader.GetByte(1), entity, nameof(RunFinalizationOperation.Status)),
                         reader.GetInt32(2),
-                        GetNullableString(reader, 3),
-                        GetNullableString(reader, 4)));
+                        ValidatePersistedOptionalText(
+                            GetNullableString(reader, 3), 64, entity, nameof(RunFinalizationOperation.FailureClass)),
+                        ValidatePersistedOptionalText(
+                            GetNullableString(reader, 4), 128, entity, nameof(RunFinalizationOperation.ErrorCode))));
                 }
             }
 
@@ -677,8 +698,16 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                 throw LeaseRejected(lease, $"transition run attempt {runAttemptId}");
             return new RunAttemptHandle(
                 updated.GetGuid(0), updated.GetGuid(1), updated.GetInt32(2), updated.GetGuid(3),
-                (RunAttemptStatus)updated.GetByte(4),
-                updated.IsDBNull(5) ? null : (RunAttemptStatus)updated.GetByte(5));
+                ValidatePersistedEnum(
+                    (RunAttemptStatus)updated.GetByte(4),
+                    $"run attempt {runAttemptId}",
+                    nameof(RunAttemptHandle.Status)),
+                updated.IsDBNull(5)
+                    ? null
+                    : ValidatePersistedEnum(
+                        (RunAttemptStatus)updated.GetByte(5),
+                        $"run attempt {runAttemptId}",
+                        nameof(RunAttemptHandle.FinalizationTargetStatus)));
         }, cancellationToken);
     }
 
@@ -746,7 +775,10 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                 throw LeaseRejected(lease, "prepare node execution");
             return new NodeExecutionHandle(
                 inserted.GetGuid(0), inserted.GetGuid(1), inserted.GetString(2),
-                (NodeExecutionStatus)inserted.GetByte(3));
+                ValidatePersistedEnum(
+                    (NodeExecutionStatus)inserted.GetByte(3),
+                    $"node execution {definition.NodeExecutionId}",
+                    nameof(NodeExecutionHandle.Status)));
         }, cancellationToken);
     }
 
@@ -818,7 +850,11 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                 if (!await inserted.ReadAsync(cancellationToken))
                     throw LeaseRejected(lease, "prepare action operation");
                 handle = new ActionOperationHandle(
-                    inserted.GetGuid(0), inserted.GetGuid(1), (ActionOperationStatus)inserted.GetByte(2),
+                    inserted.GetGuid(0), inserted.GetGuid(1),
+                    ValidatePersistedEnum(
+                        (ActionOperationStatus)inserted.GetByte(2),
+                        $"action operation {definition.OperationId}",
+                        nameof(ActionOperationHandle.Status)),
                     inserted.GetInt32(3), inserted.GetInt32(4));
             }
 
@@ -900,7 +936,11 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                     if (!await reader.ReadAsync(cancellationToken))
                         throw LeaseRejected(lease, $"transition operation {operationId}");
                     updated = new ActionOperationHandle(
-                        reader.GetGuid(0), reader.GetGuid(1), (ActionOperationStatus)reader.GetByte(2),
+                        reader.GetGuid(0), reader.GetGuid(1),
+                        ValidatePersistedEnum(
+                            (ActionOperationStatus)reader.GetByte(2),
+                            $"action operation {operationId}",
+                            nameof(ActionOperationHandle.Status)),
                         reader.GetInt32(3), reader.GetInt32(4));
                 }
                 catch (SqlException exception) when (
@@ -1384,8 +1424,12 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                 reader.GetInt32(5),
                 ValidatePersistedRequiredText(
                     reader.GetString(6), 100, entity, nameof(ActionOperationEvent.EventType)),
-                reader.IsDBNull(7) ? null : (ActionOperationStatus)reader.GetByte(7),
-                (ActionOperationStatus)reader.GetByte(8),
+                reader.IsDBNull(7)
+                    ? null
+                    : ValidatePersistedEnum(
+                        (ActionOperationStatus)reader.GetByte(7), entity, nameof(ActionOperationEvent.FromStatus)),
+                ValidatePersistedEnum(
+                    (ActionOperationStatus)reader.GetByte(8), entity, nameof(ActionOperationEvent.ToStatus)),
                 ValidatePersistedRequiredText(
                     reader.GetString(9), MaximumLeaseOwnerLength, entity, nameof(ActionOperationEvent.WorkerId)),
                 ValidatePersistedRequiredText(
@@ -1436,7 +1480,8 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
             reader.GetGuid(1),
             reader.GetInt32(2),
             reader.GetGuid(3),
-            (RunAttemptStatus)reader.GetByte(4),
+            ValidatePersistedEnum(
+                (RunAttemptStatus)reader.GetByte(4), entity, nameof(PersistedRunAttempt.Status)),
             ValidatePersistedHash(reader.GetString(5), entity, nameof(PersistedRunAttempt.InputHash)),
             ValidatePersistedRequiredText(
                 reader.GetString(6), MaximumVersionLength, entity, nameof(PersistedRunAttempt.OrchestratorVersion)),
@@ -1446,7 +1491,12 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
             reader.IsDBNull(9) ? null : reader.GetInt16(9),
             ValidatePersistedOptionalHash(
                 GetNullableString(reader, 10), entity, nameof(PersistedRunAttempt.WriterArtifactSha256)),
-            reader.IsDBNull(11) ? null : (RunAttemptStatus)reader.GetByte(11));
+            reader.IsDBNull(11)
+                ? null
+                : ValidatePersistedEnum(
+                    (RunAttemptStatus)reader.GetByte(11),
+                    entity,
+                    nameof(PersistedRunAttempt.FinalizationTargetStatus)));
     }
 
     private static RunAttemptHandle ReadPreparedRunAttemptHandle(
@@ -1550,7 +1600,8 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
             reader.GetGuid(1),
             ValidatePersistedRequiredText(
                 reader.GetString(2), 1024, entity, nameof(PersistedNodeExecution.NodeKey)),
-            (NodeExecutionStatus)reader.GetByte(3),
+            ValidatePersistedEnum(
+                (NodeExecutionStatus)reader.GetByte(3), entity, nameof(PersistedNodeExecution.Status)),
             ValidatePersistedHash(reader.GetString(4), entity, nameof(PersistedNodeExecution.InputHash)),
             ValidatePersistedRequiredText(
                 reader.GetString(5), 100, entity, nameof(PersistedNodeExecution.NodeType)),
@@ -1569,13 +1620,15 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
             reader.GetGuid(1),
             ValidatePersistedRequiredText(
                 reader.GetString(2), 1024, entity, nameof(PersistedPreparedAction.ActionKey)),
-            (ActionOperationStatus)reader.GetByte(3),
+            ValidatePersistedEnum(
+                (ActionOperationStatus)reader.GetByte(3), entity, nameof(PersistedPreparedAction.Status)),
             reader.GetInt32(4),
             reader.GetInt32(5),
             ValidatePersistedHash(reader.GetString(6), entity, nameof(PersistedPreparedAction.InputHash)),
             ValidatePersistedRequiredText(
                 reader.GetString(7), 100, entity, nameof(PersistedPreparedAction.ActionType)),
-            (ActionReplayClass)reader.GetByte(8),
+            ValidatePersistedEnum(
+                (ActionReplayClass)reader.GetByte(8), entity, nameof(PersistedPreparedAction.ReplayClass)),
             ValidatePersistedRequiredText(
                 reader.GetString(9), MaximumVersionLength, entity, nameof(PersistedPreparedAction.HandlerVersion)),
             reader.GetInt16(10),
@@ -2159,6 +2212,15 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
     internal static string? ValidatePersistedOptionalHash(string? value, string entity, string field) =>
         value is null ? null : ValidatePersistedHash(value, entity, field);
 
+    internal static TEnum ValidatePersistedEnum<TEnum>(TEnum value, string entity, string field)
+        where TEnum : struct, Enum
+    {
+        if (!Enum.IsDefined(typeof(TEnum), value))
+            throw new ActionJournalIntegrityException(
+                $"Persisted {entity} contains invalid {field} enum value.");
+        return value;
+    }
+
     private static ActionJournalIntegrityException InvalidPersistedText(
         string entity,
         string field,
@@ -2725,7 +2787,10 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
         {
             var entity = $"action operation {operationId}";
             return new PersistedOperation(
-                reader.GetGuid(0), (ActionOperationStatus)reader.GetByte(1), reader.GetInt32(2), reader.GetInt32(3),
+                reader.GetGuid(0),
+                ValidatePersistedEnum(
+                    (ActionOperationStatus)reader.GetByte(1), entity, nameof(Status)),
+                reader.GetInt32(2), reader.GetInt32(3),
                 ValidatePersistedOptionalText(
                     GetNullableString(reader, 4), 512, entity, nameof(ExternalIdentity)),
                 ValidatePersistedOptionalHash(GetNullableString(reader, 5), entity, nameof(OutputHash)),
