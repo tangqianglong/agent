@@ -71,6 +71,7 @@ public sealed class ApprovalCheckpoint
     // and null is reserved for legacy snapshots. The identity and expiry are frozen with the intent.
     public int? RetainedBranchContractVersion { get; set; }
     public Guid? RetainedBranchRetentionId { get; set; }
+    public DateTimeOffset? RetainedBranchCreatedAt { get; set; }
     public DateTimeOffset? RetainedBranchExpiresAt { get; set; }
 
     public string? IntegrationHeadSha { get; set; }

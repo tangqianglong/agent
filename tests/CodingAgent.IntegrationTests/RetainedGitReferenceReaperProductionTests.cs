@@ -269,8 +269,11 @@ public sealed partial class RetainedGitReferenceReaperProductionTests
             WorkspaceId = definition.WorkspaceId,
             WorkspaceGeneration = definition.WorkspaceGeneration,
             WorkspaceRepositoryIdentity = definition.RepositoryIdentity,
+            RetainedBranchContractVersion = 1,
             RetainedBranchRetentionId = definition.RetentionId,
-            RetainedBranchExpiresAt = definition.ExpiresAt
+            RetainedBranchExpiresAt = definition.ExpiresAt,
+            DecisionStartedAt = definition.CreatedAt,
+            Decision = "approved"
         };
         var job = new AgentRunJob
         {

@@ -1836,11 +1836,18 @@ public sealed class AgentJobManager : BackgroundService
             if (kind == ApprovalDecisionKind.Approve)
                 checkpoint.IntegrationMode = requestedMode ?? checkpoint.IntegrationMode;
 
-            if (kind == ApprovalDecisionKind.Approve &&
-                checkpoint.IntegrationMode == ApprovalIntegrationMode.CommitOnly)
+            if (checkpoint.RetainedBranchContractVersion == 2)
+            {
+                // Candidate-time v2 retention protects the commit before AwaitingApproval is
+                // published. Every decision preserves that frozen identity so the reaper can
+                // delete only after an approved/rejected durable checkpoint is observable.
+            }
+            else if (kind == ApprovalDecisionKind.Approve &&
+                     checkpoint.IntegrationMode == ApprovalIntegrationMode.CommitOnly)
             {
                 checkpoint.RetainedBranchContractVersion = _commitRetentionOptions.Enabled ? 1 : 0;
                 checkpoint.RetainedBranchRetentionId = _commitRetentionOptions.Enabled ? decisionOperationId : null;
+                checkpoint.RetainedBranchCreatedAt = null;
                 checkpoint.RetainedBranchExpiresAt = _commitRetentionOptions.Enabled
                     ? now.AddHours(_commitRetentionOptions.RetentionHours)
                     : null;
@@ -1849,6 +1856,7 @@ public sealed class AgentJobManager : BackgroundService
             {
                 checkpoint.RetainedBranchContractVersion = null;
                 checkpoint.RetainedBranchRetentionId = null;
+                checkpoint.RetainedBranchCreatedAt = null;
                 checkpoint.RetainedBranchExpiresAt = null;
             }
 
@@ -2668,9 +2676,13 @@ public sealed class AgentJobManager : BackgroundService
                     checkpoint.DecisionStartedAt = null;
                     checkpoint.DecisionExecutionStartedAt = null;
                     checkpoint.DecisionPhase = null;
-                    checkpoint.RetainedBranchContractVersion = null;
-                    checkpoint.RetainedBranchRetentionId = null;
-                    checkpoint.RetainedBranchExpiresAt = null;
+                    if (checkpoint.RetainedBranchContractVersion != 2)
+                    {
+                        checkpoint.RetainedBranchContractVersion = null;
+                        checkpoint.RetainedBranchRetentionId = null;
+                        checkpoint.RetainedBranchCreatedAt = null;
+                        checkpoint.RetainedBranchExpiresAt = null;
+                    }
                     checkpoint.IntegrationHeadSha = null;
                     checkpoint.IntegrationCommitEvidenceVersion = null;
                     checkpoint.IntegrationCommitParentSha = null;
@@ -3401,6 +3413,118 @@ public sealed class AgentJobManager : BackgroundService
         await workspaces.DeleteWorkspaceAsync(handle, lease, cancellationToken);
     }
 
+    private async Task PrepareAndRegisterApprovalCandidateRetentionAsync(
+        ManagedJob state,
+        AgentRunResult result,
+        AgentRunExecutionContext? executionContext,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        if (result.Status != AgentRunStatus.AwaitingApproval) return;
+
+        var checkpoint = result.Approval ??
+            throw new RetainedGitReferenceIntegrityException(
+                "AwaitingApproval cannot be published without an approval checkpoint.");
+
+        if (!_commitRetentionOptions.Enabled)
+        {
+            if (checkpoint.RetainedBranchContractVersion is not null and not 0 ||
+                checkpoint.RetainedBranchRetentionId is not null ||
+                checkpoint.RetainedBranchCreatedAt is not null ||
+                checkpoint.RetainedBranchExpiresAt is not null)
+            {
+                throw new RetainedGitReferenceIntegrityException(
+                    "The approval candidate returned a conflicting retained-branch contract while retention is disabled.");
+            }
+
+            checkpoint.RetainedBranchContractVersion = 0;
+            checkpoint.RetainedBranchRetentionId = null;
+            checkpoint.RetainedBranchCreatedAt = null;
+            checkpoint.RetainedBranchExpiresAt = null;
+            return;
+        }
+
+        if (!_usesDurableRunIdentity || executionContext is null)
+        {
+            throw new RetainedGitReferenceIntegrityException(
+                "Candidate-time retained-branch registration requires a durable RunAttempt identity.");
+        }
+        if (executionContext.DeadlineAtUtc is not DateTimeOffset deadlineAt ||
+            executionContext.MaxRunDurationSeconds is not int maxRunDurationSeconds ||
+            deadlineAt.Offset != TimeSpan.Zero ||
+            maxRunDurationSeconds is < 1 or > 604_800)
+        {
+            throw new RetainedGitReferenceIntegrityException(
+                "Candidate-time retained-branch registration requires the frozen UTC RunAttempt start boundary.");
+        }
+        if (!checkpoint.WorkspaceCheckpointManaged ||
+            checkpoint.WorkspaceJobId != state.Job.JobId ||
+            checkpoint.WorkspaceRunId != executionContext.RunId ||
+            checkpoint.WorkspaceRunAttemptId != executionContext.RunAttemptId ||
+            checkpoint.WorkspaceAttemptNo != executionContext.AttemptNo ||
+            executionContext.AttemptNo != state.Job.Attempt ||
+            result.RunId != executionContext.RunId ||
+            checkpoint.WorkspaceId is not Guid workspaceId || workspaceId == Guid.Empty ||
+            checkpoint.WorkspaceGeneration is not Guid workspaceGeneration || workspaceGeneration == Guid.Empty ||
+            string.IsNullOrWhiteSpace(checkpoint.RepositoryRoot) ||
+            string.IsNullOrWhiteSpace(checkpoint.SourcePath) ||
+            string.IsNullOrWhiteSpace(checkpoint.WorktreePath) ||
+            string.IsNullOrWhiteSpace(checkpoint.WorkspaceMarkerRoot) ||
+            string.IsNullOrWhiteSpace(checkpoint.WorkspaceMarkerHash) ||
+            string.IsNullOrWhiteSpace(checkpoint.WorkspaceSourceIdentity) ||
+            string.IsNullOrWhiteSpace(checkpoint.WorkspaceRepositoryIdentity) ||
+            string.IsNullOrWhiteSpace(checkpoint.WorkspaceProjectRelativePath) ||
+            string.IsNullOrWhiteSpace(checkpoint.SourceLockIdentity) ||
+            string.IsNullOrWhiteSpace(checkpoint.TemporaryBranch) ||
+            string.IsNullOrWhiteSpace(checkpoint.CommitSha) ||
+            !string.Equals(result.CommitSha, checkpoint.CommitSha, StringComparison.Ordinal))
+        {
+            throw new RetainedGitReferenceIntegrityException(
+                "The approval candidate does not contain a complete, matching durable workspace identity.");
+        }
+
+        var createdAt = deadlineAt - TimeSpan.FromSeconds(maxRunDurationSeconds);
+        DateTimeOffset expiresAt;
+        try
+        {
+            expiresAt = createdAt.AddHours(_commitRetentionOptions.RetentionHours);
+        }
+        catch (ArgumentOutOfRangeException exception)
+        {
+            throw new RetainedGitReferenceIntegrityException(
+                "The approval candidate retained-branch expiry is outside the supported timestamp range.",
+                exception);
+        }
+        var retentionId = OperationIdentity.CreateNodeExecutionId(
+            workspaceId,
+            $"approval-candidate-retention/v2/{workspaceGeneration:N}");
+        var hasFrozenContract =
+            checkpoint.RetainedBranchContractVersion is not null ||
+            checkpoint.RetainedBranchRetentionId is not null ||
+            checkpoint.RetainedBranchCreatedAt is not null ||
+            checkpoint.RetainedBranchExpiresAt is not null;
+        if (hasFrozenContract &&
+            (checkpoint.RetainedBranchContractVersion != 2 ||
+             checkpoint.RetainedBranchRetentionId != retentionId ||
+             checkpoint.RetainedBranchCreatedAt != createdAt ||
+             checkpoint.RetainedBranchExpiresAt != expiresAt))
+        {
+            throw new RetainedGitReferenceIntegrityException(
+                "The approval candidate retained-branch contract drifted during deterministic replay.");
+        }
+
+        checkpoint.RetainedBranchContractVersion = 2;
+        checkpoint.RetainedBranchRetentionId = retentionId;
+        checkpoint.RetainedBranchCreatedAt = createdAt;
+        checkpoint.RetainedBranchExpiresAt = expiresAt;
+
+        var store = services.GetService<IRetainedGitReferenceStore>() ??
+            throw new RetainedGitReferenceStoreUnavailableException(
+                "Candidate-time retained-branch registration requires the durable retention ledger, but no store is configured.");
+        var definition = CreateRetainedBranchDefinition(state.Job.JobId, checkpoint);
+        await RegisterRetainedBranchDefinitionAsync(store, definition, cancellationToken);
+    }
+
     private async Task RegisterRetainedBranchAsync(
         ManagedJob state,
         ApprovalCheckpoint checkpoint,
@@ -3411,6 +3535,7 @@ public sealed class AgentJobManager : BackgroundService
         {
             case null when !_commitRetentionOptions.Enabled &&
                            checkpoint.RetainedBranchRetentionId is null &&
+                           checkpoint.RetainedBranchCreatedAt is null &&
                            checkpoint.RetainedBranchExpiresAt is null:
                 // Legacy local checkpoints created before the retention contract existed remain usable
                 // only while the feature is explicitly disabled. Enabled/production workers fail closed.
@@ -3420,36 +3545,15 @@ public sealed class AgentJobManager : BackgroundService
                     "CommitOnly retained-branch contract version is missing; automatic completion is forbidden.");
             case 0 when !_commitRetentionOptions.Enabled &&
                         checkpoint.RetainedBranchRetentionId is null &&
+                        checkpoint.RetainedBranchCreatedAt is null &&
                         checkpoint.RetainedBranchExpiresAt is null:
                 return;
             case 0:
                 throw ManualDecisionFailure(
                     "CommitOnly was prepared with retention disabled but is executing on a retention-enabled worker; automatic completion is forbidden.");
-            case not 1:
+            case not (1 or 2):
                 throw ManualDecisionFailure(
                     "CommitOnly retained-branch contract version is unsupported; automatic completion is forbidden.");
-        }
-
-        if (checkpoint.RetainedBranchRetentionId is not Guid retentionId || retentionId == Guid.Empty ||
-            checkpoint.RetainedBranchExpiresAt is not DateTimeOffset expiresAt ||
-            checkpoint.DecisionStartedAt is not DateTimeOffset createdAt ||
-            checkpoint.WorkspaceRunId is not Guid runId || runId == Guid.Empty ||
-            checkpoint.WorkspaceRunAttemptId is not Guid runAttemptId || runAttemptId == Guid.Empty ||
-            checkpoint.WorkspaceId is not Guid workspaceId || workspaceId == Guid.Empty ||
-            checkpoint.WorkspaceGeneration is not Guid workspaceGeneration || workspaceGeneration == Guid.Empty ||
-            string.IsNullOrWhiteSpace(checkpoint.WorkspaceRepositoryIdentity) ||
-            string.IsNullOrWhiteSpace(checkpoint.SourceLockIdentity) ||
-            string.IsNullOrWhiteSpace(checkpoint.TemporaryBranch) ||
-            string.IsNullOrWhiteSpace(checkpoint.CommitSha))
-        {
-            throw ManualDecisionFailure(
-                "CommitOnly retained-branch intent is incomplete; automatic completion is forbidden.");
-        }
-
-        if (expiresAt <= _timeProvider.GetUtcNow())
-        {
-            throw ManualDecisionFailure(
-                "CommitOnly retained-branch intent has already expired; automatic completion is forbidden.");
         }
 
         var store = services.GetService<IRetainedGitReferenceStore>();
@@ -3459,30 +3563,27 @@ public sealed class AgentJobManager : BackgroundService
                 "CommitOnly retained-branch intent requires the durable retention ledger, but no store is configured.");
         }
 
-        var definition = new RetainedGitReferenceDefinition(
-            retentionId,
-            state.Job.JobId,
-            runId,
-            runAttemptId,
-            workspaceId,
-            workspaceGeneration,
-            checkpoint.WorkspaceRepositoryIdentity,
-            checkpoint.SourceLockIdentity,
-            $"refs/heads/{checkpoint.TemporaryBranch}",
-            checkpoint.CommitSha,
-            expiresAt,
-            createdAt);
+        RetainedGitReferenceDefinition definition;
         try
         {
-            var result = await store.RegisterAsync(definition, cancellationToken);
-            if (!IsInitialPendingRetentionReceipt(
-                    result.Snapshot,
-                    definition,
-                    _timeProvider.GetUtcNow()))
-            {
-                throw new RetainedGitReferenceIntegrityException(
-                    "The retained Git reference store returned a drifted or non-initial registration receipt.");
-            }
+            definition = CreateRetainedBranchDefinition(state.Job.JobId, checkpoint);
+        }
+        catch (RetainedGitReferenceIntegrityException exception)
+        {
+            throw ManualDecisionFailure(
+                "CommitOnly retained-branch registration conflicts with durable identity; manual recovery is required.",
+                exception);
+        }
+
+        if (definition.ExpiresAt <= _timeProvider.GetUtcNow())
+        {
+            throw ManualDecisionFailure(
+                "CommitOnly retained-branch intent has already expired; automatic completion is forbidden.");
+        }
+
+        try
+        {
+            await RegisterRetainedBranchDefinitionAsync(store, definition, cancellationToken);
         }
         catch (RetainedGitReferenceIntegrityException exception)
         {
@@ -3495,6 +3596,69 @@ public sealed class AgentJobManager : BackgroundService
             throw RecoveryDecisionFailure(
                 "CommitOnly retained-branch registration is temporarily unavailable and will be retried.",
                 exception);
+        }
+    }
+
+    private static RetainedGitReferenceDefinition CreateRetainedBranchDefinition(
+        Guid jobId,
+        ApprovalCheckpoint checkpoint)
+    {
+        var createdAt = checkpoint.RetainedBranchContractVersion switch
+        {
+            1 when checkpoint.DecisionStartedAt is DateTimeOffset decisionStartedAt => decisionStartedAt,
+            2 when checkpoint.RetainedBranchCreatedAt is DateTimeOffset candidateCreatedAt => candidateCreatedAt,
+            1 => throw new RetainedGitReferenceIntegrityException(
+                "The legacy retained-branch intent is missing its decision start timestamp."),
+            2 => throw new RetainedGitReferenceIntegrityException(
+                "The candidate-time retained-branch intent is missing its frozen creation timestamp."),
+            _ => throw new RetainedGitReferenceIntegrityException(
+                "The retained-branch contract version cannot produce a durable definition.")
+        };
+
+        if (jobId == Guid.Empty ||
+            checkpoint.RetainedBranchRetentionId is not Guid retentionId || retentionId == Guid.Empty ||
+            checkpoint.RetainedBranchExpiresAt is not DateTimeOffset expiresAt ||
+            checkpoint.WorkspaceRunId is not Guid runId || runId == Guid.Empty ||
+            checkpoint.WorkspaceRunAttemptId is not Guid runAttemptId || runAttemptId == Guid.Empty ||
+            checkpoint.WorkspaceId is not Guid workspaceId || workspaceId == Guid.Empty ||
+            checkpoint.WorkspaceGeneration is not Guid workspaceGeneration || workspaceGeneration == Guid.Empty ||
+            string.IsNullOrWhiteSpace(checkpoint.WorkspaceRepositoryIdentity) ||
+            string.IsNullOrWhiteSpace(checkpoint.SourceLockIdentity) ||
+            string.IsNullOrWhiteSpace(checkpoint.TemporaryBranch) ||
+            string.IsNullOrWhiteSpace(checkpoint.CommitSha))
+        {
+            throw new RetainedGitReferenceIntegrityException(
+                "The retained-branch intent is incomplete; automatic completion is forbidden.");
+        }
+
+        return new RetainedGitReferenceDefinition(
+            retentionId,
+            jobId,
+            runId,
+            runAttemptId,
+            workspaceId,
+            workspaceGeneration,
+            checkpoint.WorkspaceRepositoryIdentity,
+            checkpoint.SourceLockIdentity,
+            $"refs/heads/{checkpoint.TemporaryBranch}",
+            checkpoint.CommitSha,
+            expiresAt,
+            createdAt);
+    }
+
+    private async Task RegisterRetainedBranchDefinitionAsync(
+        IRetainedGitReferenceStore store,
+        RetainedGitReferenceDefinition definition,
+        CancellationToken cancellationToken)
+    {
+        var result = await store.RegisterAsync(definition, cancellationToken);
+        if (!IsInitialPendingRetentionReceipt(
+                result.Snapshot,
+                definition,
+                _timeProvider.GetUtcNow()))
+        {
+            throw new RetainedGitReferenceIntegrityException(
+                "The retained Git reference store returned a drifted or non-initial registration receipt.");
         }
     }
 
@@ -4304,6 +4468,24 @@ public sealed class AgentJobManager : BackgroundService
                 // Once source integration is durably Completed/Committed, host shutdown cannot turn
                 // the authoritative success fact back into a queued/cancelled RunAttempt. Persist with
                 // the current fence and an independent token; a real lease takeover still rejects it.
+                try
+                {
+                    await PrepareAndRegisterApprovalCandidateRetentionAsync(
+                        state,
+                        result,
+                        executionContext,
+                        scope.ServiceProvider,
+                        executionToken);
+                }
+                catch (Exception exception) when (RequiresManualRecovery(exception))
+                {
+                    // Keep the frozen candidate identity available to finalization/manual recovery.
+                    // The Job remains Running, so AwaitingApproval is never published without a
+                    // matching durable retention receipt.
+                    lock (state.SyncRoot) state.Job.Result = result;
+                    throw;
+                }
+
                 var terminalPersistenceToken = durableSourceTerminal
                     ? CancellationToken.None
                     : executionToken;
@@ -5662,6 +5844,16 @@ public sealed class AgentJobManager : BackgroundService
             cancellationToken,
             forceReleaseLease: true);
     }
+    private static void MarkV2ApprovalRecoveryRequired(
+        ApprovalCheckpoint? checkpoint,
+        DateTimeOffset decidedAt)
+    {
+        if (checkpoint is not { RetainedBranchContractVersion: 2, Decision: null }) return;
+
+        checkpoint.Decision = "recovery-required";
+        checkpoint.DecidedAt = decidedAt;
+    }
+
     private async Task CompleteFailedJobAsync(
         ManagedJob state,
         AgentRunExecutionContext? executionContext,
@@ -5670,9 +5862,20 @@ public sealed class AgentJobManager : BackgroundService
         CancellationToken cancellationToken)
     {
         var failure = exception;
+        ApprovalCheckpoint? preservedApproval;
+        lock (state.SyncRoot)
+        {
+            preservedApproval = state.Job.Result?.Approval is { } approval
+                ? Clone(approval)
+                : null;
+        }
         var projectedRevisionExhaustion = FindSourceIntegrationRevisionExhaustion(exception);
         var requiresManualRecovery =
             manualRecovery || projectedRevisionExhaustion is not null || state.Job.Attempt <= 0;
+        if (requiresManualRecovery)
+        {
+            MarkV2ApprovalRecoveryRequired(preservedApproval, DateTimeOffset.UtcNow);
+        }
         var durableExecutionContext = executionContext;
         RunAttemptHandle? terminalRun = null;
         var projectedOverload = !requiresManualRecovery && projectedRevisionExhaustion is null
@@ -5707,7 +5910,8 @@ public sealed class AgentJobManager : BackgroundService
                         RetryAfterSeconds = projectedRevisionExhaustion is not null
                             ? null
                             : projectedOverload?.RetryAfterSeconds,
-                        CompletedAt = null
+                        CompletedAt = null,
+                        Approval = preservedApproval is null ? null : Clone(preservedApproval)
                     };
                     state.Job.Status = AgentJobStatus.Running;
                     state.Job.RunStatus = AgentRunStatus.Integrating;
@@ -5767,6 +5971,14 @@ public sealed class AgentJobManager : BackgroundService
             }
         }
 
+        if (requiresManualRecovery)
+        {
+            // Finalization can escalate an initially ordinary failure. Preserve the same
+            // fail-closed approval outcome in the terminal job projection without
+            // overwriting an already durable approved/rejected decision.
+            MarkV2ApprovalRecoveryRequired(preservedApproval, DateTimeOffset.UtcNow);
+        }
+
         // Diagnostic failures must not strand terminal job publication after finalization.
         TryLog(() => _logger.LogError(failure, "Background agent job {JobId} failed", state.Job.JobId));
         var completedAt = DateTimeOffset.UtcNow;
@@ -5796,7 +6008,8 @@ public sealed class AgentJobManager : BackgroundService
                 FailureReason = message,
                 FailureCode = projectedFailureCode,
                 RetryAfterSeconds = projectedRetryAfterSeconds,
-                CompletedAt = completedAt
+                CompletedAt = completedAt,
+                Approval = preservedApproval is null ? null : Clone(preservedApproval)
             };
             state.Job.Status = AgentJobStatus.Failed;
             state.Job.RunStatus = AgentRunStatus.Failed;
@@ -5955,6 +6168,7 @@ public sealed class AgentJobManager : BackgroundService
             if (current is ActionJournalDeterminismException or ActionJournalIntegrityException
                 or ActionJournalVersionIncompatibilityException or DurableOperationException
                 or SourceIntegrationRevisionExhaustedException
+                or RetainedGitReferenceIntegrityException or RetainedGitReferenceStoreUnavailableException
                 or CommandProcessOutcomeIndeterminateException or WorkspaceCheckpointException
                 or WorkspaceIntegrityException or ActionJournalUnknownDispatchException
                 or ActionJournalTransitionException)

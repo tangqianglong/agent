@@ -277,6 +277,19 @@ Worker 启动时会对当前版本 parent 做 fail-closed stale-root reaping：�
 
 状态 6/7 的 Worker 崩溃后，由其他 Worker 在 lease 过期后接管。恢复逻辑必须使用 Git tree/ancestor 和审计信息证明副作用归属；不能证明时 fail-closed 为 `Failed` + `recovery-required`。
 
+#### 2.2.1 Candidate-time retained branch v2
+
+`AwaitingApproval` 发布前必须先把 retained branch 写入 durable retention ledger，并在 approval checkpoint 中冻结同一身份：`RetainedBranchContractVersion=2`、`RetainedBranchRetentionId`、`RetainedBranchCreatedAt`、`RetainedBranchExpiresAt`，以及 Run/RunAttempt/workspace/repository/source-lock/reference identity。后续批准、拒绝、`CommitOnly`、接管、重载或失败投影不得按 decision 时间重新计算创建时间、expiry 或 retention id。ledger 不可用、注册冲突、候选意图已过期、checkpoint 落盘失败或任一 identity 漂移，都必须在发布待审状态前 fail closed。
+
+Reaper 在解析 repository、取得锁或调用 Git 前先核对完整冻结 tuple：
+
+- v2 Job 仍为 `AwaitingApproval` 或 decision 仍为空：以 `approval-candidate-expired` 进入 manual recovery，不访问 Git，不自动删 branch；
+- v2 decision 为 `recovery-required`：以 `approval-recovery-required` 进入 manual recovery，不访问 Git，不自动删 branch；
+- 只有 durable `approved` 或 `rejected` 才能继续正常删除对账；其他 decision、缺字段或 contract version 均为 integrity incident；
+- legacy v1 必须显式为 version 1，并以 durable `DecisionStartedAt` 作为 ledger creation identity；不得把缺字段 legacy snapshot 猜成 v2。
+
+若执行失败需要 manual recovery，终态投影只可把尚未决定的 v2 checkpoint 标为 `recovery-required`；已经 durable 的 `approved`/`rejected` 不得覆盖。值班处置时冻结自动删除，关联读取 Job snapshot、approval checkpoint 和 retention ledger，逐字段核对 retention id、created/expiry、RunAttempt、workspace、repository/source-lock 与 reference name。未能证明 branch 副作用和 ledger 所有权前，不得手工删除 ref、改 decision、重发批准/拒绝或把状态改回 `AwaitingApproval`；恢复只能走受审 recovery 流程，并保留 SQL、Git object/ancestor、lease/fencing 和审计证据。
+
 ### 2.3 Conversation 状态
 
 生产 Conversation 权威状态位于 SQL Server `agent.AgentConversationEntries`。API 与 Worker 共用 SQL provider；多进程写同一 `ConversationId` 由 `SERIALIZABLE` 事务和主键范围锁串行分配 Sequence。每条编排消息还携带稳定 `EntryId`，`(ConversationId, EntryId)` 唯一索引使接管重放返回原 Sequence/Timestamp；同一 EntryId 的 RunId/type/role/recipient/content 漂移会 fail closed。不再依赖 ClientIP 粘性、进程锁、文件 rename 或 API PVC。

@@ -40,7 +40,8 @@ public sealed class DurableRunAttemptLifecycleTests
             FailureReason = runStatus is AgentRunStatus.Failed or AgentRunStatus.TimedOut or AgentRunStatus.MaxIterationsExceeded
                 ? $"terminal {runStatus}"
                 : null,
-            CompletedAt = runStatus == AgentRunStatus.AwaitingApproval ? null : DateTimeOffset.UtcNow
+            CompletedAt = runStatus == AgentRunStatus.AwaitingApproval ? null : DateTimeOffset.UtcNow,
+            Approval = runStatus == AgentRunStatus.AwaitingApproval ? new ApprovalCheckpoint() : null
         }));
 
         await using var services = CreateServices(orchestrator);

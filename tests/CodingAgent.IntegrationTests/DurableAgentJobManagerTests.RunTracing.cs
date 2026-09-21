@@ -67,7 +67,7 @@ public sealed partial class DurableAgentJobManagerTests
         using var parent = new Activity("run-trace-test-parent").Start();
         using var probe = new RunTraceProbe(boundary, fault, parent);
         var manualRecovery = outcome is "manual" or "source-revision-exhausted";
-        var failure = outcome switch
+        Exception failure = outcome switch
         {
             "manual" => new CommandProcessOutcomeIndeterminateException("Original run process uncertainty."),
             "source-revision-exhausted" => new InvalidOperationException(

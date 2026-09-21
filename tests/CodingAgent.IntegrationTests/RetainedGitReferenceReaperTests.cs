@@ -78,6 +78,40 @@ public sealed class RetainedGitReferenceReaperTests
     }
 
     [Fact]
+    public async Task SweepAsync_WhenV2CandidateExpiresBeforeDecision_RequiresManualRecoveryWithoutGitAccess()
+    {
+        var fixture = CreateFixture(
+            GitInspectionStatus.Found,
+            contractVersion: 2,
+            decision: null,
+            jobStatus: AgentJobStatus.AwaitingApproval);
+
+        var result = await fixture.Reaper.SweepAsync(CancellationToken.None);
+
+        Assert.Equal(1, result.ManualRecovery);
+        Assert.Equal(0, fixture.Git.InspectCalls);
+        Assert.Equal(0, fixture.Git.DeleteCalls);
+        Assert.Equal("approval-candidate-expired", fixture.Store.Current.LastFailureCode);
+    }
+
+    [Fact]
+    public async Task SweepAsync_WhenV2CandidateRequiresRecovery_RequiresManualRecoveryWithoutGitAccess()
+    {
+        var fixture = CreateFixture(
+            GitInspectionStatus.Found,
+            contractVersion: 2,
+            decision: "recovery-required",
+            jobStatus: AgentJobStatus.Failed);
+
+        var result = await fixture.Reaper.SweepAsync(CancellationToken.None);
+
+        Assert.Equal(1, result.ManualRecovery);
+        Assert.Equal(0, fixture.Git.InspectCalls);
+        Assert.Equal(0, fixture.Git.DeleteCalls);
+        Assert.Equal("approval-recovery-required", fixture.Store.Current.LastFailureCode);
+    }
+
+    [Fact]
     public async Task SweepAsync_BoundsPageAndBatchSize()
     {
         var fixture = CreateFixture(GitInspectionStatus.Missing, batchSize: 1, queryPageSize: 1);
@@ -131,7 +165,10 @@ public sealed class RetainedGitReferenceReaperTests
         int retryDelaySeconds = 5,
         int batchSize = 32,
         int queryPageSize = 32,
-        int candidateCount = 1)
+        int candidateCount = 1,
+        int contractVersion = 1,
+        string? decision = "approved",
+        AgentJobStatus jobStatus = AgentJobStatus.Succeeded)
     {
         var now = DateTimeOffset.UtcNow;
         var expected = new string('b', 40);
@@ -158,17 +195,25 @@ public sealed class RetainedGitReferenceReaperTests
                 WorkspaceId = definition.WorkspaceId,
                 WorkspaceGeneration = definition.WorkspaceGeneration,
                 WorkspaceRepositoryIdentity = definition.RepositoryIdentity,
+                RetainedBranchContractVersion = contractVersion,
                 RetainedBranchRetentionId = definition.RetentionId,
-                RetainedBranchExpiresAt = definition.ExpiresAt
+                RetainedBranchCreatedAt = contractVersion == 2 ? definition.CreatedAt : null,
+                RetainedBranchExpiresAt = definition.ExpiresAt,
+                DecisionStartedAt = contractVersion == 1 ? definition.CreatedAt : null,
+                Decision = decision
             };
             var job = new AgentRunJob
             {
                 JobId = definition.JobId,
-                Status = AgentJobStatus.Succeeded,
+                Status = jobStatus,
                 Result = new AgentRunResult
                 {
                     RunId = definition.RunId,
-                    Status = AgentRunStatus.Succeeded,
+                    Status = jobStatus == AgentJobStatus.AwaitingApproval
+                        ? AgentRunStatus.AwaitingApproval
+                        : jobStatus == AgentJobStatus.Succeeded
+                            ? AgentRunStatus.Succeeded
+                            : AgentRunStatus.Failed,
                     Approval = approval
                 }
             };

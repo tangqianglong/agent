@@ -217,7 +217,11 @@ public sealed class RetainedGitReferenceReaper(
         var leaseLostToken = CancellationToken.None;
         try
         {
-            var repositoryRoot = await ResolveRepositoryRootAsync(claimed, cancellationToken);
+            var admission = await ResolveApprovalDeletionAdmissionAsync(claimed, cancellationToken);
+            if (admission.ManualRecoveryFailureCode is { } failureCode)
+                return await MarkManualRecoveryAsync(claimed, now, failureCode, cancellationToken);
+
+            var repositoryRoot = admission.RepositoryRoot;
             using var scope = scopeFactory.CreateScope();
             var locks = scope.ServiceProvider.GetRequiredService<IProjectLockProvider>();
             var git = scope.ServiceProvider.GetRequiredService<IGitTool>();
@@ -378,7 +382,7 @@ public sealed class RetainedGitReferenceReaper(
         }
     }
 
-    private async Task<string> ResolveRepositoryRootAsync(
+    private async Task<ApprovalDeletionAdmission> ResolveApprovalDeletionAdmissionAsync(
         RetainedGitReferenceSnapshot retained,
         CancellationToken cancellationToken)
     {
@@ -388,12 +392,25 @@ public sealed class RetainedGitReferenceReaper(
             throw new RetainedGitReferenceIntegrityException("The retained Git reference Job has no approval checkpoint.");
         var expected = retained.Definition;
         var referenceName = $"refs/heads/{approval.TemporaryBranch}";
+        var createdAt = approval.RetainedBranchContractVersion switch
+        {
+            1 when approval.DecisionStartedAt is DateTimeOffset decisionStartedAt => decisionStartedAt,
+            2 when approval.RetainedBranchCreatedAt is DateTimeOffset candidateCreatedAt => candidateCreatedAt,
+            1 => throw new RetainedGitReferenceIntegrityException(
+                "The legacy retained Git reference checkpoint is missing its decision start timestamp."),
+            2 => throw new RetainedGitReferenceIntegrityException(
+                "The candidate-time retained Git reference checkpoint is missing its frozen creation timestamp."),
+            _ => throw new RetainedGitReferenceIntegrityException(
+                "The retained Git reference checkpoint has an unsupported contract version.")
+        };
         if (snapshot.Job.Result?.RunId != expected.RunId ||
+            approval.WorkspaceRunId != expected.RunId ||
             approval.WorkspaceRunAttemptId != expected.RunAttemptId ||
             approval.WorkspaceId != expected.WorkspaceId ||
             approval.WorkspaceGeneration != expected.WorkspaceGeneration ||
             approval.RetainedBranchRetentionId != expected.RetentionId ||
             approval.RetainedBranchExpiresAt != expected.ExpiresAt ||
+            createdAt != expected.CreatedAt ||
             !string.Equals(approval.WorkspaceRepositoryIdentity, expected.RepositoryIdentity, StringComparison.Ordinal) ||
             !string.Equals(approval.SourceLockIdentity, expected.SourceLockIdentity, StringComparison.Ordinal) ||
             !string.Equals(referenceName, expected.ReferenceName, StringComparison.Ordinal) ||
@@ -403,7 +420,22 @@ public sealed class RetainedGitReferenceReaper(
             throw new RetainedGitReferenceIntegrityException(
                 "The retained Git reference identity does not match its durable approval checkpoint.");
         }
-        return approval.RepositoryRoot;
+
+        if (approval.RetainedBranchContractVersion == 2)
+        {
+            if (string.Equals(approval.Decision, "recovery-required", StringComparison.Ordinal))
+                return new ApprovalDeletionAdmission(approval.RepositoryRoot, "approval-recovery-required");
+            if (snapshot.Job.Status == AgentJobStatus.AwaitingApproval || approval.Decision is null)
+                return new ApprovalDeletionAdmission(approval.RepositoryRoot, "approval-candidate-expired");
+            if (!string.Equals(approval.Decision, "approved", StringComparison.Ordinal) &&
+                !string.Equals(approval.Decision, "rejected", StringComparison.Ordinal))
+            {
+                throw new RetainedGitReferenceIntegrityException(
+                    "The candidate-time retained Git reference checkpoint has an unsupported approval decision.");
+            }
+        }
+
+        return new ApprovalDeletionAdmission(approval.RepositoryRoot, ManualRecoveryFailureCode: null);
     }
 
     private async Task<ReconcileOutcome> RetryOrQuarantineAsync(
@@ -528,6 +560,10 @@ public sealed class RetainedGitReferenceReaper(
 
     private static void RecordOutcome(string outcome) =>
         AgentDiagnostics.TryRecordCommitRetentionReaperOutcome(outcome);
+
+    private sealed record ApprovalDeletionAdmission(
+        string RepositoryRoot,
+        string? ManualRecoveryFailureCode);
 
     private enum ReconcileOutcome
     {
