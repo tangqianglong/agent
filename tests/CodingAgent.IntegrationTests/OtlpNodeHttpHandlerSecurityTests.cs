@@ -166,6 +166,30 @@ public sealed class OtlpNodeHttpHandlerSecurityTests
     }
 
     [Fact]
+    public async Task RequestBodyReadPreservesCallerOwnedContentStream()
+    {
+        var stream = new MemoryStream([0x01, 0x02, 0x03, 0x04]);
+        var content = new StreamContent(stream);
+        try
+        {
+            var body = await AgentOtlpNodeHttpHandler.ReadRequestBodyAsync(
+                content,
+                CancellationToken.None);
+
+            Assert.Equal([0x01, 0x02, 0x03, 0x04], body);
+            Assert.True(stream.CanRead);
+            Assert.True(stream.CanSeek);
+        }
+        finally
+        {
+            content.Dispose();
+        }
+
+        Assert.False(stream.CanRead);
+        stream.Dispose();
+    }
+
+    [Fact]
     public async Task Ipv6LiteralUsesIpSanWithoutBracketedSni()
     {
         if (!OperatingSystem.IsWindows() || !Socket.OSSupportsIPv6)

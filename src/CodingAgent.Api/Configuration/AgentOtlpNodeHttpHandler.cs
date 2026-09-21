@@ -180,6 +180,37 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
         base.Dispose(disposing);
     }
 
+    internal static async Task<byte[]> ReadRequestBodyAsync(
+        HttpContent? content,
+        CancellationToken cancellationToken)
+    {
+        if (content is null)
+            return [];
+        if (content.Headers.ContentLength > MaximumBodyBytes)
+            throw new HttpRequestException("OTLP helper request body exceeded the configured bound.");
+
+        // HttpContent owns the stream returned by ReadAsStreamAsync. A handler may consume it,
+        // but must not dispose caller-owned request content as a side effect of sending it.
+        var input = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+        using var output = new MemoryStream();
+        var buffer = new byte[8192];
+        try
+        {
+            int count;
+            while ((count = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) != 0)
+            {
+                if (output.Length + count > MaximumBodyBytes)
+                    throw new HttpRequestException("OTLP helper request body exceeded the configured bound.");
+                output.Write(buffer, 0, count);
+            }
+            return output.ToArray();
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(buffer);
+        }
+    }
+
     private sealed class WorkerSession : IDisposable
     {
         private readonly Process _process;
@@ -322,7 +353,7 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
             byte[]? body = null;
             try
             {
-                body = await ReadBodyAsync(request.Content, linked.Token).ConfigureAwait(false);
+                body = await ReadRequestBodyAsync(request.Content, linked.Token).ConfigureAwait(false);
                 var headers = SerializeHeaders(request);
                 id = _requestIds.Next();
                 var completion = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -432,33 +463,6 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
             {
                 response.Dispose();
                 throw;
-            }
-        }
-
-        private static async Task<byte[]> ReadBodyAsync(HttpContent? content, CancellationToken cancellationToken)
-        {
-            if (content is null)
-                return [];
-            if (content.Headers.ContentLength > MaximumBodyBytes)
-                throw new HttpRequestException("OTLP helper request body exceeded the configured bound.");
-
-            await using var input = await content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
-            using var output = new MemoryStream();
-            var buffer = new byte[8192];
-            try
-            {
-                int count;
-                while ((count = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) != 0)
-                {
-                    if (output.Length + count > MaximumBodyBytes)
-                        throw new HttpRequestException("OTLP helper request body exceeded the configured bound.");
-                    output.Write(buffer, 0, count);
-                }
-                return output.ToArray();
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(buffer);
             }
         }
 
