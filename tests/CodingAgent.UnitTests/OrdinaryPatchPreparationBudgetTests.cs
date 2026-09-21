@@ -23,6 +23,7 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
     private const string OptionName = "MaxPatchPreparationBytes";
     private const string LimitMessage = "Patch application exceeds the configured preparation payload limit.";
     private readonly string root = CreateRoot();
+    private bool testCompleted;
     private static string CreateRoot() { var path = Path.Combine(Path.GetTempPath(), "coding-agent-patch-budget-458", Guid.NewGuid().ToString("N")); Directory.CreateDirectory(path); return path; }
     private string PathFor(string name) => Path.Combine(root, name);
     private static Encoding Codec(int value) => value switch { 0 => new UTF8Encoding(false), 1 => new UTF8Encoding(true), 2 => new UnicodeEncoding(false, true), 3 => new UnicodeEncoding(true, true), 4 => new UTF32Encoding(false, true), _ => new UTF32Encoding(true, true) };
@@ -71,6 +72,7 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
             if (before is not null) Assert.Equal(before, File.ReadAllBytes(PathFor("A.cs")));
         }
         Assert.Empty(Directory.GetFiles(root, "*.tmp"));
+        testCompleted = true;
     }
 
     [Theory, InlineData(false), InlineData(true)]
@@ -82,6 +84,7 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
         if (below) await Rejected(async () => _ = await Apply(sut, a, b));
         else { var token = await Apply(sut, a, b); await sut.RollbackAsync(token, CancellationToken.None); }
         Assert.Equal(before, File.ReadAllBytes(PathFor("A.cs"))); Assert.Equal(before, File.ReadAllBytes(PathFor("B.cs"))); Assert.Empty(Directory.GetFiles(root, "*.tmp"));
+        testCompleted = true;
     }
 
     [Theory, InlineData(false), InlineData(true)]
@@ -93,6 +96,7 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
         if (below) await Rejected(async () => _ = await Apply(sut, a, b));
         else { var token = await Apply(sut, a, b); Assert.Single(token.Snapshots); await sut.RollbackAsync(token, CancellationToken.None); }
         Assert.Equal(before, File.ReadAllBytes(PathFor("A.cs")));
+        testCompleted = true;
     }
 
     [Theory, InlineData("OriginalContent"), InlineData("UnifiedDiff"), InlineData("Reason")]
@@ -101,6 +105,7 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
         var change = Change(PatchOperation.Create, "A.cs", null, "after"); typeof(FilePatch).GetProperty(property)!.SetValue(change, new string('m', 4096));
         var options = new AgentOptions(); Limit(options, 1024);
         await Rejected(async () => _ = await Apply(Sut(options), change)); Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Theory, InlineData(0), InlineData(-1), InlineData(64_000_001), InlineData(int.MaxValue)]
@@ -108,18 +113,21 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
     {
         var property = typeof(AgentOptions).GetProperty(OptionName); Assert.NotNull(property); var options = new AgentOptions(); property.SetValue(options, value);
         var error = Assert.Throws<ArgumentOutOfRangeException>(options.ValidateProductionRanges); Assert.Contains(OptionName, error.Message, StringComparison.Ordinal);
+        testCompleted = true;
     }
 
     [Theory, InlineData(1), InlineData(16_000_000), InlineData(64_000_000)]
     public void ValidConfiguredBudget_HasDocumentedDefaultAndRange(int value)
     {
         var property = typeof(AgentOptions).GetProperty(OptionName); Assert.NotNull(property); var options = new AgentOptions(); Assert.Equal(16_000_000, property.GetValue(options)); property.SetValue(options, value); options.ValidateProductionRanges();
+        testCompleted = true;
     }
 
     [Theory, InlineData(0), InlineData(-1), InlineData(64_000_001), InlineData(int.MaxValue)]
     public async Task DirectInvalidBudget_DoesNotDisableAdmission(int value)
     {
         var options = new AgentOptions(); Limit(options, value); await Rejected(async () => _ = await Apply(Sut(options), Change(PatchOperation.Create, "A.cs", null, "after"))); Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Fact]
@@ -127,12 +135,14 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
     {
         var sut = new PatchApplier(Validator());
         await Rejected(async () => _ = await Apply(sut, Change(PatchOperation.Create, "A.cs", null, new string('a', 8_000_001)))); Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Theory, InlineData(0), InlineData(-1), InlineData(100_001)]
     public async Task InvalidFileCountLimit_FailsClosed(int value)
     {
         var options = new AgentOptions { MaxPatchFiles = value }; await Rejected(async () => _ = await Apply(Sut(options), Change(PatchOperation.Create, "A.cs", null, "after"))); Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Fact]
@@ -140,6 +150,7 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
     {
         var options = new AgentOptions { MaxPatchFiles = 1 };
         await Rejected(async () => _ = await Apply(Sut(options), Change(PatchOperation.Create, "A.cs", null, "a"), Change(PatchOperation.Create, "B.cs", null, "b"))); Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Theory, InlineData(false), InlineData(true)]
@@ -149,6 +160,7 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
         await using var lease = new CallbackLease(call => { if (call != 1) return; if (replaceList) patch.Changes.Add(Change(PatchOperation.Create, "B.cs", null, "other")); else { change.FilePath = "B.cs"; change.NewContent = "other"; } });
         var token = await sut.ApplyAsync(root, patch, ["**"], lease, CancellationToken.None);
         Assert.Equal("after", File.ReadAllText(PathFor("A.cs"))); Assert.False(File.Exists(PathFor("B.cs"))); Assert.Single(token.Snapshots);
+        testCompleted = true;
     }
 
     [Fact]
@@ -158,6 +170,7 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
         await using var lease = new CallbackLease(call => { if (call == 1) Limit(options, 1); });
         var token = await sut.ApplyAsync(root, new CodePatch { Changes = [change] }, ["**"], lease, CancellationToken.None);
         Assert.Equal("after", File.ReadAllText(PathFor("A.cs"))); Assert.Single(token.Snapshots);
+        testCompleted = true;
     }
 
     [Theory, InlineData(PatchOperation.Update), InlineData(PatchOperation.Delete)]
@@ -173,6 +186,7 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
         output.WriteLine("BUDGET458-ALLOCATION " + JsonSerializer.Serialize(new { operation = operation.ToString(), allocated, ceiling = 1_048_576, sourceLength = before.Length }));
         Assert.IsType<InvalidOperationException>(error); Assert.Equal(LimitMessage, error!.Message); Assert.InRange(allocated, 0, 1_048_576);
         Assert.Equal(before, File.ReadAllBytes(PathFor("A.cs"))); Assert.Empty(Directory.GetFiles(root, "*.tmp"));
+        testCompleted = true;
     }
 
     [Fact]
@@ -184,6 +198,7 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
         var allocated = GC.GetTotalAllocatedBytes(true) - allocatedBefore;
         output.WriteLine("BUDGET458-ALLOCATION " + JsonSerializer.Serialize(new { operation = "rejected-create", allocated, ceiling = 1_048_576, sourceLength = before.Length }));
         Assert.InRange(allocated, 0, 1_048_576); Assert.Equal(before, File.ReadAllBytes(PathFor("A.cs")));
+        testCompleted = true;
     }
 
     [Fact]
@@ -196,6 +211,7 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
         var selected = new ServiceCollection(); selected.AddSingleton(boundOptions); selected.AddSingleton(Validator()); selected.AddSingleton<IDurableFileMutationExecutor>(new NoDispatch()); ((IServiceCollection)selected).Add(descriptor);
         using var provider = selected.BuildServiceProvider(); var sut = provider.GetRequiredService<IPatchApplier>();
         await Rejected(async () => _ = await sut.ApplyAsync(root, new CodePatch { Changes = [Change(PatchOperation.Create, "A.cs", null, "after")] }, ["**"], CancellationToken.None)); Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Fact]
@@ -203,6 +219,7 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
     {
         using var cancellation = new CancellationTokenSource(); cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Sut(new AgentOptions()).ApplyAsync(root, new CodePatch { Changes = [Change(PatchOperation.Create, "A.cs", null, "after")] }, ["**"], cancellation.Token)); Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     public void Dispose()
@@ -216,7 +233,7 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
         }
         finally
         {
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            if (testCompleted && Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
     private sealed class CallbackLease(Action<int> callback) : IProjectLockLease

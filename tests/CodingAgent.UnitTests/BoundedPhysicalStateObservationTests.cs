@@ -16,7 +16,7 @@ namespace CodingAgent.UnitTests;
 public sealed class PhysicalObservation456Collection;
 
 [Collection("PhysicalObservation456")]
-public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper output)
+public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper output) : IDisposable
 {
     private static readonly Guid JobId = Guid.Parse("51111111-1111-1111-1111-111111111111");
     private static readonly Guid WorkspaceId = Guid.Parse("52222222-2222-2222-2222-222222222222");
@@ -34,6 +34,7 @@ public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper outpu
 
 
     private readonly string root = Path.Combine(Path.GetTempPath(), "coding-agent-observation-456", Guid.NewGuid().ToString("N"));
+    private bool testCompleted;
     private const long AllocationCeiling = 1024 * 1024;
     private static readonly string[] Encodings = ["utf8", "utf8bom", "utf16le", "utf16be", "utf32le", "utf32be"];
 
@@ -72,6 +73,7 @@ public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper outpu
             Assert.Equal(1, recorder.Calls);
             Assert.Equal(observed, await File.ReadAllBytesAsync(target));
         }
+        testCompleted = true;
     }
 
     [Theory]
@@ -102,6 +104,7 @@ public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper outpu
         Assert.Equal(drift.Length, new FileInfo(target).Length);
         Assert.Empty(Directory.GetFiles(root, "*.agent-tmp"));
         Assert.True(allocated <= AllocationCeiling, $"Observed drift allocated {allocated} above {AllocationCeiling} bytes.");
+        testCompleted = true;
     }
 
     private async Task Reject(string mode, string target)
@@ -165,6 +168,7 @@ public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper outpu
         Assert.True(lease.Changed);
         Assert.Equal(drift, await File.ReadAllBytesAsync(target));
         Assert.Empty(Directory.GetFiles(root, "*.agent-tmp"));
+        testCompleted = true;
     }
 
     [Theory]
@@ -179,6 +183,7 @@ public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper outpu
         var method = ReaderType().GetMethod("MaximumBytes", BindingFlags.NonPublic | BindingFlags.Static);
         Assert.NotNull(method);
         Assert.Equal(expected, Assert.IsType<long>(method.Invoke(null, [length, text])));
+        testCompleted = true;
     }
 
     [Theory]
@@ -201,6 +206,7 @@ public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper outpu
             else { Assert.NotNull(result); Assert.Equal(actual, result.Length); Assert.All(result, b => Assert.Equal((byte)'x', b)); }
             Assert.False(source.Disposed);
         }
+        testCompleted = true;
     }
 
     [Fact]
@@ -217,6 +223,7 @@ public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper outpu
         using var source = new TrackingStream(100, false, 0, () => during.Cancel());
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ReadStream(source, 100, during.Token));
         Assert.Equal(1, source.ReadCalls);
+        testCompleted = true;
     }
 
     private static Type ReaderType()
@@ -260,6 +267,11 @@ public sealed class BoundedPhysicalStateObservationTests(ITestOutputHelper outpu
         return encoding.GetPreamble().Concat(encoding.GetBytes(value)).ToArray();
     }
     private static string HashFile(string path) { using var file = File.OpenRead(path); return Convert.ToHexString(SHA256.HashData(file)); }
+    public void Dispose()
+    {
+        if (testCompleted && Directory.Exists(root)) Directory.Delete(root, recursive: true);
+    }
+
     private sealed class NoWriteExecutor : IDurableFileMutationExecutor
     {
         public int Calls { get; private set; }

@@ -12,6 +12,7 @@ namespace CodingAgent.UnitTests;
 public sealed class ConditionalPatchCompensationTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "coding-agent-patch-rollback-457", Guid.NewGuid().ToString("N"));
+    private bool testCompleted;
     private readonly PatchApplier sut;
 
     public ConditionalPatchCompensationTests()
@@ -46,6 +47,7 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
         Assert.DoesNotContain("A.cs", exception.Message, StringComparison.Ordinal);
         Assert.Equal(drift, File.ReadAllBytes(PathFor("A.cs")));
         Assert.Empty(Directory.GetFiles(root, "*.tmp"));
+        testCompleted = true;
     }
 
     [Theory]
@@ -70,6 +72,7 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
         if (operation == PatchOperation.Create) Assert.False(File.Exists(PathFor("A.cs")));
         else Assert.Equal(bytes, File.ReadAllBytes(PathFor("A.cs")));
         Assert.Empty(Directory.GetFiles(root, "*.tmp"));
+        testCompleted = true;
     }
 
     [Theory]
@@ -96,6 +99,7 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
         await sut.RollbackAsync(token, CancellationToken.None);
         Assert.Equal(existed, File.Exists(PathFor("A.cs")));
         if (existed) Assert.Equal(Bytes("before"), File.ReadAllBytes(PathFor("A.cs")));
+        testCompleted = true;
     }
 
     [Theory]
@@ -120,6 +124,7 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
         Assert.Equal(Bytes("before"), File.ReadAllBytes(PathFor("A.cs")));
         Assert.Equal(before, File.GetLastWriteTimeUtc(PathFor("A.cs")));
         Assert.Empty(Directory.GetFiles(root, "*.tmp"));
+        testCompleted = true;
     }
 
     [Fact]
@@ -130,6 +135,7 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
         await Assert.ThrowsAnyAsync<InvalidOperationException>(() => sut.RollbackAsync(token, CancellationToken.None));
         Assert.Equal(Bytes("external"), File.ReadAllBytes(PathFor("A.cs")));
         Assert.Equal(Bytes("after-b"), File.ReadAllBytes(PathFor("B.cs")));
+        testCompleted = true;
     }
 
     [Fact]
@@ -147,6 +153,7 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
         Assert.All(error.InnerExceptions, value => Assert.IsAssignableFrom<InvalidOperationException>(value));
         Assert.Equal(Bytes("external-a"), File.ReadAllBytes(PathFor("A.cs")));
         Assert.Equal(Bytes("before-b"), File.ReadAllBytes(PathFor("B.cs")));
+        testCompleted = true;
     }
 
     [Fact]
@@ -157,6 +164,7 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
         Assert.Contains("Expected=", error.Message);
         Assert.Equal(Bytes("before-a"), File.ReadAllBytes(PathFor("A.cs")));
         Assert.Equal(Bytes("before-b"), File.ReadAllBytes(PathFor("B.cs")));
+        testCompleted = true;
     }
 
     [Fact]
@@ -174,6 +182,7 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
         Assert.True(injected);
         Assert.Equal(Bytes("external"), File.ReadAllBytes(PathFor("A.cs")));
         Assert.Empty(Directory.GetFiles(root, "*.tmp"));
+        testCompleted = true;
     }
 
     [Fact]
@@ -183,6 +192,7 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
         using var lease = new CallbackLease(call => { if (call == 3) Write("A.cs", Bytes("external")); });
         await Assert.ThrowsAnyAsync<InvalidOperationException>(() => sut.RollbackAsync(token, lease, CancellationToken.None));
         Assert.Equal(Bytes("external"), File.ReadAllBytes(PathFor("A.cs")));
+        testCompleted = true;
     }
 
     [Fact]
@@ -192,6 +202,7 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
         var token = new PatchRollbackToken { ProjectPath = root, Snapshots = [new FileSnapshot { RelativePath = "A.cs", Existed = true, Content = Bytes("before") }] };
         await Assert.ThrowsAnyAsync<InvalidOperationException>(() => sut.RollbackAsync(token, CancellationToken.None));
         Assert.Equal(Bytes("external"), File.ReadAllBytes(PathFor("A.cs")));
+        testCompleted = true;
     }
 
     [Fact]
@@ -201,6 +212,7 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
         using var cancellation = new CancellationTokenSource(); cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sut.RollbackAsync(token, cancellation.Token));
         Assert.Equal(Bytes("after"), File.ReadAllBytes(PathFor("A.cs")));
+        testCompleted = true;
     }
 
     [Fact]
@@ -210,6 +222,7 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
         using var lease = new CallbackLease(_ => throw new ProjectLockLeaseLostException("test lease lost"));
         await Assert.ThrowsAsync<ProjectLockLeaseLostException>(() => sut.RollbackAsync(token, lease, CancellationToken.None));
         Assert.Equal(Bytes("after"), File.ReadAllBytes(PathFor("A.cs")));
+        testCompleted = true;
     }
 
     private Task<PatchRollbackToken> Apply(params FilePatch[] changes) => sut.ApplyAsync(root, new CodePatch { Changes = [.. changes] }, ["**"], CancellationToken.None);
@@ -229,7 +242,7 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
         }
         finally
         {
-            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+            if (testCompleted && Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
     private sealed class CallbackLease(Action<int> callback) : IProjectLockLease, IDisposable
