@@ -373,6 +373,15 @@ public static class DeveloperCommandVerificationReceiptProtocol
             throw new ArgumentException(
                 "Developer command operation does not match the verification action.",
                 nameof(operation));
+        if (command.FileName is null ||
+            command.Arguments is null ||
+            command.StandardOutput is null ||
+            command.StandardError is null)
+        {
+            throw new ArgumentException(
+                "Developer command verification requires non-null command text fields.",
+                nameof(command));
+        }
     }
 
     private static void ValidateWorkspaceSnapshot(string workspaceSnapshotSha256)
@@ -428,8 +437,8 @@ public static class DeveloperCommandVerificationReceiptProtocol
         return normalized;
     }
 
-    private static string ComputeTextSha256(string? value) =>
-        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value ?? string.Empty)))
+    private static string ComputeTextSha256(string value) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)))
             .ToLowerInvariant();
 
     private static bool FixedTimeSha256Equals(string left, string right) =>

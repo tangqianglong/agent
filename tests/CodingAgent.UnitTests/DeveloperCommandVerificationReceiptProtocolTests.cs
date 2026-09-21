@@ -150,6 +150,35 @@ public sealed class DeveloperCommandVerificationReceiptProtocolTests
     }
 
     [Fact]
+    public void CreateAndMatches_RejectNullCommandTextInsteadOfCollidingWithEmpty()
+    {
+        var operation = CreateOperation("build");
+        var command = CreateCommand("build", string.Empty, string.Empty);
+
+        command.StandardOutput = null!;
+        Assert.Throws<ArgumentException>(() => DeveloperCommandVerificationReceiptProtocol.Create(
+            "build", SessionIdentity, operation, command, WorkspaceSnapshot));
+
+        command.StandardOutput = string.Empty;
+        command.StandardError = null!;
+        Assert.Throws<ArgumentException>(() => DeveloperCommandVerificationReceiptProtocol.Create(
+            "build", SessionIdentity, operation, command, WorkspaceSnapshot));
+
+        command.StandardError = string.Empty;
+        var receipt = DeveloperCommandVerificationReceiptProtocol.Create(
+            "build", SessionIdentity, operation, command, WorkspaceSnapshot);
+
+        command.StandardOutput = null!;
+        Assert.False(DeveloperCommandVerificationReceiptProtocol.Matches(
+            receipt, "build", SessionIdentity, operation, command, WorkspaceSnapshot));
+
+        command.StandardOutput = string.Empty;
+        command.StandardError = null!;
+        Assert.False(DeveloperCommandVerificationReceiptProtocol.Matches(
+            receipt, "build", SessionIdentity, operation, command, WorkspaceSnapshot));
+    }
+
+    [Fact]
     public void LegacyReceiptJson_RemainsFrozenAndContainsNoSnapshotOrRawCommandData()
     {
         var command = CreateCommand("build", "sensitive stdout", "sensitive stderr");
