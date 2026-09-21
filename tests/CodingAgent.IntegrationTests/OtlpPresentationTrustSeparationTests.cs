@@ -577,7 +577,11 @@ public sealed class OtlpPresentationTrustSeparationTests
         var acceptStalledPeer = listener.AcceptTcpClientAsync(deadline.Token).AsTask();
         using var requestCancellation = new CancellationTokenSource();
         var cancelledRequest = client.GetAsync(uri, requestCancellation.Token);
-        using (var stalledPeer = await acceptStalledPeer)
+        // Do not hide startup, identity, or transport failures behind the listener deadline.
+        using (var stalledPeer = await AcceptPeerOrPropagateRequestFailureAsync(
+                   acceptStalledPeer,
+                   cancelledRequest,
+                   deadline.Token))
         {
             requestCancellation.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await cancelledRequest);
@@ -941,6 +945,20 @@ public sealed class OtlpPresentationTrustSeparationTests
         Assert.NotNull(issuers);
         return (Assert.IsType<X509Certificate2>(leaf.GetValue(lease)),
             Assert.IsAssignableFrom<IReadOnlyList<X509Certificate2>>(issuers.GetValue(lease)), null);
+    }
+
+    private static async Task<TcpClient> AcceptPeerOrPropagateRequestFailureAsync(
+        Task<TcpClient> acceptPeer,
+        Task<HttpResponseMessage> request,
+        CancellationToken cancellationToken)
+    {
+        var completed = await Task.WhenAny(acceptPeer, request).WaitAsync(cancellationToken);
+        if (ReferenceEquals(completed, acceptPeer))
+            return await acceptPeer;
+
+        using var unexpectedResponse = await request;
+        throw new InvalidOperationException(
+            $"The OTLP helper request completed with status {(int)unexpectedResponse.StatusCode} before reaching the expected stalled peer.");
     }
 
     private static HttpMessageHandler GetTransport(HttpClient client)
