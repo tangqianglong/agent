@@ -55,6 +55,61 @@ public sealed class DeveloperSessionCompletionArtifactProtocolTests
         Assert.Equal(Hash(original), change.OriginalContentHash);
     }
 
+    [Theory]
+    [InlineData(nameof(CodePatch.WorkItemId), "fa83d0ce396086c90651b253b7fa2dbdda0b6f229e9ce54174750d2e38d250da")]
+    [InlineData(nameof(CodePatch.AuthorRole), "7aabad328a1bf5ebadfce017a387f4fcd5bb6c0a4f6dc321db8f8fc421226df2")]
+    [InlineData(nameof(CodePatch.Summary), "ff8726e9c51fd2b468c86db9feef16730d549cc9e2a3f5c0512743cd4aa12cc7")]
+    [InlineData(nameof(CodePatch.BaseCommitSha), "420a55c04463fd39c2f5bdc1d2eacd3042a2376631a44dc90ca729bac65163e3")]
+    [InlineData(nameof(CodePatch.SuggestedCommands), "209f13dfd0dd3c58a4054b9efbf1a6876d998413ad0c2b38abf17e5ce73a1b76")]
+    [InlineData(nameof(FilePatch.OriginalContent), "588703dc839de349cf499ab65c631abfdea4387c506908e07dd174fee0bc37c8")]
+    [InlineData(nameof(FilePatch.NewContent), "96b02c60374e8ddae80228221ac3e56f34206ed93414261762a54bbe30949a3e")]
+    [InlineData(nameof(FilePatch.UnifiedDiff), "b463842e3f6bbc88cb2bd31bfa4fde59ec4cde80cb597e893d6ee4f1bdf7bcdc")]
+    [InlineData(nameof(FilePatch.Reason), "f2790137cbfe33baa7b157508eeba40275f634f8b55203a6eff5fb8e14970928")]
+    public void Create_RejectsMalformedUtf16InsteadOfCollidingWithReplacement(
+        string field,
+        string replacementArtifactHash)
+    {
+        var replacement = CreatePatch();
+        SetPatchText(replacement, field, "\uFFFD");
+
+        var artifact = DeveloperSessionCompletionArtifactProtocol.Create(replacement);
+
+        Assert.Equal(replacementArtifactHash, artifact.PatchHash);
+        var malformed = CreatePatch();
+        SetPatchText(malformed, field, "\uD800");
+        Assert.Throws<DeveloperSessionCompletionArtifactIntegrityException>(() =>
+            DeveloperSessionCompletionArtifactProtocol.Create(malformed));
+    }
+
+    [Fact]
+    public void CreateAndDeserialize_AllowsWellFormedSurrogatePairsInPatchText()
+    {
+        const string rocket = "\U0001F680";
+        var patch = CreatePatch("old " + rocket, "new " + rocket);
+        patch.WorkItemId = "work-" + rocket;
+        patch.AuthorRole = "developer-" + rocket;
+        patch.Summary = "summary " + rocket;
+        patch.BaseCommitSha = "base-" + rocket;
+        patch.SuggestedCommands = ["test " + rocket];
+        var change = Assert.Single(patch.Changes);
+        change.FilePath = "src/rocket-" + rocket + ".cs";
+        change.UnifiedDiff = "diff " + rocket;
+        change.Reason = "reason " + rocket;
+
+        var recovered = DeveloperSessionCompletionArtifactProtocol.Deserialize(
+            DeveloperSessionCompletionArtifactProtocol.Create(patch));
+
+        Assert.Equal(patch.WorkItemId, recovered.WorkItemId);
+        Assert.Equal(patch.BaseCommitSha, recovered.BaseCommitSha);
+        Assert.Equal(patch.SuggestedCommands, recovered.SuggestedCommands);
+        var recoveredChange = Assert.Single(recovered.Changes);
+        Assert.Equal(change.FilePath, recoveredChange.FilePath);
+        Assert.Equal(change.OriginalContent, recoveredChange.OriginalContent);
+        Assert.Equal(change.NewContent, recoveredChange.NewContent);
+        Assert.Equal(change.UnifiedDiff, recoveredChange.UnifiedDiff);
+        Assert.Equal(change.Reason, recoveredChange.Reason);
+    }
+
     [Fact]
     public void Deserialize_LegacyV1CanonicalPayloadRemainsSupported()
     {
@@ -307,6 +362,44 @@ public sealed class DeveloperSessionCompletionArtifactProtocolTests
             DeveloperSessionCompletionArtifactProtocol.Create(nullChange));
         Assert.Throws<DeveloperSessionCompletionArtifactIntegrityException>(() =>
             DeveloperSessionCompletionArtifactProtocol.Create(nullCommand));
+    }
+
+    private static void SetPatchText(CodePatch patch, string field, string value)
+    {
+        var change = Assert.Single(patch.Changes);
+        switch (field)
+        {
+            case nameof(CodePatch.WorkItemId):
+                patch.WorkItemId = value;
+                break;
+            case nameof(CodePatch.AuthorRole):
+                patch.AuthorRole = value;
+                break;
+            case nameof(CodePatch.Summary):
+                patch.Summary = value;
+                break;
+            case nameof(CodePatch.BaseCommitSha):
+                patch.BaseCommitSha = value;
+                break;
+            case nameof(CodePatch.SuggestedCommands):
+                patch.SuggestedCommands = [value];
+                break;
+            case nameof(FilePatch.OriginalContent):
+                change.OriginalContent = value;
+                change.OriginalContentHash = Hash(value);
+                break;
+            case nameof(FilePatch.NewContent):
+                change.NewContent = value;
+                break;
+            case nameof(FilePatch.UnifiedDiff):
+                change.UnifiedDiff = value;
+                break;
+            case nameof(FilePatch.Reason):
+                change.Reason = value;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(field), field, null);
+        }
     }
 
     private static CodePatch CreatePatch(string original = "old", string updated = "new") => new()

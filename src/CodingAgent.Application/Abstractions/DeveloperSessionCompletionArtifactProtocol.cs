@@ -19,6 +19,7 @@ public static class DeveloperSessionCompletionArtifactProtocol
     public const int MaximumPatchPayloadCharacters = 2_000_000;
     public const int MaximumFilePathCharacters = 1_024;
 
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
     private static readonly JavaScriptEncoder LosslessEncoder = JavaScriptEncoder.Create(UnicodeRanges.All);
     private static readonly JsonSerializerOptions DeserializeOptions = CreateDeserializeOptions();
     private static readonly JsonSerializerOptions LosslessSerializeOptions = CreateLosslessSerializeOptions();
@@ -129,6 +130,14 @@ public static class DeveloperSessionCompletionArtifactProtocol
             throw new DeveloperSessionCompletionArtifactIntegrityException(
                 "Developer completion patch contains a null suggested command.");
 
+        ValidateWellFormedText(patch.WorkItemId, "work-item identity");
+        ValidateWellFormedText(patch.AuthorRole, "author role");
+        ValidateWellFormedText(patch.Summary, "summary");
+        if (patch.BaseCommitSha is not null)
+            ValidateWellFormedText(patch.BaseCommitSha, "base-commit identity");
+        for (var index = 0; index < patch.SuggestedCommands.Count; index++)
+            ValidateWellFormedText(patch.SuggestedCommands[index], $"suggested command at index {index}");
+
         var seenPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         for (var index = 0; index < patch.Changes.Count; index++)
         {
@@ -186,6 +195,13 @@ public static class DeveloperSessionCompletionArtifactProtocol
             throw new DeveloperSessionCompletionArtifactIntegrityException(
                 $"Developer completion patch contains null file metadata at change index {index}.");
 
+        if (change.OriginalContent is not null)
+            ValidateWellFormedText(change.OriginalContent, $"original content at change index {index}");
+        if (change.NewContent is not null)
+            ValidateWellFormedText(change.NewContent, $"new content at change index {index}");
+        ValidateWellFormedText(change.UnifiedDiff, $"unified diff at change index {index}");
+        ValidateWellFormedText(change.Reason, $"reason at change index {index}");
+
         switch (change.Operation)
         {
             case PatchOperation.Create:
@@ -224,10 +240,27 @@ public static class DeveloperSessionCompletionArtifactProtocol
             throw new DeveloperSessionCompletionArtifactIntegrityException(
                 $"Developer completion patch contains an invalid original-content hash at change index {index}.");
 
-        var actual = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(originalContent)));
+        var actual = Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(originalContent)));
         if (!string.Equals(actual, hash, StringComparison.OrdinalIgnoreCase))
             throw new DeveloperSessionCompletionArtifactIntegrityException(
                 $"Developer completion patch original-content hash does not match at change index {index}.");
+    }
+
+    private static void ValidateWellFormedText(string value, string field)
+    {
+        for (var index = 0; index < value.Length; index++)
+        {
+            var character = value[index];
+            if (!char.IsSurrogate(character)) continue;
+            if (!char.IsHighSurrogate(character) ||
+                index + 1 >= value.Length ||
+                !char.IsLowSurrogate(value[index + 1]))
+            {
+                throw new DeveloperSessionCompletionArtifactIntegrityException(
+                    $"Developer completion patch contains malformed UTF-16 in {field}.");
+            }
+            index++;
+        }
     }
 
     private static DeveloperSessionCompletionArtifactIntegrityException InvalidPath(int index) =>
