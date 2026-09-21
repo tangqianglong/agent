@@ -9,6 +9,8 @@ namespace CodingAgent.Application.Utilities;
 /// </summary>
 public static class ApprovalGitEvidence
 {
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
+
     public const int CandidateVersion = 1;
     public const int DecisionVersion = 2;
     public const int IntegrationVersion = 1;
@@ -17,11 +19,12 @@ public static class ApprovalGitEvidence
     private const string IntegrationIdentityDomain = "approval-cherry-pick/v2";
 
     public static string HashMessage(string message) =>
-        Sha256Hex(Encoding.UTF8.GetBytes(NormalizeMessage(message)));
+        Sha256Hex(StrictUtf8.GetBytes(NormalizeMessage(message)));
 
     public static string NormalizeMessage(string message)
     {
         ArgumentNullException.ThrowIfNull(message);
+        ValidateWellFormedUtf16(message, nameof(message));
         return message.Replace("\r\n", "\n", StringComparison.Ordinal)
             .Replace('\r', '\n')
             .TrimEnd('\n');
@@ -90,6 +93,7 @@ public static class ApprovalGitEvidence
     private static string NormalizePath(string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ValidateWellFormedUtf16(path, nameof(path));
         if (Path.IsPathRooted(path) || path.Any(char.IsControl))
             throw new ArgumentException("Approval evidence paths must be safe relative paths.", nameof(path));
         var normalized = path.Replace('\\', '/').TrimStart('/').ToLowerInvariant();
@@ -99,12 +103,30 @@ public static class ApprovalGitEvidence
         return normalized;
     }
 
+    private static void ValidateWellFormedUtf16(string value, string parameterName)
+    {
+        for (var index = 0; index < value.Length; index++)
+        {
+            var character = value[index];
+            if (!char.IsSurrogate(character)) continue;
+            if (!char.IsHighSurrogate(character) ||
+                index + 1 >= value.Length ||
+                !char.IsLowSurrogate(value[index + 1]))
+            {
+                throw new ArgumentException(
+                    "Approval Git evidence requires well-formed UTF-16 text.",
+                    parameterName);
+            }
+            index++;
+        }
+    }
+
     private static string Sha256Hex(ReadOnlySpan<byte> bytes) =>
         Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 
     private static void Append(IncrementalHash hash, string value)
     {
-        var bytes = Encoding.UTF8.GetBytes(value);
+        var bytes = StrictUtf8.GetBytes(value);
         Span<byte> length = stackalloc byte[4];
         System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(length, bytes.Length);
         hash.AppendData(length);
