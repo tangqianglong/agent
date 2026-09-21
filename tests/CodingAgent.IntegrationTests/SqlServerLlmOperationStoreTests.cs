@@ -884,6 +884,32 @@ public sealed partial class SqlServerLlmOperationStoreTests(SqlServerAgentJobSto
         Assert.Equal(LlmOperationStatus.Verified, verified.Status);
     }
 
+    [Theory]
+    [InlineData(false, 0xd800)]
+    [InlineData(false, 0xdc00)]
+    [InlineData(true, 0xd800)]
+    [InlineData(true, 0xdc00)]
+    public async Task DurablePayloadBoundary_RejectsMalformedUtf16BeforeOpeningSqlConnection(
+        bool parsed, int malformedCodeUnit)
+    {
+        var store = new SqlServerLlmOperationStore(
+            "Server=127.0.0.1,1;Database=missing;Integrated Security=true;Encrypt=false;Connect Timeout=1");
+        var lease = new AgentJournalExecutionLease(
+            Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), 1,
+            "payload-encoding-worker", 1, "worker/v1", "orchestrator/v1", 1);
+        var malformed = new string((char)malformedCodeUnit, 1);
+        var replacementHash = Hash("\uFFFD");
+
+        var error = parsed
+            ? await Assert.ThrowsAsync<DurableOperationIntegrityException>(() =>
+                store.VerifyAsync(lease, Guid.NewGuid(), 1, malformed, replacementHash))
+            : await Assert.ThrowsAsync<DurableOperationIntegrityException>(() =>
+                store.RecordRawResponseAsync(
+                    lease, Guid.NewGuid(), 1, malformed, replacementHash, CreateUsage()));
+
+        Assert.Contains("malformed UTF-16", error.Message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task DurablePayloadBoundary_RejectsOversizedPayloadsBeforeOpeningSqlConnection()
     {

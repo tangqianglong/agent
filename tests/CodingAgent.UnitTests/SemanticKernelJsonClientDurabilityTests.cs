@@ -286,6 +286,34 @@ public sealed partial class SemanticKernelJsonClientDurabilityTests
         Assert.Equal(LlmOperationStatus.Verified, store.Current.Status);
     }
 
+    [Theory]
+    [InlineData(0xd800)]
+    [InlineData(0xdc00)]
+    public async Task RawObservedRecovery_RejectsMalformedUtf16BeforeCollidingHashOrProviderDispatch(
+        int malformedCodeUnit)
+    {
+        var replacement = "{\"value\":\"\uFFFD\"}";
+        var malformed = "{\"value\":\"" + new string((char)malformedCodeUnit, 1) + "\"}";
+        Assert.Equal(Hash(replacement), Hash(malformed));
+        var store = new InMemoryLlmOperationStore
+        {
+            SeedFactory = (lease, definition) =>
+                RawObservedSnapshot(lease, definition, malformed, Hash(replacement))
+        };
+        var fixture = CreateFixture(store, ScriptedChatCompletionService.Returning("unused"));
+
+        var error = await Assert.ThrowsAsync<DurableOperationIntegrityException>(() => CompleteAsync(fixture));
+
+        Assert.Contains("malformed UTF-16", error.Message, StringComparison.Ordinal);
+        Assert.Equal(0, fixture.Provider.PinnedCalls);
+        Assert.Equal(0, fixture.Chat.CallCount);
+        Assert.Equal(0, store.AuthorizeCalls);
+        Assert.Equal(0, store.VerifyCalls);
+        Assert.Equal(0, store.RecordRejectedCalls);
+        Assert.Equal(LlmOperationStatus.RawObserved, store.Current.Status);
+        Assert.Equal(malformed, Assert.Single(store.Current.Dispatches).RawResponse);
+    }
+
     [Fact]
     public async Task RawObservedRecovery_RejectsAmbiguousCheckpointBeforeVerificationOrProviderDispatch()
     {
@@ -1310,6 +1338,52 @@ public sealed partial class SemanticKernelJsonClientDurabilityTests
         Assert.Equal("local_response_body_limit", dispatch.FailureClass);
         Assert.Equal("raw_response_too_large", dispatch.ErrorCode);
         Assert.Null(dispatch.RawResponse);
+    }
+
+    [Theory]
+    [InlineData(0xd800)]
+    [InlineData(0xdc00)]
+    public async Task MalformedUtf16RawResponse_IsCheckpointedAsDefinitiveFailure_WithoutPersistingPayload(
+        int malformedCodeUnit)
+    {
+        var malformed = new string((char)malformedCodeUnit, 1);
+        var raw = "{\"value\":\"" + malformed + "\"}";
+        var replacementRaw = "{\"value\":\"\uFFFD\"}";
+        Assert.Equal(Hash(replacementRaw), Hash(raw));
+        var store = new InMemoryLlmOperationStore();
+        var fixture = CreateFixture(store, ScriptedChatCompletionService.Returning(raw));
+
+        var error = await Assert.ThrowsAsync<DurableOperationException>(() => CompleteAsync(fixture));
+
+        Assert.Contains("malformed UTF-16", error.Message, StringComparison.Ordinal);
+        Assert.Equal(1, fixture.Chat.CallCount);
+        Assert.Equal(1, store.AuthorizeCalls);
+        Assert.Equal(0, store.RecordRawResponseCalls);
+        Assert.Equal(1, store.RecordDefinitiveFailureWithUsageCalls);
+        Assert.Equal(0, store.VerifyCalls);
+        var dispatch = Assert.Single(store.Current.Dispatches);
+        Assert.Equal(LlmDispatchStatus.DefinitiveFailure, dispatch.Status);
+        Assert.Equal("local_response_encoding", dispatch.FailureClass);
+        Assert.Equal("raw_response_malformed_utf16", dispatch.ErrorCode);
+        Assert.Null(dispatch.RawResponse);
+        Assert.Null(dispatch.RawResponseHash);
+        Assert.Equal(LlmTokenAccountingState.Settled, dispatch.TokenAccountingState);
+        Assert.Equal(new LlmTokenUsage(5, 3, 8), store.LastRecordedUsage);
+    }
+
+    [Theory]
+    [InlineData("\uFFFD")]
+    [InlineData("🚀")]
+    public async Task WellFormedUnicodeRawResponse_RemainsAccepted(string value)
+    {
+        var raw = "{\"value\":\"" + value + "\"}";
+        var store = new InMemoryLlmOperationStore();
+        var fixture = CreateFixture(store, ScriptedChatCompletionService.Returning(raw));
+
+        Assert.Equal(value, (await CompleteAsync(fixture)).Value);
+        Assert.Equal(raw, Assert.Single(store.Current.Dispatches).RawResponse);
+        Assert.Equal(1, store.RecordRawResponseCalls);
+        Assert.Equal(0, store.RecordDefinitiveFailureWithUsageCalls);
     }
 
     [Fact]

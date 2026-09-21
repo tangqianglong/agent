@@ -522,6 +522,7 @@ public sealed class SqlServerLlmOperationStore(string connectionString) : ILlmOp
             rawResponse,
             DurableLlmPayloadLimits.MaximumRawResponseCharacters,
             nameof(rawResponse));
+        ValidateWellFormedUtf16(rawResponse, "raw response");
         ValidateHash(rawResponseHash, nameof(rawResponseHash));
         EnsurePayloadHash(rawResponse, rawResponseHash, "raw response");
         ValidateTokenUsage(usage);
@@ -688,6 +689,7 @@ public sealed class SqlServerLlmOperationStore(string connectionString) : ILlmOp
             parsedResponse,
             DurableLlmPayloadLimits.MaximumParsedResponseCharacters,
             nameof(parsedResponse));
+        ValidateWellFormedUtf16(parsedResponse, "verified canonical response");
         ValidateHash(parsedResponseHash, nameof(parsedResponseHash));
         EnsurePayloadHash(parsedResponse, parsedResponseHash, "verified canonical response");
         EnsureCanonicalJson(parsedResponse);
@@ -2076,6 +2078,8 @@ public sealed class SqlServerLlmOperationStore(string connectionString) : ILlmOp
                 throw Integrity(operation, "does not have exactly one accepted dispatch");
             if (operation.ParsedResponseBytes != operation.ParsedResponse.Length * 2L)
                 throw Integrity(operation, "parsed response storage length does not match its UTF-16 payload");
+            if (!DurableLlmPayloadLimits.IsWellFormedUtf16(operation.ParsedResponse))
+                throw Integrity(operation, "parsed response contains malformed UTF-16");
             ValidatePersistedHash(operation, operation.ParsedResponseHash, nameof(operation.ParsedResponseHash));
             if (!string.Equals(ComputeHash(operation.ParsedResponse), operation.ParsedResponseHash, StringComparison.Ordinal))
                 throw Integrity(operation, "parsed response hash does not match its payload");
@@ -2227,6 +2231,8 @@ public sealed class SqlServerLlmOperationStore(string connectionString) : ILlmOp
     {
         if (dispatch.RawResponseBytes != dispatch.RawResponse!.Length * 2L)
             throw Integrity(operation, $"dispatch {dispatch.DispatchNo} raw response storage length does not match its UTF-16 payload");
+        if (!DurableLlmPayloadLimits.IsWellFormedUtf16(dispatch.RawResponse))
+            throw Integrity(operation, $"dispatch {dispatch.DispatchNo} raw response contains malformed UTF-16");
         ValidatePersistedHash(operation, dispatch.RawResponseHash!, $"dispatch {dispatch.DispatchNo} RawResponseHash");
         if (!string.Equals(ComputeHash(dispatch.RawResponse!), dispatch.RawResponseHash, StringComparison.Ordinal))
             throw Integrity(operation, $"dispatch {dispatch.DispatchNo} raw response hash does not match its payload");
@@ -2644,6 +2650,13 @@ public sealed class SqlServerLlmOperationStore(string connectionString) : ILlmOp
                 value.Length,
                 $"Durable LLM payload must not exceed {maximumCharacters} UTF-16 code units.");
         }
+    }
+
+    private static void ValidateWellFormedUtf16(string value, string payloadName)
+    {
+        if (!DurableLlmPayloadLimits.IsWellFormedUtf16(value))
+            throw new DurableOperationIntegrityException(
+                $"Durable LLM {payloadName} contains malformed UTF-16.");
     }
 
     private static void ValidateHash(string value, string parameterName)

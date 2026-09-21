@@ -128,6 +128,26 @@ public sealed partial class SemanticKernelJsonClientDurabilityTests
     }
 
     [Theory]
+    [InlineData(0xd800)]
+    [InlineData(0xdc00)]
+    public async Task Round451_VerifiedCache_RejectsMalformedUtf16BeforeCollidingHashOrParsing(
+        int malformedCodeUnit)
+    {
+        var (fixture, snapshot, read) = await Round451_CreateReaderAsync();
+        var replacement = "{\"Value\":\"\uFFFD\"}";
+        var malformed = "{\"Value\":\"" + new string((char)malformedCodeUnit, 1) + "\"}";
+        Assert.Equal(Hash(replacement), Hash(malformed));
+        var input = snapshot with { ParsedResponse = malformed, ParsedResponseHash = Hash(replacement) };
+
+        var error = Assert.Throws<DurableOperationIntegrityException>(() =>
+            read(input, TestOperation.ParserVersion));
+
+        Assert.Contains("malformed UTF-16", error.Message, StringComparison.Ordinal);
+        Assert.Same(snapshot, fixture.Store.Current);
+        Round451_AssertNoDurableWrites(fixture);
+    }
+
+    [Theory]
     [InlineData("hash")]
     [InlineData("invalid-json")]
     [InlineData("noncanonical")]

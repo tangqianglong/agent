@@ -31,6 +31,7 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
     private const string RequestBufferUnavailableCode = "request_buffer_unavailable";
     private const string ResponseBufferUnavailableCode = "response_buffer_unavailable";
     private const string RawResponseTooLargeCode = "raw_response_too_large";
+    private const string RawResponseMalformedUtf16Code = "raw_response_malformed_utf16";
     private const string CanonicalResponseTooLargeCode = "canonical_response_too_large";
     private const string ProviderTokenUsageMissingCode = "provider_token_usage_missing";
     private const string ProviderTokenUsageInvalidCode = "provider_token_usage_invalid";
@@ -860,6 +861,39 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
                         $"{authorization.DispatchNo}, above the configured limit {_completionLimits.MaxResponseCharacters}.");
                 }
 
+                if (!DurableLlmPayloadLimits.IsWellFormedUtf16(content))
+                {
+                    try
+                    {
+                        var settlement = await _operationStore.RecordDefinitiveFailureWithUsageAsync(
+                            lease, operationId, authorization.DispatchNo,
+                            "local_response_encoding", RawResponseMalformedUtf16Code, usage, CancellationToken.None);
+                        if (settlement.WasNewlySettled)
+                            RecordLlmTokensSettled(usage);
+                    }
+                    catch (DurableOperationDeterminismException)
+                    {
+                        AgentDiagnostics.TryRecordLlmTokenSettlementConflict();
+                        throw;
+                    }
+                    catch (DurableOperationException)
+                    {
+                        AgentDiagnostics.TryRecordLlmTokenSettlementError();
+                        throw;
+                    }
+                    catch (Exception checkpointException)
+                    {
+                        AgentDiagnostics.TryRecordLlmTokenSettlementError();
+                        throw new DurableOperationUnknownDispatchException(
+                            $"Provider returned malformed UTF-16 for durable LLM dispatch {authorization.DispatchNo}, " +
+                            "but the definitive local encoding observation could not be checkpointed.",
+                            checkpointException);
+                    }
+
+                    throw new DurableOperationException(
+                        $"Provider returned malformed UTF-16 for durable LLM dispatch {authorization.DispatchNo}.");
+                }
+
                 var rawHash = ComputeHash(content);
                 try
                 {
@@ -913,6 +947,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
     {
         var raw = dispatch.RawResponse ?? throw new DurableOperationIntegrityException(
             $"Durable LLM dispatch {dispatch.DispatchNo} is RawObserved without a raw response.");
+        if (!DurableLlmPayloadLimits.IsWellFormedUtf16(raw))
+            throw new DurableOperationIntegrityException(
+                $"Durable LLM dispatch {dispatch.DispatchNo} raw response contains malformed UTF-16.");
         var expectedRawHash = ComputeHash(raw);
         if (!string.Equals(expectedRawHash, dispatch.RawResponseHash, StringComparison.Ordinal))
             throw new DurableOperationIntegrityException(
@@ -978,6 +1015,9 @@ public sealed class SemanticKernelJsonClient : IAgentJsonClient
             throw new DurableOperationIntegrityException(
                 $"Verified durable LLM operation {snapshot.OperationId} exceeds the durable parsed-response limit of " +
                 $"{DurableLlmPayloadLimits.MaximumParsedResponseCharacters} characters.");
+        if (!DurableLlmPayloadLimits.IsWellFormedUtf16(parsed))
+            throw new DurableOperationIntegrityException(
+                $"Verified durable LLM operation {snapshot.OperationId} contains malformed UTF-16.");
 
         var expectedHash = ComputeHash(parsed);
         if (!string.Equals(expectedHash, snapshot.ParsedResponseHash, StringComparison.Ordinal))
