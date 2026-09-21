@@ -220,7 +220,17 @@ public sealed class ConditionalPatchCompensationTests : IDisposable
     private static byte[] Bytes(string text) => new UTF8Encoding(false).GetBytes(text);
     public void Dispose()
     {
-        Console.WriteLine("PATCH457 " + JsonSerializer.Serialize(new { root, files = Directory.GetFiles(root).Order().Select(path => new { path, length = new FileInfo(path).Length, sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) }).ToArray() }));
+        try
+        {
+            if (Directory.Exists(root))
+            {
+                Console.WriteLine("PATCH457 " + JsonSerializer.Serialize(new { root, files = Directory.GetFiles(root).Order().Select(path => new { path, length = new FileInfo(path).Length, sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) }).ToArray() }));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
     }
     private sealed class CallbackLease(Action<int> callback) : IProjectLockLease, IDisposable
     {

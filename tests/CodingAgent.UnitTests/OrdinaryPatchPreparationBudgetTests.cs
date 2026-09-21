@@ -205,7 +205,20 @@ public sealed class OrdinaryPatchPreparationBudgetTests(ITestOutputHelper output
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Sut(new AgentOptions()).ApplyAsync(root, new CodePatch { Changes = [Change(PatchOperation.Create, "A.cs", null, "after")] }, ["**"], cancellation.Token)); Assert.Empty(Directory.GetFiles(root));
     }
 
-    public void Dispose() => output.WriteLine("BUDGET458 " + JsonSerializer.Serialize(new { root, files = Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order().Select(path => new { path, length = new FileInfo(path).Length, sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) }).ToArray() }));
+    public void Dispose()
+    {
+        try
+        {
+            if (Directory.Exists(root))
+            {
+                output.WriteLine("BUDGET458 " + JsonSerializer.Serialize(new { root, files = Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order().Select(path => new { path, length = new FileInfo(path).Length, sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) }).ToArray() }));
+            }
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
     private sealed class CallbackLease(Action<int> callback) : IProjectLockLease
     {
         private int calls; public CancellationToken LeaseLostToken => CancellationToken.None;
