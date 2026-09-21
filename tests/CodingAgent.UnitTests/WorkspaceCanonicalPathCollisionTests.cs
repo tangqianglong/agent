@@ -8,7 +8,7 @@ using Xunit.Abstractions;
 
 namespace CodingAgent.UnitTests;
 
-public sealed class WorkspaceCanonicalPathCollisionTests(ITestOutputHelper output)
+public sealed class WorkspaceCanonicalPathCollisionTests(ITestOutputHelper output) : IDisposable
 {
     private static readonly (string Left, string Right)[] Names =
     [
@@ -32,6 +32,8 @@ public sealed class WorkspaceCanonicalPathCollisionTests(ITestOutputHelper outpu
     ];
     private static readonly byte[] LeftBytes = [0, 10, 13, 255, 65];
     private static readonly byte[] RightBytes = [66, 0, 67];
+    private readonly List<string> fixtureRoots = [];
+    private bool testCompleted;
 
     public static IEnumerable<object[]> CollisionCases() =>
         from id in Enumerable.Range(0, Names.Length)
@@ -116,6 +118,7 @@ public sealed class WorkspaceCanonicalPathCollisionTests(ITestOutputHelper outpu
         Assert.Equal(developer
             ? "Developer baseline contains duplicate canonical file paths."
             : "Workspace fingerprint contains duplicate canonical file paths.", error!.Message);
+        testCompleted = true;
     }
 
     [Theory]
@@ -130,6 +133,7 @@ public sealed class WorkspaceCanonicalPathCollisionTests(ITestOutputHelper outpu
         Assert.Equal(Golden[id][developer ? 1 : 0], first);
         Assert.Equal(first, second);
         output.WriteLine($"Unique v1 digest: id={id}; developer={developer}; sha256={first}");
+        testCompleted = true;
     }
 
     [Theory]
@@ -141,6 +145,7 @@ public sealed class WorkspaceCanonicalPathCollisionTests(ITestOutputHelper outpu
         await WriteNewAsync(root, ignored + "/" + Names[0].Left, LeftBytes);
         await WriteNewAsync(root, ignored + "/" + Names[0].Right, RightBytes);
         Assert.Equal(before, await ComputeAsync(root, developer, CancellationToken.None));
+        testCompleted = true;
     }
 
     [Theory]
@@ -156,6 +161,16 @@ public sealed class WorkspaceCanonicalPathCollisionTests(ITestOutputHelper outpu
         using var cancellation = new CancellationTokenSource();
         cancellation.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => ComputeAsync(root, developer, cancellation.Token));
+        testCompleted = true;
+    }
+
+    public void Dispose()
+    {
+        if (!testCompleted) return;
+        foreach (var fixtureRoot in fixtureRoots)
+        {
+            if (Directory.Exists(fixtureRoot)) Directory.Delete(fixtureRoot, recursive: true);
+        }
     }
 
     private static Task<string> ComputeAsync(string root, bool developer, CancellationToken cancellationToken) =>
@@ -163,12 +178,13 @@ public sealed class WorkspaceCanonicalPathCollisionTests(ITestOutputHelper outpu
             ? new DeveloperSessionBaselineFingerprintProvider(new AgentOptions()).ComputeAsync(root, cancellationToken)
             : new WorkspaceFingerprintProvider().ComputeAsync(root, cancellationToken);
 
-    private static (string Container, string Root) CreateOwnedFixture()
+    private (string Container, string Root) CreateOwnedFixture()
     {
         var temp = Path.GetFullPath(Path.GetTempPath());
         var container = Path.GetFullPath(Path.Combine(temp, "coding-agent-canonical-collision-" + Guid.NewGuid().ToString("N")));
         Assert.Equal(Path.TrimEndingDirectorySeparator(temp), Path.GetDirectoryName(container));
         Assert.False(Directory.Exists(container));
+        fixtureRoots.Add(container);
         var root = Path.Combine(container, "work");
         Directory.CreateDirectory(root);
         // Keep owned evidence, with receipt outside the fingerprinted work tree. No user-path move/delete.
