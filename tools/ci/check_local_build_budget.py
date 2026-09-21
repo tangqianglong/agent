@@ -20,8 +20,17 @@ import time
 MIB = 1_048_576
 TOTAL_BUDGET_BYTES = 2048 * MIB
 STOP_AT_BYTES = 1536 * MIB
-ROLE_LIMITS = {"build": 1536 * MIB, "tmp": 256 * MIB, "home": 64 * MIB,
-               "nuget-http": 128 * MIB, "evidence": 64 * MIB}
+ROLE_LIMITS = {"build": 1408 * MIB, "tmp": 256 * MIB, "home": 64 * MIB,
+               "nuget-http": 128 * MIB, "evidence": 192 * MIB}
+ROOT_DIRECTORY_ROLES = {
+    "build": "build",
+    "tmp": "tmp",
+    "runtime": "tmp",
+    "home": "home",
+    "nuget-http": "nuget-http",
+    "evidence": "evidence",
+    "test-results": "evidence",
+}
 MAX_ENTRIES = 50_000
 MAX_DEPTH = 64
 MAX_SCAN_SECONDS = 5.0
@@ -70,7 +79,7 @@ def inspect_budget(root: Path) -> dict:
             if _kind(ancestor.lstat()) != "directory":
                 raise _Unavailable("invalid-root")
         pending = [(root, None, 0)]
-        seen_roles: set[str] = set()
+        seen_root_entries: set[str] = set()
         while pending:
             directory, role, depth = pending.pop()
             check_scan_limit(depth)
@@ -84,10 +93,11 @@ def inspect_budget(root: Path) -> dict:
                     kind = _kind(info)
                     child_role = role
                     if role is None:
-                        if kind != "directory" or entry.name not in ROLE_LIMITS or entry.name in seen_roles:
+                        if (kind != "directory" or entry.name not in ROOT_DIRECTORY_ROLES
+                                or entry.name in seen_root_entries):
                             raise _Unavailable("unexpected-root-entry")
-                        child_role = entry.name
-                        seen_roles.add(child_role)
+                        child_role = ROOT_DIRECTORY_ROLES[entry.name]
+                        seen_root_entries.add(entry.name)
                     if kind == "directory":
                         pending.append((directory / entry.name, child_role, depth + 1))
                         continue

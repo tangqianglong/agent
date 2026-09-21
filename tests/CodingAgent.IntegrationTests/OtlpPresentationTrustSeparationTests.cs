@@ -1,4 +1,6 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
@@ -7,6 +9,7 @@ using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
+using System.Text.Json;
 using CodingAgent.Api.Configuration;
 
 namespace CodingAgent.IntegrationTests;
@@ -521,6 +524,279 @@ public sealed class OtlpPresentationTrustSeparationTests
         Assert.Empty(fixture.FindGeneratedCertificatesInNativeAuthorityStores());
     }
 
+    [Theory]
+    [InlineData("body")]
+    [InlineData("headers")]
+    public async Task WindowsNodeHelperRejectsBoundedRequestBeforeNetwork(string defect)
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var fixture = new PresentationFixture("none", includeRoot: true, ecdsa: false);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var client = fixture.Factory()();
+        var uri = new Uri($"https://localhost:{((IPEndPoint)listener.LocalEndpoint).Port}/v1/traces");
+        using var request = new HttpRequestMessage(HttpMethod.Post, uri)
+        {
+            Version = HttpVersion.Version11,
+            VersionPolicy = HttpVersionPolicy.RequestVersionExact,
+            Content = defect == "body"
+                ? new ByteArrayContent(new byte[(4 * 1024 * 1024) + 1])
+                : new ByteArrayContent([])
+        };
+        if (defect == "headers")
+        {
+            for (var index = 0; index < 129; index++)
+                Assert.True(request.Headers.TryAddWithoutValidation($"x-agent-{index}", "value"));
+        }
+
+        var exception = await Assert.ThrowsAsync<HttpRequestException>(
+            () => client.SendAsync(request, CancellationToken.None));
+
+        Assert.Equal(
+            defect == "body"
+                ? "OTLP helper request body exceeded the configured bound."
+                : "OTLP helper request headers exceeded the configured bound.",
+            exception.Message);
+        Assert.False(listener.Pending(), "Rejected request bytes must not reach the network boundary.");
+    }
+
+    [Fact]
+    public async Task WindowsNodeHelperCancellationPreservesHealthySession()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var fixture = new PresentationFixture("none", includeRoot: true, ecdsa: false);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var client = fixture.Factory()();
+        var uri = new Uri($"https://localhost:{((IPEndPoint)listener.LocalEndpoint).Port}/");
+        var acceptStalledPeer = listener.AcceptTcpClientAsync(deadline.Token).AsTask();
+        using var requestCancellation = new CancellationTokenSource();
+        var cancelledRequest = client.GetAsync(uri, requestCancellation.Token);
+        using (var stalledPeer = await acceptStalledPeer)
+        {
+            requestCancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await cancelledRequest);
+        }
+
+        var transport = Assert.IsType<AgentOtlpNodeHttpHandler>(GetTransport(client));
+        var workerProcess = GetWorkerProcess(transport);
+        Assert.False(workerProcess.HasExited);
+
+        var peerTask = ServeAsync(listener, fixture, deadline.Token);
+        try
+        {
+            using var response = await client.GetAsync(uri, deadline.Token);
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            Assert.Equal("OK", await response.Content.ReadAsStringAsync(deadline.Token));
+            Assert.True((await peerTask).RequestReceived);
+            Assert.Equal(workerProcess.Id, GetWorkerProcess(transport).Id);
+            Assert.False(workerProcess.HasExited);
+        }
+        finally
+        {
+            try { await peerTask; }
+            catch (Exception exception) when (exception is OperationCanceledException or SocketException) { }
+        }
+    }
+
+    [Fact]
+    public async Task WindowsNodeHelperCancellationFailsClosedWhenControlChannelIsBusy()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var fixture = new PresentationFixture("none", includeRoot: true, ecdsa: false);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var client = fixture.Factory()();
+        var uri = new Uri($"https://localhost:{((IPEndPoint)listener.LocalEndpoint).Port}/");
+        var acceptStalledPeer = listener.AcceptTcpClientAsync(deadline.Token).AsTask();
+        using var requestCancellation = new CancellationTokenSource();
+        var cancelledRequest = client.GetAsync(uri, requestCancellation.Token);
+        using var stalledPeer = await acceptStalledPeer;
+        var transport = Assert.IsType<AgentOtlpNodeHttpHandler>(GetTransport(client));
+        var workerProcess = GetWorkerProcess(transport);
+        var writeGate = GetWorkerWriteGate(transport);
+
+        await writeGate.WaitAsync(deadline.Token);
+        try
+        {
+            requestCancellation.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+                await cancelledRequest.WaitAsync(TimeSpan.FromSeconds(5), deadline.Token));
+        }
+        finally
+        {
+            writeGate.Release();
+        }
+
+        await WaitForWorkerStoppedAsync(transport, deadline.Token);
+        await workerProcess.WaitForExitAsync(deadline.Token);
+        Assert.True(workerProcess.HasExited);
+    }
+
+    [Fact]
+    public async Task WindowsNodeHelperMalformedResponseFailsClosed()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        await AssertMalformedResponseFailsClosedAsync(
+            id => $$"""{"kind":"response","id":{{id}},"error":null}""",
+            "OTLP helper returned an invalid response frame.");
+        await AssertMalformedResponseFailsClosedAsync(
+            id => $$$"""{"kind":"response","id":{{{id}}},"error":null,"status":200,"protocol":"http/1.1","body":"","headers":{"x-agent-duplicate":["one"],"x-agent-duplicate":["two"]},"trailers":{}}""",
+            "OTLP helper returned invalid headers.");
+    }
+
+    private static async Task AssertMalformedResponseFailsClosedAsync(
+        Func<long, string> createFrame,
+        string expectedMessage)
+    {
+        using var fixture = new PresentationFixture("none", includeRoot: true, ecdsa: false);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var client = fixture.Factory()();
+        var uri = new Uri($"https://localhost:{((IPEndPoint)listener.LocalEndpoint).Port}/");
+        var acceptStalledPeer = listener.AcceptTcpClientAsync(deadline.Token).AsTask();
+        var request = client.GetAsync(uri, deadline.Token);
+        using var stalledPeer = await acceptStalledPeer;
+        var transport = Assert.IsType<AgentOtlpNodeHttpHandler>(GetTransport(client));
+        var workerProcess = GetWorkerProcess(transport);
+        var pending = GetWorkerPendingRequests(transport);
+        while (pending.Count != 1)
+            await Task.Delay(1, deadline.Token);
+        var waiting = Assert.Single(pending);
+        using (var malformed = JsonDocument.Parse(createFrame(waiting.Key)))
+        {
+            Assert.True(waiting.Value.TrySetResult(malformed.RootElement.Clone()));
+        }
+
+        var exception = await Assert.ThrowsAsync<HttpRequestException>(async () =>
+            await request.WaitAsync(TimeSpan.FromSeconds(5), deadline.Token));
+        Assert.Equal(expectedMessage, exception.Message);
+        await WaitForWorkerStoppedAsync(transport, deadline.Token);
+        await workerProcess.WaitForExitAsync(deadline.Token);
+        Assert.True(workerProcess.HasExited);
+    }
+
+    [Fact]
+    public async Task WindowsNodeHelperUnexpectedExitFailsClosed()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var fixture = new PresentationFixture("none", includeRoot: true, ecdsa: false);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var peerTask = ServeAsync(listener, fixture, deadline.Token);
+        try
+        {
+            using var client = fixture.Factory()();
+            var uri = new Uri($"https://localhost:{((IPEndPoint)listener.LocalEndpoint).Port}/");
+            using (var response = await client.GetAsync(uri, deadline.Token))
+            {
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            }
+            Assert.True((await peerTask).RequestReceived);
+
+            var transport = Assert.IsType<AgentOtlpNodeHttpHandler>(GetTransport(client));
+            var process = GetWorkerProcess(transport);
+            Assert.False(process.HasExited);
+            process.Kill(entireProcessTree: true);
+            await process.WaitForExitAsync(deadline.Token);
+            await WaitForWorkerStoppedAsync(transport, deadline.Token);
+
+            var exception = await Assert.ThrowsAsync<HttpRequestException>(async () =>
+            {
+                using var rejected = await client.GetAsync(uri, deadline.Token);
+            });
+            Assert.Equal("OTLP helper is unavailable.", exception.Message);
+        }
+        finally
+        {
+            await deadline.CancelAsync();
+            listener.Stop();
+            try { await peerTask; }
+            catch (Exception exception) when (exception is OperationCanceledException or SocketException) { }
+        }
+    }
+
+    [Fact]
+    public async Task WindowsNodeHelperDisposeDuringStartupDoesNotPublishWorker()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var fixture = new PresentationFixture("none", includeRoot: true, ecdsa: false);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        using var client = fixture.Factory()();
+        var transport = Assert.IsType<AgentOtlpNodeHttpHandler>(GetTransport(client));
+        var startupWindow = WaitForWorkerStartupWindowAsync(transport, deadline.Token);
+        var uri = new Uri($"https://localhost:{((IPEndPoint)listener.LocalEndpoint).Port}/");
+        var request = client.GetAsync(uri, deadline.Token);
+
+        await startupWindow;
+        transport.Dispose();
+
+        await Assert.ThrowsAsync<ObjectDisposedException>(async () =>
+            await request.WaitAsync(TimeSpan.FromSeconds(10), deadline.Token));
+        Assert.Null(GetWorkerSessionOrNull(transport));
+        Assert.False(listener.Pending(), "A disposed startup must not publish a worker or reach the network.");
+    }
+
+    [Fact]
+    public async Task WindowsNodeHelperDisposeReapsOwnedProcess()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var fixture = new PresentationFixture("none", includeRoot: true, ecdsa: false);
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var peerTask = ServeAsync(listener, fixture, deadline.Token);
+        HttpClient? client = null;
+        try
+        {
+            client = fixture.Factory()();
+            var uri = new Uri($"https://localhost:{((IPEndPoint)listener.LocalEndpoint).Port}/");
+            using (var response = await client.GetAsync(uri, deadline.Token))
+            {
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            }
+            Assert.True((await peerTask).RequestReceived);
+
+            var transport = Assert.IsType<AgentOtlpNodeHttpHandler>(GetTransport(client));
+            var process = GetWorkerProcess(transport);
+            Assert.False(process.HasExited);
+            using var observedProcess = Process.GetProcessById(process.Id);
+
+            client.Dispose();
+            client = null;
+            await observedProcess.WaitForExitAsync(deadline.Token);
+            Assert.True(observedProcess.HasExited);
+        }
+        finally
+        {
+            client?.Dispose();
+            await deadline.CancelAsync();
+            listener.Stop();
+            try { await peerTask; }
+            catch (Exception exception) when (exception is OperationCanceledException or SocketException) { }
+        }
+    }
+
     public static IEnumerable<object[]> OverlapCases()
     {
         foreach (var overlap in new[] { "none", "root", "issuer", "all" })
@@ -536,29 +812,26 @@ public sealed class OtlpPresentationTrustSeparationTests
     {
         using var fixture = new PresentationFixture(overlap, includeRoot, ecdsa);
         using var client = fixture.Factory()();
-        var handler = GetTransport(client);
+        var transport = GetTransport(client);
         var context = GetPresentationContext(client);
         if (OperatingSystem.IsWindows())
         {
-            Assert.Null(handler.SslOptions.ClientCertificateContext);
-            var configured = Assert.IsType<X509CertificateCollection>(handler.SslOptions.ClientCertificates);
-            Assert.Same(context.TargetCertificate, Assert.Single(configured.Cast<X509Certificate>()));
-            var select = Assert.IsType<LocalCertificateSelectionCallback>(handler.SslOptions.LocalCertificateSelectionCallback);
-            Assert.Same(context.TargetCertificate, select(this, "localhost", configured, null, []));
-            Assert.Same(context.TargetCertificate, select(this, "localhost", new X509CertificateCollection(), null, ["unrelated issuer"]));
+            Assert.IsType<AgentOtlpNodeHttpHandler>(transport);
+            Assert.Null(context.NativeContext);
         }
         else
         {
+            var handler = Assert.IsType<SocketsHttpHandler>(transport);
             Assert.Same(context.NativeContext, handler.SslOptions.ClientCertificateContext);
             Assert.Null(handler.SslOptions.ClientCertificates);
             Assert.Null(handler.SslOptions.LocalCertificateSelectionCallback);
+            Assert.NotNull(handler.SslOptions.RemoteCertificateValidationCallback);
         }
         Assert.Equal(fixture.Client.RawData, context.TargetCertificate.RawData);
         foreach (var issuer in fixture.Issuers)
             Assert.Contains(context.IntermediateCertificates, candidate => candidate.RawData.AsSpan().SequenceEqual(issuer.RawData));
         Assert.DoesNotContain(context.IntermediateCertificates,
             candidate => candidate.RawData.AsSpan().SequenceEqual(fixture.CollectorRoot.RawData));
-        Assert.NotNull(handler.SslOptions.RemoteCertificateValidationCallback);
     }
 
     [Theory]
@@ -670,13 +943,104 @@ public sealed class OtlpPresentationTrustSeparationTests
             Assert.IsAssignableFrom<IReadOnlyList<X509Certificate2>>(issuers.GetValue(lease)), null);
     }
 
-    private static SocketsHttpHandler GetTransport(HttpClient client)
+    private static HttpMessageHandler GetTransport(HttpClient client)
     {
         // Inspect the actual production factory result; do not expose a production test hook.
         var field = typeof(HttpMessageInvoker).GetField("_handler", BindingFlags.Instance | BindingFlags.NonPublic);
         Assert.NotNull(field);
         var lease = Assert.IsAssignableFrom<DelegatingHandler>(field.GetValue(client));
-        return Assert.IsType<SocketsHttpHandler>(lease.InnerHandler);
+        return Assert.IsAssignableFrom<HttpMessageHandler>(lease.InnerHandler);
+    }
+
+    private static object? GetWorkerSessionOrNull(AgentOtlpNodeHttpHandler transport)
+    {
+        var sessionField = typeof(AgentOtlpNodeHttpHandler).GetField(
+            "_session",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(sessionField);
+        return sessionField.GetValue(transport);
+    }
+
+    private static async Task WaitForWorkerStartupWindowAsync(
+        AgentOtlpNodeHttpHandler transport,
+        CancellationToken cancellationToken)
+    {
+        var startupGateField = typeof(AgentOtlpNodeHttpHandler).GetField(
+            "_startupGate",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(startupGateField);
+        var startupGate = Assert.IsType<SemaphoreSlim>(startupGateField.GetValue(transport));
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            if (startupGate.CurrentCount == 0 && GetWorkerSessionOrNull(transport) is null)
+                return;
+            await Task.Delay(1, cancellationToken);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
+    }
+
+    private static Process GetWorkerProcess(AgentOtlpNodeHttpHandler transport)
+    {
+        var sessionField = typeof(AgentOtlpNodeHttpHandler).GetField(
+            "_session",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(sessionField);
+        var session = sessionField.GetValue(transport);
+        Assert.NotNull(session);
+        var processField = session.GetType().GetField("_process", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(processField);
+        return Assert.IsType<Process>(processField.GetValue(session));
+    }
+
+    private static ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> GetWorkerPendingRequests(
+        AgentOtlpNodeHttpHandler transport)
+    {
+        var sessionField = typeof(AgentOtlpNodeHttpHandler).GetField(
+            "_session",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(sessionField);
+        var session = sessionField.GetValue(transport);
+        Assert.NotNull(session);
+        var pendingField = session.GetType().GetField("_pending", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(pendingField);
+        return Assert.IsType<ConcurrentDictionary<long, TaskCompletionSource<JsonElement>>>(
+            pendingField.GetValue(session));
+    }
+
+    private static SemaphoreSlim GetWorkerWriteGate(AgentOtlpNodeHttpHandler transport)
+    {
+        var sessionField = typeof(AgentOtlpNodeHttpHandler).GetField(
+            "_session",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(sessionField);
+        var session = sessionField.GetValue(transport);
+        Assert.NotNull(session);
+        var writeGateField = session.GetType().GetField(
+            "_writeGate",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(writeGateField);
+        return Assert.IsType<SemaphoreSlim>(writeGateField.GetValue(session));
+    }
+
+    private static async Task WaitForWorkerStoppedAsync(
+        AgentOtlpNodeHttpHandler transport,
+        CancellationToken cancellationToken)
+    {
+        var sessionField = typeof(AgentOtlpNodeHttpHandler).GetField(
+            "_session",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(sessionField);
+        var session = sessionField.GetValue(transport);
+        Assert.NotNull(session);
+        var stoppedField = session.GetType().GetField("_stopped", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(stoppedField);
+        while (!cancellationToken.IsCancellationRequested)
+        {
+            if (Assert.IsType<int>(stoppedField.GetValue(session)) != 0)
+                return;
+            await Task.Delay(10, cancellationToken);
+        }
+        cancellationToken.ThrowIfCancellationRequested();
     }
 
     private static async Task<PeerResult> ExchangeAsync(PresentationFixture fixture, bool serverShouldBeTrusted)
@@ -880,6 +1244,13 @@ public sealed class OtlpPresentationTrustSeparationTests
                 TlsClientKeyPath = Path.Combine(_directory, "client.key"),
                 ExportTimeoutMilliseconds = 10000
             };
+            if (OperatingSystem.IsWindows())
+            {
+                Options.WindowsTlsHelperNodePath = RequireWindowsTlsHelperNodePath();
+                Options.WindowsTlsHelperScriptPath = RepositoryTestPaths.GetRepositoryFile(
+                    "src", "CodingAgent.Api", "OtlpTransport", "agent-otlp-node-worker.cjs");
+                Options.WindowsTlsHelperScratchPath = _directory;
+            }
             try
             {
                 ClientRoot = Create("client-root", ca: true);
@@ -915,6 +1286,27 @@ public sealed class OtlpPresentationTrustSeparationTests
         public X509Certificate2[] Issuers { get; } = [];
         public AgentOtlpExporterOptions Options { get; }
         public Func<HttpClient> Factory() => AgentOtlpSecureHttpClientFactory.CreateFactory(Options);
+        private static string RequireWindowsTlsHelperNodePath()
+        {
+            const string variable = "CODING_AGENT_TEST_WINDOWS_OTLP_NODE_PATH";
+            var configured = Environment.GetEnvironmentVariable(variable);
+            if (string.IsNullOrWhiteSpace(configured) || !Path.IsPathFullyQualified(configured))
+            {
+                throw new InvalidOperationException(
+                    $"{variable} must identify the reviewed absolute Node executable used by the Windows OTLP tests.");
+            }
+
+            var path = Path.GetFullPath(configured);
+            var file = new FileInfo(path);
+            if (!file.Exists || (file.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+            {
+                throw new FileNotFoundException(
+                    $"{variable} must identify an existing regular non-reparse file.",
+                    path);
+            }
+
+            return path;
+        }
         public IReadOnlyList<string> FindGeneratedCertificatesInNativeAuthorityStores()
         {
             // Compare only this fixture's exact DER identities. Other tests can use the stores

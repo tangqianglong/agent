@@ -2068,6 +2068,21 @@ public sealed class ObservabilityTests
         Otlp = exporter
     };
 
+    private static void ConfigureSyntheticWindowsTlsHelper(
+        AgentOtlpExporterOptions options,
+        string rootPath)
+    {
+        var bundle = Directory.CreateDirectory(Path.Combine(rootPath, "reviewed-node-helper"));
+        var scratch = Directory.CreateDirectory(Path.Combine(rootPath, "node-helper-scratch"));
+        var nodePath = Path.Combine(bundle.FullName, "node.exe");
+        var workerPath = Path.Combine(bundle.FullName, "agent-otlp-node-worker.cjs");
+        File.WriteAllText(nodePath, "synthetic node", new UTF8Encoding(false));
+        File.WriteAllText(workerPath, "synthetic worker", new UTF8Encoding(false));
+        options.WindowsTlsHelperNodePath = nodePath;
+        options.WindowsTlsHelperScriptPath = workerPath;
+        options.WindowsTlsHelperScratchPath = scratch.FullName;
+    }
+
     private static void AssertRegularTlsMaterialFiles(TemporaryOtlpTlsMaterial material)
     {
         foreach (var path in new[]
@@ -2227,7 +2242,87 @@ public sealed class ObservabilityTests
         completeOptions.Otlp.TlsCaCertificatePath = material.CaCertificatePath;
         completeOptions.Otlp.TlsClientCertificatePath = material.ClientCertificatePath;
         completeOptions.Otlp.TlsClientKeyPath = material.ClientKeyPath;
+        var withoutWindowsHelper = validator.Validate(Options.DefaultName, completeOptions);
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.False(withoutWindowsHelper.Succeeded);
+            Assert.Contains(withoutWindowsHelper.Failures!, failure =>
+                failure.Contains("WindowsTlsHelperNodePath", StringComparison.Ordinal));
+            ConfigureSyntheticWindowsTlsHelper(completeOptions.Otlp, material.DirectoryPath);
+        }
+        else
+        {
+            Assert.True(withoutWindowsHelper.Succeeded);
+        }
+
         Assert.True(validator.Validate(Options.DefaultName, completeOptions).Succeeded);
+    }
+
+    [Fact]
+    public void ProductionWindowsMutualTlsHelper_RequiresControlledRegularPaths()
+    {
+        if (!OperatingSystem.IsWindows())
+            return;
+
+        using var material = TemporaryOtlpTlsMaterial.Create();
+        var options = CreateExporterOptions(material);
+        ConfigureSyntheticWindowsTlsHelper(options, material.DirectoryPath);
+        var failures = new List<string>();
+        AgentOtlpWindowsTlsHelper.Validate(options, failures);
+        Assert.Empty(failures);
+
+        options.WindowsTlsHelperScriptPath = Path.Combine(material.DirectoryPath, "other", "agent-otlp-node-worker.cjs");
+        Directory.CreateDirectory(Path.GetDirectoryName(options.WindowsTlsHelperScriptPath)!);
+        File.WriteAllText(options.WindowsTlsHelperScriptPath, "synthetic worker", new UTF8Encoding(false));
+        failures.Clear();
+        AgentOtlpWindowsTlsHelper.Validate(options, failures);
+        Assert.Contains(failures, failure => failure.Contains("share one reviewed bundle directory", StringComparison.Ordinal));
+
+        ConfigureSyntheticWindowsTlsHelper(options, material.DirectoryPath);
+        options.WindowsTlsHelperScratchPath = Path.GetDirectoryName(options.WindowsTlsHelperNodePath)!;
+        failures.Clear();
+        AgentOtlpWindowsTlsHelper.Validate(options, failures);
+        Assert.Contains(failures, failure => failure.Contains("scratch directory must be separate", StringComparison.Ordinal));
+
+        ConfigureSyntheticWindowsTlsHelper(options, material.DirectoryPath);
+        options.WindowsTlsHelperNodePath = "relative\\node.exe";
+        failures.Clear();
+        AgentOtlpWindowsTlsHelper.Validate(options, failures);
+        Assert.Contains(failures, failure => failure.Contains("absolute and canonical", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void OtlpWindowsTlsHelperPaths_BindAndRequireEnabledExporterWithoutEchoingValues()
+    {
+        const string nodePath = @"C:\private\reviewed-helper\node.exe";
+        const string workerPath = @"C:\private\reviewed-helper\agent-otlp-node-worker.cjs";
+        const string scratchPath = @"C:\private\helper-scratch";
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["OpenTelemetry:Enabled"] = "true",
+                ["OpenTelemetry:Otlp:Enabled"] = "false",
+                ["OpenTelemetry:Otlp:WindowsTlsHelperNodePath"] = nodePath,
+                ["OpenTelemetry:Otlp:WindowsTlsHelperScriptPath"] = workerPath,
+                ["OpenTelemetry:Otlp:WindowsTlsHelperScratchPath"] = scratchPath
+            })
+            .Build();
+        var configured = configuration
+            .GetSection(AgentObservabilityOptions.SectionName)
+            .Get<AgentObservabilityOptions>()!;
+
+        Assert.Equal(nodePath, configured.Otlp.WindowsTlsHelperNodePath);
+        Assert.Equal(workerPath, configured.Otlp.WindowsTlsHelperScriptPath);
+        Assert.Equal(scratchPath, configured.Otlp.WindowsTlsHelperScratchPath);
+
+        var result = new AgentObservabilityOptionsValidator(isProduction: false)
+            .Validate(Options.DefaultName, configured);
+        var message = string.Join(' ', result.Failures!);
+        Assert.False(result.Succeeded);
+        Assert.Contains("Windows helper paths", message, StringComparison.Ordinal);
+        Assert.DoesNotContain(nodePath, message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(workerPath, message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(scratchPath, message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Fact]

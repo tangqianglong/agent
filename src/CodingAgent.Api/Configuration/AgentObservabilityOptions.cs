@@ -32,6 +32,9 @@ public sealed class AgentOtlpExporterOptions
     public string TlsCaCertificatePath { get; set; } = string.Empty;
     public string TlsClientCertificatePath { get; set; } = string.Empty;
     public string TlsClientKeyPath { get; set; } = string.Empty;
+    public string WindowsTlsHelperNodePath { get; set; } = string.Empty;
+    public string WindowsTlsHelperScriptPath { get; set; } = string.Empty;
+    public string WindowsTlsHelperScratchPath { get; set; } = string.Empty;
     public string Protocol { get; set; } = "Grpc";
     public string Compression { get; set; } = "None";
     public int ExportTimeoutMilliseconds { get; set; } = 30_000;
@@ -168,11 +171,12 @@ public sealed class AgentObservabilityOptionsValidator(
                 options.AllowInsecureEndpoint ||
                 !string.IsNullOrWhiteSpace(options.Headers) ||
                 AgentOtlpTlsMaterial.IsConfigured(options) ||
+                AgentOtlpWindowsTlsHelper.IsConfigured(options) ||
                 !string.Equals(options.Compression, "None", StringComparison.OrdinalIgnoreCase))
             {
                 failures.Add(
-                    "OpenTelemetry:Otlp:Endpoint, AllowInsecureEndpoint, Headers, TLS material paths, and " +
-                    "non-default Compression require OpenTelemetry:Otlp:Enabled=true.");
+                    "OpenTelemetry:Otlp:Endpoint, AllowInsecureEndpoint, Headers, TLS material paths, Windows " +
+                    "helper paths, and non-default Compression require OpenTelemetry:Otlp:Enabled=true.");
             }
 
             return;
@@ -261,7 +265,16 @@ public sealed class AgentObservabilityOptionsValidator(
         }
 
         if (configuredPathCount == 0)
+        {
+            if (AgentOtlpWindowsTlsHelper.IsConfigured(options))
+            {
+                failures.Add(
+                    "OpenTelemetry:Otlp Windows TLS helper paths require complete mutual TLS material; " +
+                    "configured path values are intentionally omitted.");
+            }
+
             return;
+        }
 
         if (endpoint is not null &&
             !string.Equals(endpoint.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
@@ -270,6 +283,8 @@ public sealed class AgentObservabilityOptionsValidator(
         }
 
         AgentOtlpTlsMaterial.Validate(options, failures);
+        if (isProduction && OperatingSystem.IsWindows())
+            AgentOtlpWindowsTlsHelper.Validate(options, failures);
     }
 
     private void ValidateCompression(string? configuredCompression, ICollection<string> failures)
@@ -913,6 +928,232 @@ internal static class AgentOtlpTlsMaterial
             System.Globalization.UnicodeCategory.ParagraphSeparator;
 }
 
+internal static class AgentOtlpWindowsTlsHelper
+{
+    public const int RequiredPathCount = 3;
+    public const int MaximumPathLength = 240;
+    private const string ExpectedNodeFileName = "node.exe";
+    private const string ExpectedWorkerFileName = "agent-otlp-node-worker.cjs";
+
+    public static bool IsConfigured(AgentOtlpExporterOptions options) =>
+        GetConfiguredPathCount(options) > 0;
+
+    public static int GetConfiguredPathCount(AgentOtlpExporterOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var count = 0;
+        if (!string.IsNullOrWhiteSpace(options.WindowsTlsHelperNodePath))
+            count++;
+        if (!string.IsNullOrWhiteSpace(options.WindowsTlsHelperScriptPath))
+            count++;
+        if (!string.IsNullOrWhiteSpace(options.WindowsTlsHelperScratchPath))
+            count++;
+        return count;
+    }
+
+    public static void Validate(AgentOtlpExporterOptions options, ICollection<string> failures)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentNullException.ThrowIfNull(failures);
+
+        if (GetConfiguredPathCount(options) != RequiredPathCount)
+        {
+            failures.Add(
+                "Production Windows OTLP mutual TLS requires WindowsTlsHelperNodePath, " +
+                "WindowsTlsHelperScriptPath, and WindowsTlsHelperScratchPath to be configured together; " +
+                "configured path values are intentionally omitted.");
+            return;
+        }
+
+        var nodeValid = ValidateFile(
+            options.WindowsTlsHelperNodePath,
+            "Windows TLS helper Node executable",
+            ExpectedNodeFileName,
+            failures);
+        var workerValid = ValidateFile(
+            options.WindowsTlsHelperScriptPath,
+            "Windows TLS helper worker",
+            ExpectedWorkerFileName,
+            failures);
+        var scratchValid = ValidateDirectory(
+            options.WindowsTlsHelperScratchPath,
+            "Windows TLS helper scratch directory",
+            failures);
+        if (!nodeValid || !workerValid || !scratchValid)
+            return;
+
+        var nodeDirectory = Path.GetDirectoryName(options.WindowsTlsHelperNodePath)!;
+        var workerDirectory = Path.GetDirectoryName(options.WindowsTlsHelperScriptPath)!;
+        if (!string.Equals(nodeDirectory, workerDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            failures.Add(
+                "OpenTelemetry:Otlp Windows TLS helper Node and worker files must share one reviewed bundle directory.");
+        }
+
+        if (string.Equals(
+                nodeDirectory,
+                options.WindowsTlsHelperScratchPath,
+                StringComparison.OrdinalIgnoreCase))
+        {
+            failures.Add(
+                "OpenTelemetry:Otlp Windows TLS helper scratch directory must be separate from the reviewed bundle directory.");
+        }
+    }
+
+    private static bool ValidateFile(
+        string path,
+        string description,
+        string expectedFileName,
+        ICollection<string> failures)
+    {
+        if (!ValidatePath(path, description, failures))
+            return false;
+        if (!string.Equals(Path.GetFileName(path), expectedFileName, StringComparison.OrdinalIgnoreCase))
+        {
+            failures.Add($"OpenTelemetry:Otlp {description} must use the reviewed file name {expectedFileName}.");
+            return false;
+        }
+
+        try
+        {
+            var file = new FileInfo(path);
+            file.Refresh();
+            if (!file.Exists || (file.Attributes & FileAttributes.Directory) != 0 || file.Length <= 0)
+            {
+                failures.Add($"OpenTelemetry:Otlp {description} is missing, empty, or not a regular file.");
+                return false;
+            }
+
+            if ((file.Attributes & FileAttributes.ReparsePoint) != 0 || file.LinkTarget is not null)
+            {
+                failures.Add($"OpenTelemetry:Otlp {description} must not be a symbolic link or reparse point.");
+                return false;
+            }
+
+            if (!ValidateDirectoryChain(file.Directory!, description, failures))
+                return false;
+            using var stream = new FileStream(
+                path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.Read,
+                bufferSize: 1,
+                FileOptions.SequentialScan);
+            _ = stream.ReadByte();
+            return true;
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            failures.Add($"OpenTelemetry:Otlp {description} is missing or unreadable.");
+            return false;
+        }
+    }
+
+    private static bool ValidateDirectory(
+        string path,
+        string description,
+        ICollection<string> failures)
+    {
+        if (!ValidatePath(path, description, failures))
+            return false;
+        try
+        {
+            var directory = new DirectoryInfo(path);
+            directory.Refresh();
+            if (!directory.Exists || directory.Parent is null)
+            {
+                failures.Add($"OpenTelemetry:Otlp {description} is missing or not an admitted directory.");
+                return false;
+            }
+
+            return ValidateDirectoryChain(directory, description, failures);
+        }
+        catch (Exception exception) when (
+            exception is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            failures.Add($"OpenTelemetry:Otlp {description} is missing or unreadable.");
+            return false;
+        }
+    }
+
+    private static bool ValidatePath(
+        string path,
+        string description,
+        ICollection<string> failures)
+    {
+        if (path.Length is 0 or > MaximumPathLength ||
+            !string.Equals(path, path.Trim(), StringComparison.Ordinal) ||
+            path.Any(IsForbiddenPathCharacter))
+        {
+            failures.Add(
+                $"OpenTelemetry:Otlp {description} path must be non-empty, at most {MaximumPathLength} " +
+                "characters, and contain no surrounding whitespace, control characters, surrogates, or line separators.");
+            return false;
+        }
+
+        try
+        {
+            if (!Path.IsPathFullyQualified(path) ||
+                !string.Equals(path, Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase))
+            {
+                failures.Add($"OpenTelemetry:Otlp {description} path must be absolute and canonical.");
+                return false;
+            }
+
+            var root = Path.GetPathRoot(path);
+            if (root is not { Length: 3 } || !char.IsAsciiLetter(root[0]) || root[1] != ':' || root[2] != '\\')
+            {
+                failures.Add($"OpenTelemetry:Otlp {description} path must use a fixed local Windows drive.");
+                return false;
+            }
+
+            var drive = new DriveInfo(root);
+            if (!drive.IsReady || drive.DriveType != DriveType.Fixed ||
+                !string.Equals(drive.DriveFormat, "NTFS", StringComparison.OrdinalIgnoreCase))
+            {
+                failures.Add($"OpenTelemetry:Otlp {description} path must use a ready fixed local NTFS volume.");
+                return false;
+            }
+
+            return true;
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException)
+        {
+            failures.Add($"OpenTelemetry:Otlp {description} path is invalid or inaccessible.");
+            return false;
+        }
+    }
+
+    private static bool ValidateDirectoryChain(
+        DirectoryInfo directory,
+        string description,
+        ICollection<string> failures)
+    {
+        for (DirectoryInfo? current = directory; current is not null; current = current.Parent)
+        {
+            current.Refresh();
+            if (!current.Exists ||
+                (current.Attributes & FileAttributes.ReparsePoint) != 0 ||
+                current.LinkTarget is not null)
+            {
+                failures.Add(
+                    $"OpenTelemetry:Otlp {description} path must not traverse a symbolic link or reparse point.");
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool IsForbiddenPathCharacter(char value) =>
+        char.IsControl(value) ||
+        char.IsSurrogate(value) ||
+        char.GetUnicodeCategory(value) is
+            System.Globalization.UnicodeCategory.LineSeparator or
+            System.Globalization.UnicodeCategory.ParagraphSeparator;
+}
 internal enum AgentOtlpCompressionMode
 {
     None,

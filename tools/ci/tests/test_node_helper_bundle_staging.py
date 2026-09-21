@@ -44,7 +44,7 @@ class StagingTests(unittest.TestCase):
                 raise FileExistsError()
             os.rename(source, destination)
         self.rename = self.enterContext(patch.object(gate, "_rename_no_replace", side_effect=rename))
-        self.options = dict(image=self.inputs / "node.exe", worker=self.inputs / "secure-http-worker.cjs",
+        self.options = dict(image=self.inputs / "node.exe", worker=self.inputs / "agent-otlp-node-worker.cjs",
                             manifest=self.inputs / "SHASUMS256.txt", signature=self.inputs / "SHASUMS256.txt.sig",
                             keyring=self.inputs / "nodejs-keyring.kbx", gpgv=self.tool, scratch=self.scratch,
                             destination_root=self.destination)
@@ -155,7 +155,7 @@ class StagingTests(unittest.TestCase):
     def test_same_size_worker_change_during_verification_rejected(self):
         def mutate(**options):
             result = self.verified(**options)
-            p = options["image"].parent / "secure-http-worker.cjs"
+            p = options["image"].parent / "agent-otlp-node-worker.cjs"
             p.write_bytes(b"!" + p.read_bytes()[1:])
             return result
         self.verifier.side_effect = mutate
@@ -341,10 +341,10 @@ class PublicationBoundaryTests(unittest.TestCase):
                 self.assertTrue(stage.is_dir())
 
     def test_expected_manifest_pins_exact_bundle(self):
-        self.assertEqual(gate.bundle_name(), "node-otlp-v1-bf9d5b495dadc21d83915b4ac1f2729daa54a05aebae95587b9487bb9e787c05")
-        self.assertEqual(len(gate.manifest_bytes()), 772)
-        self.assertEqual(set(gate.FILES), {"node.exe", "secure-http-worker.cjs", "SHASUMS256.txt", "SHASUMS256.txt.sig", "nodejs-keyring.kbx"})
-        self.assertEqual(gate.WORKER_SHA256, "c555bafd8e07554680f4031d772b533cd30100af0592cd207c28ece2aefba3a5")
+        self.assertEqual(gate.bundle_name(), "node-otlp-v1-14c8b4635ee49bdf29edf799b34dc3b7545ca1f39cff555f37a844738bb2c435")
+        self.assertEqual(len(gate.manifest_bytes()), 776)
+        self.assertEqual(set(gate.FILES), {"node.exe", "agent-otlp-node-worker.cjs", "SHASUMS256.txt", "SHASUMS256.txt.sig", "nodejs-keyring.kbx"})
+        self.assertEqual(gate.WORKER_SHA256, "1837dac80c940aea4b788bd998d5d38dfe3a3666ca5ec11bb15964ac3f4a979b")
         self.assertEqual(gate.SIGNATURE_SHA256, "5a7fc9409213d5b08c232c683cae2c018b8985fecd4fdeed5c2314a1f902607b")
 
     def test_no_cli_pin_skip_or_overwrite_switches(self):

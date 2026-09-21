@@ -77,12 +77,16 @@ class LocalBuildBudgetTests(unittest.TestCase):
     def inspect(self):
         return self.policy.inspect_budget(self.root)
 
-    def test_fixed_budget_and_five_role_caps_match_proposal(self):
+    def test_fixed_budget_and_role_caps_preserve_approved_total(self):
         self.assertEqual(2_147_483_648, self.policy.TOTAL_BUDGET_BYTES)
         self.assertEqual(1_610_612_736, self.policy.STOP_AT_BYTES)
-        self.assertEqual({'build': 1536, 'tmp': 256, 'home': 64,
-                          'nuget-http': 128, 'evidence': 64},
+        self.assertEqual({'build': 1408, 'tmp': 256, 'home': 64,
+                          'nuget-http': 128, 'evidence': 192},
                          {k: v // 1_048_576 for k, v in self.policy.ROLE_LIMITS.items()})
+        self.assertEqual({
+            'build': 'build', 'tmp': 'tmp', 'runtime': 'tmp', 'home': 'home',
+            'nuget-http': 'nuget-http', 'evidence': 'evidence',
+            'test-results': 'evidence'}, self.policy.ROOT_DIRECTORY_ROLES)
         self.assertEqual(self.policy.TOTAL_BUDGET_BYTES, sum(self.policy.ROLE_LIMITS.values()))
 
     def test_empty_existing_root_is_complete_zero_not_created(self):
@@ -101,14 +105,17 @@ class LocalBuildBudgetTests(unittest.TestCase):
         self.assertEqual(self.policy.STOP_AT_BYTES, report['observedBytes'])
 
     def test_one_byte_below_total_stop_threshold_can_continue(self):
-        self.tree.add('build/a.dll', self.policy.STOP_AT_BYTES - 1)
+        build_bytes = self.policy.ROLE_LIMITS['build'] - 1
+        self.tree.add('build/a.dll', build_bytes)
+        self.tree.add('tmp/scratch', self.policy.STOP_AT_BYTES - 1 - build_bytes)
         report = self.inspect()
         self.assertEqual('continue', report['status'])
         self.assertTrue(report['measurementComplete'])
 
     def test_total_combines_roles_not_only_build(self):
-        self.tree.add('build/a.dll', self.policy.STOP_AT_BYTES - 1)
-        self.tree.add('tmp/scratch', 1)
+        build_bytes = self.policy.ROLE_LIMITS['build'] - 1
+        self.tree.add('build/a.dll', build_bytes)
+        self.tree.add('tmp/scratch', self.policy.STOP_AT_BYTES - build_bytes)
         self.assertEqual('total-stop-threshold', self.inspect()['reason'])
 
     def test_every_role_limit_stops_at_exact_cap(self):
@@ -120,6 +127,25 @@ class LocalBuildBudgetTests(unittest.TestCase):
                 self.assertEqual('stop', report['status'])
                 self.assertEqual(cap, report['roles'][role]['observedBytes'])
 
+    def test_runtime_and_test_results_are_charged_to_existing_roles(self):
+        self.tree.add('tmp/scratch', 2)
+        self.tree.add('runtime/jobs/state.json', 3)
+        self.tree.add('evidence/build.log', 5)
+        self.tree.add('test-results/current.trx', 7)
+        report = self.inspect()
+        self.assertEqual('continue', report['status'])
+        self.assertEqual(5, report['roles']['tmp']['observedBytes'])
+        self.assertEqual(12, report['roles']['evidence']['observedBytes'])
+        self.assertEqual(17, report['observedBytes'])
+
+    def test_test_results_share_the_evidence_cap(self):
+        cap = self.policy.ROLE_LIMITS['evidence']
+        self.tree.add('evidence/build.log', cap - 1)
+        self.tree.add('test-results/current.trx', 1)
+        report = self.inspect()
+        self.assertEqual('stop', report['status'])
+        self.assertEqual('role-limit', report['reason'])
+        self.assertEqual(cap, report['roles']['evidence']['observedBytes'])
     def test_nested_files_count_once_and_directory_sizes_do_not_count(self):
         self.tree.add('build/bin/a.dll', 10)
         self.tree.add('build/obj/cache', 20)

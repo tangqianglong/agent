@@ -26,11 +26,11 @@ else:
 REJECTION = "Node helper bundle staging failed."
 MANIFEST_NAME = "bundle-manifest.json"
 STAGING_PREFIX = ".node-otlp-staging-"
-WORKER_SHA256 = "c555bafd8e07554680f4031d772b533cd30100af0592cd207c28ece2aefba3a5"
+WORKER_SHA256 = "1837dac80c940aea4b788bd998d5d38dfe3a3666ca5ec11bb15964ac3f4a979b"
 SIGNATURE_SHA256 = "5a7fc9409213d5b08c232c683cae2c018b8985fecd4fdeed5c2314a1f902607b"
 FILES = {
     "node.exe": (release.IMAGE_SIZE, release.IMAGE_SHA256),
-    "secure-http-worker.cjs": (12823, WORKER_SHA256),
+    "agent-otlp-node-worker.cjs": (13715, WORKER_SHA256),
     "SHASUMS256.txt": (3171, release.MANIFEST_SHA256),
     "SHASUMS256.txt.sig": (119, SIGNATURE_SHA256),
     "nodejs-keyring.kbx": (95960, release.KEYRING_SHA256),
@@ -166,7 +166,7 @@ def stage_bundle(*, image: Path, worker: Path, manifest: Path, signature: Path,
     require_fixed_ntfs(destination_root)
     release.checked_path(scratch, directory=True)
     release.checked_path(gpgv)
-    sources = {"node.exe": image, "secure-http-worker.cjs": worker,
+    sources = {"node.exe": image, "agent-otlp-node-worker.cjs": worker,
                "SHASUMS256.txt": manifest, "SHASUMS256.txt.sig": signature,
                "nodejs-keyring.kbx": keyring}
     for path in sources.values():

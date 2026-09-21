@@ -20,11 +20,11 @@ lengths/hashes are additionally fixed in the staging source. Changing a pin
 requires review, tests, and fresh release-identity evidence; a caller-provided
 JSON receipt, environment setting, or checksum sidecar cannot authorize it.
 
-Exactly six members are published: `node.exe`, `secure-http-worker.cjs`,
+Exactly six members are published: `node.exe`, `agent-otlp-node-worker.cjs`,
 `SHASUMS256.txt`, `SHASUMS256.txt.sig`, `nodejs-keyring.kbx`, and a deterministic
 `bundle-manifest.json`. The directory name is derived from that generated
-manifest, not from caller input. The reviewed helper is supplied externally;
-this tool does not promote the archive-only candidate into the main API.
+manifest, not from caller input. The reviewed helper is supplied from the tracked main API transport source;
+the fixed digest prevents a caller from substituting the inherited experimental candidate.
 
 ## Transaction and failure behavior
 

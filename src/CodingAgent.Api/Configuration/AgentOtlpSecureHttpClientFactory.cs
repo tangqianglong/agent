@@ -39,11 +39,17 @@ internal static class AgentOtlpSecureHttpClientFactory
         var caCertificatePath = configured.TlsCaCertificatePath;
         var clientCertificatePath = configured.TlsClientCertificatePath;
         var clientKeyPath = configured.TlsClientKeyPath;
+        var windowsTlsHelperNodePath = configured.WindowsTlsHelperNodePath;
+        var windowsTlsHelperScriptPath = configured.WindowsTlsHelperScriptPath;
+        var windowsTlsHelperScratchPath = configured.WindowsTlsHelperScratchPath;
         var timeout = TimeSpan.FromMilliseconds(configured.ExportTimeoutMilliseconds);
         return () => CreateClient(
             caCertificatePath,
             clientCertificatePath,
             clientKeyPath,
+            windowsTlsHelperNodePath,
+            windowsTlsHelperScriptPath,
+            windowsTlsHelperScratchPath,
             timeout,
             runtimeState,
             timeProvider);
@@ -66,12 +72,15 @@ internal static class AgentOtlpSecureHttpClientFactory
         string caCertificatePath,
         string clientCertificatePath,
         string clientKeyPath,
+        string windowsTlsHelperNodePath,
+        string windowsTlsHelperScriptPath,
+        string windowsTlsHelperScratchPath,
         TimeSpan timeout,
         AgentOtlpTlsMaterialRuntimeState runtimeState,
         TimeProvider timeProvider)
     {
         LoadedOtlpTlsMaterial? material = null;
-        SocketsHttpHandler? socketsHandler = null;
+        HttpMessageHandler? transportHandler = null;
 
         try
         {
@@ -80,67 +89,71 @@ internal static class AgentOtlpSecureHttpClientFactory
                 caCertificatePath,
                 clientCertificatePath,
                 clientKeyPath,
-                now);
+                now,
+                retainTransportPem: OperatingSystem.IsWindows());
 
-            var intermediates = new X509Certificate2Collection();
-            // Presentation issuers and Collector trust are independent roles, even when the
-            // same CA certificate is explicitly configured in both bundles.
-            for (var index = 1; index < material.ClientCertificates.Count; index++)
-                intermediates.Add(material.ClientCertificates[index]);
-
-            var clientLeaf = material.ClientLeaf;
-            // On Windows this public context constructor publishes issuers into global CA
-            // stores, even before a connection or a rejected baseline registration. Explicit
-            // leaf selection does not need that side effect. Keep the configured inventory
-            // in the material lease; native context inventory is not proof of wire delivery.
-            var clientCertificateContext = OperatingSystem.IsWindows() ? null : SslStreamCertificateContext.Create(
-                clientLeaf,
-                intermediates,
-                offline: true);
-            var trustedCaCertificates = material.CaCertificates;
-            socketsHandler = new SocketsHttpHandler
+            SslStreamCertificateContext? clientCertificateContext = null;
+            if (OperatingSystem.IsWindows())
             {
-                AllowAutoRedirect = false,
-                UseCookies = false,
-                Credentials = null,
-                PreAuthenticate = false,
-                AutomaticDecompression = DecompressionMethods.None,
-                UseProxy = false,
-                Proxy = null,
-                ConnectTimeout = timeout < MaximumConnectTimeout ? timeout : MaximumConnectTimeout,
-                PooledConnectionLifetime = PooledConnectionLifetime,
-                PooledConnectionIdleTimeout = PooledConnectionIdleTimeout,
-                ResponseDrainTimeout = TimeSpan.FromSeconds(2),
-                MaxResponseDrainSize = 64 * 1024,
-                MaxResponseHeadersLength = 32,
-                EnableMultipleHttp2Connections = false,
-                SslOptions = new SslClientAuthenticationOptions
+                transportHandler = new AgentOtlpNodeHttpHandler(
+                    windowsTlsHelperNodePath,
+                    windowsTlsHelperScriptPath,
+                    windowsTlsHelperScratchPath,
+                    material.CaPem,
+                    material.ClientCertificatePem,
+                    material.ClientKeyPem,
+                    timeout);
+            }
+            else
+            {
+                var intermediates = new X509Certificate2Collection();
+                // Presentation issuers and Collector trust are independent roles, even when the
+                // same CA certificate is explicitly configured in both bundles.
+                for (var index = 1; index < material.ClientCertificates.Count; index++)
+                    intermediates.Add(material.ClientCertificates[index]);
+
+                clientCertificateContext = SslStreamCertificateContext.Create(
+                    material.ClientLeaf,
+                    intermediates,
+                    offline: true);
+                var trustedCaCertificates = material.CaCertificates;
+                transportHandler = new SocketsHttpHandler
                 {
-                    // On Windows a preconfigured context can contaminate anonymous Schannel
-                    // credentials. Select the one owned leaf explicitly instead; do not alter
-                    // cache keys, TLS policy or trust. Issuer wire delivery is a separate contract.
-                    ClientCertificateContext = clientCertificateContext,
-                    ClientCertificates = OperatingSystem.IsWindows()
-                        ? new X509CertificateCollection { clientLeaf } : null,
-                    LocalCertificateSelectionCallback = OperatingSystem.IsWindows()
-                        ? (_, _, _, _, _) => clientLeaf : null,
-                    CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
-                    EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
-                    AllowRenegotiation = false,
-                    RemoteCertificateValidationCallback = (_, certificate, chain, policyErrors) =>
-                        ValidateServerCertificate(
-                            certificate,
-                            chain,
-                            policyErrors,
-                            trustedCaCertificates)
-                }
-            };
+                    AllowAutoRedirect = false,
+                    UseCookies = false,
+                    Credentials = null,
+                    PreAuthenticate = false,
+                    AutomaticDecompression = DecompressionMethods.None,
+                    UseProxy = false,
+                    Proxy = null,
+                    ConnectTimeout = timeout < MaximumConnectTimeout ? timeout : MaximumConnectTimeout,
+                    PooledConnectionLifetime = PooledConnectionLifetime,
+                    PooledConnectionIdleTimeout = PooledConnectionIdleTimeout,
+                    ResponseDrainTimeout = TimeSpan.FromSeconds(2),
+                    MaxResponseDrainSize = 64 * 1024,
+                    MaxResponseHeadersLength = 32,
+                    EnableMultipleHttp2Connections = false,
+                    SslOptions = new SslClientAuthenticationOptions
+                    {
+                        ClientCertificateContext = clientCertificateContext,
+                        CertificateRevocationCheckMode = X509RevocationMode.NoCheck,
+                        EnabledSslProtocols = SslProtocols.Tls12 | SslProtocols.Tls13,
+                        AllowRenegotiation = false,
+                        RemoteCertificateValidationCallback = (_, certificate, chain, policyErrors) =>
+                            ValidateServerCertificate(
+                                certificate,
+                                chain,
+                                policyErrors,
+                                trustedCaCertificates)
+                    }
+                };
+            }
 
             if (runtimeState.MonitoringEnabled)
                 runtimeState.RegisterExporterSnapshot(material.Snapshot);
 
-            var leaseHandler = new CertificateLeaseHandler(socketsHandler, material, clientCertificateContext, timeProvider, runtimeState);
-            socketsHandler = null;
+            var leaseHandler = new CertificateLeaseHandler(transportHandler, material, clientCertificateContext, timeProvider, runtimeState);
+            transportHandler = null;
             material = null;
             return new HttpClient(leaseHandler, disposeHandler: true)
             {
@@ -151,7 +164,7 @@ internal static class AgentOtlpSecureHttpClientFactory
             exception is IOException or UnauthorizedAccessException or CryptographicException or
             ArgumentException or InvalidOperationException or NotSupportedException)
         {
-            socketsHandler?.Dispose();
+            transportHandler?.Dispose();
             material?.Dispose();
             throw new InvalidOperationException(
                 "Failed to initialize the configured OTLP mutual TLS transport.");
@@ -163,35 +176,50 @@ internal static class AgentOtlpSecureHttpClientFactory
         string caCertificatePath,
         string clientCertificatePath,
         string clientKeyPath,
-        DateTimeOffset now)
+        DateTimeOffset now,
+        bool retainTransportPem = false)
     {
         X509Certificate2Collection? caCertificates = null;
         X509Certificate2Collection? clientCertificates = null;
         X509Certificate2? clientLeaf = null;
+        byte[]? caCertificatePemBytes = null;
+        byte[]? clientCertificatePemBytes = null;
+        byte[]? clientKeyPemBytes = null;
 
         try
         {
-            var caCertificatePem = ReadBoundedUtf8File(
+            caCertificatePemBytes = AgentOtlpTlsMaterialFileReader.ReadStableBytes(
                 caCertificatePath,
-                AgentOtlpTlsMaterial.MaximumCertificateFileBytes);
+                AgentOtlpTlsMaterial.MaximumCertificateFileBytes,
+                pinned: false);
+            var caCertificatePem = new UTF8Encoding(false, true).GetString(caCertificatePemBytes);
             caCertificates = LoadCertificateBundle(
                 caCertificatePem,
                 MaximumCaCertificateCount,
                 "CA");
 
-            var clientCertificatePem = ReadBoundedUtf8File(
+            clientCertificatePemBytes = AgentOtlpTlsMaterialFileReader.ReadStableBytes(
                 clientCertificatePath,
-                AgentOtlpTlsMaterial.MaximumCertificateFileBytes);
+                AgentOtlpTlsMaterial.MaximumCertificateFileBytes,
+                pinned: false);
+            var clientCertificatePem = new UTF8Encoding(false, true).GetString(clientCertificatePemBytes);
             clientCertificates = LoadCertificateBundle(
                 clientCertificatePem,
                 MaximumClientCertificateCount,
                 "client");
 
-            var clientKeyPem = ReadBoundedUtf8SecretFile(
+            clientKeyPemBytes = AgentOtlpTlsMaterialFileReader.ReadStableBytes(
                 clientKeyPath,
-                AgentOtlpTlsMaterial.MaximumPrivateKeyFileBytes);
+                AgentOtlpTlsMaterial.MaximumPrivateKeyFileBytes,
+                pinned: true);
+            var encoding = new UTF8Encoding(false, true);
+            var clientKeyPem = GC.AllocateUninitializedArray<char>(
+                encoding.GetCharCount(clientKeyPemBytes),
+                pinned: true);
             try
             {
+                if (encoding.GetChars(clientKeyPemBytes, clientKeyPem) != clientKeyPem.Length)
+                    throw new InvalidOperationException("The configured OTLP TLS material could not be decoded.");
                 ValidateSinglePrivateKeyPem(clientKeyPem);
                 clientLeaf = LoadSslClientCertificate(clientCertificatePem, clientKeyPem);
             }
@@ -216,15 +244,28 @@ internal static class AgentOtlpSecureHttpClientFactory
                     "The configured OTLP TLS certificate material did not satisfy the required semantic policy.");
             }
 
+            if (!retainTransportPem)
+            {
+                ClearBytes(ref caCertificatePemBytes);
+                ClearBytes(ref clientCertificatePemBytes);
+                ClearBytes(ref clientKeyPemBytes);
+            }
+
             var snapshot = AgentOtlpTlsMaterialSnapshot.Create(caCertificates, clientCertificates);
             var loaded = new LoadedOtlpTlsMaterial(
                 caCertificates,
                 clientCertificates,
                 clientLeaf,
-                snapshot);
+                snapshot,
+                caCertificatePemBytes,
+                clientCertificatePemBytes,
+                clientKeyPemBytes);
             caCertificates = null;
             clientCertificates = null;
             clientLeaf = null;
+            caCertificatePemBytes = null;
+            clientCertificatePemBytes = null;
+            clientKeyPemBytes = null;
             return loaded;
         }
         catch
@@ -232,6 +273,9 @@ internal static class AgentOtlpSecureHttpClientFactory
             DisposeCertificates(caCertificates?.Cast<X509Certificate2>() ?? []);
             DisposeCertificates(clientCertificates?.Cast<X509Certificate2>() ?? []);
             clientLeaf?.Dispose();
+            ClearBytes(ref caCertificatePemBytes);
+            ClearBytes(ref clientCertificatePemBytes);
+            ClearBytes(ref clientKeyPemBytes);
             throw;
         }
     }
@@ -498,19 +542,36 @@ internal static class AgentOtlpSecureHttpClientFactory
             certificate.Dispose();
     }
 
+    private static void ClearBytes(ref byte[]? bytes)
+    {
+        if (bytes is null)
+            return;
+        CryptographicOperations.ZeroMemory(bytes);
+        bytes = null;
+    }
+
     private sealed class LoadedOtlpTlsMaterial(
         X509Certificate2Collection caCertificates,
         X509Certificate2Collection clientCertificates,
         X509Certificate2 clientLeaf,
-        AgentOtlpTlsMaterialSnapshot snapshot)
+        AgentOtlpTlsMaterialSnapshot snapshot,
+        byte[]? caPem,
+        byte[]? clientCertificatePem,
+        byte[]? clientKeyPem)
         : IDisposable
     {
+        private byte[]? _caPem = caPem;
+        private byte[]? _clientCertificatePem = clientCertificatePem;
+        private byte[]? _clientKeyPem = clientKeyPem;
         private int _disposed;
 
         public X509Certificate2Collection CaCertificates { get; } = caCertificates;
         public X509Certificate2Collection ClientCertificates { get; } = clientCertificates;
         public X509Certificate2 ClientLeaf { get; } = clientLeaf;
         public AgentOtlpTlsMaterialSnapshot Snapshot { get; } = snapshot;
+        public ReadOnlyMemory<byte> CaPem => _caPem ?? throw new InvalidOperationException("No OTLP helper CA material lease.");
+        public ReadOnlyMemory<byte> ClientCertificatePem => _clientCertificatePem ?? throw new InvalidOperationException("No OTLP helper certificate material lease.");
+        public ReadOnlyMemory<byte> ClientKeyPem => _clientKeyPem ?? throw new InvalidOperationException("No OTLP helper key material lease.");
 
         public void Dispose()
         {
@@ -520,6 +581,9 @@ internal static class AgentOtlpSecureHttpClientFactory
             DisposeCertificates(CaCertificates.Cast<X509Certificate2>());
             DisposeCertificates(ClientCertificates.Cast<X509Certificate2>());
             ClientLeaf.Dispose();
+            ClearBytes(ref _caPem);
+            ClearBytes(ref _clientCertificatePem);
+            ClearBytes(ref _clientKeyPem);
         }
     }
 
