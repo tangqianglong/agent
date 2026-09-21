@@ -76,19 +76,25 @@ public sealed class CommandDisplayAdmissionTests(ITestOutputHelper output)
     [InlineData("formatted")]
     public void CanonicalDisplay_PreservesExistingTextAndExactBoundaries(string kind)
     {
+        var maximumEscapedArgument = new string('"',
+            CommandArgumentPolicy.MaximumAggregateArgumentCharacters / CommandArgumentPolicy.MaximumArgumentCount);
+        var maximumEscapedDisplay = "\"" +
+            string.Concat(Enumerable.Repeat("\\\"", maximumEscapedArgument.Length)) + "\"";
         (string[] values, string expected) = kind switch
         {
             "empty" => ([], string.Empty),
             "text" => (["", "build", "a\"b", "two words", "\t", "\n", "\u00e9", "build"],
-                " build a\"b \"two words\" \"\t\" \"\n\" \u00e9 build"),
+                "\"\" build \"a\\\"b\" \"two words\" \"\t\" \"\n\" \u00e9 build"),
             // Canonical validation has always allowed NUL; hard policy rejects controls separately.
             "canonical-nul" => (["a\0b"], "a\0b"),
             "count" => (Enumerable.Repeat("a", 256).ToArray(), string.Join(' ', Enumerable.Repeat("a", 256))),
             "length" => ([new string('a', 4096)], new string('a', 4096)),
             "aggregate" => (Enumerable.Repeat(new string('a', 4096), 4).ToArray(),
                 string.Join(' ', Enumerable.Repeat(new string('a', 4096), 4))),
-            "formatted" => (Enumerable.Repeat(" " + new string('a', 63), 256).ToArray(),
-                string.Join(' ', Enumerable.Repeat("\" " + new string('a', 63) + "\"", 256))),
+            "formatted" => (Enumerable.Repeat(maximumEscapedArgument,
+                    CommandArgumentPolicy.MaximumArgumentCount).ToArray(),
+                string.Join(' ', Enumerable.Repeat(maximumEscapedDisplay,
+                    CommandArgumentPolicy.MaximumArgumentCount))),
             _ => throw new ArgumentException("Unknown fixture.")
         };
         var source = new ObservedList(values);
@@ -97,7 +103,8 @@ public sealed class CommandDisplayAdmissionTests(ITestOutputHelper output)
         Observe("valid-" + kind, source, error, result);
         Assert.Null(error);
         Assert.Equal(expected, result);
-        if (kind == "formatted") Assert.Equal(17151, result!.Length);
+        if (kind == "formatted")
+            Assert.Equal(CommandArgumentPolicy.MaximumFormattedArgumentCharacters, result!.Length);
         CapturedOnce(source, values.Length);
     }
 

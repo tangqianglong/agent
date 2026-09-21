@@ -19,8 +19,10 @@ they retain distinct validation contracts:
 - Native process transport still preserves well-formed non-NFC text and rejects
   embedded NUL. Native dispatch validation is not relaxed.
 - Both retain the 256-entry, 4,096-UTF-16-units-per-entry and 16,384-aggregate limits.
-  Canonical formatted text retains its derived 17,151-character maximum. Empty
-  strings, whitespace quoting, quotes, duplicate entries and order are unchanged.
+  Canonical formatted text has a derived 33,535-character maximum so reversible
+  quote/backslash escaping remains bounded by the admitted raw vector. Empty values
+  are rendered as `""`; embedded quotes and trailing backslashes are escaped using
+  the CommandLineToArgvW grammar, preserving argument boundaries in receipts.
 
 A separate `FormatRejectedArguments` is used only after a denial has already been
 chosen: ShellTool's existing renderable-reason branch, Docker's `Rejected` result
@@ -43,7 +45,10 @@ This is bounded consumption and detachment, not a timeout for arbitrary producer
 Count/index implementations or an atomic snapshot during concurrent indexed reads.
 Rejected-command text is non-authoritative diagnostic text captured at rendering,
 not a guarantee that it equals an earlier policy snapshot. The change does not make
-all ShellCommand fields safe to render or alter receipt identity semantics.
+all ShellCommand fields safe to render. Reversible formatting intentionally changes
+canonical result and verification-receipt text for argument vectors that the previous
+formatter collapsed, while durable operation identity remains bound to the original
+argument vector and the immutable Replay tuple is unchanged.
 
 ## Verification on September 15, 2026 (round 702)
 

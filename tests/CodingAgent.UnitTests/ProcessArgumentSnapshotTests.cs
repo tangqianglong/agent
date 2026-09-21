@@ -79,8 +79,23 @@ public sealed class ProcessArgumentSnapshotTests(ITestOutputHelper output)
         var error = Record.Exception(() => formatted = CommandDisplay.FormatProcessArguments(source));
         Observe("display", error, null, [source], formatted: formatted);
         Assert.Null(error);
-        Assert.Equal(value.Any(char.IsWhiteSpace) ? $"\"{value}\"" : value, formatted);
+        Assert.Equal(value.Length == 0 ? "\"\"" : value.Any(char.IsWhiteSpace) ? $"\"{value}\"" : value, formatted);
         AssertSingleObservation(source);
+    }
+
+    [Fact]
+    public void RawDisplay_DistinguishesDifferentLogicalArgumentVectors()
+    {
+        var single = CommandDisplay.FormatProcessArguments(["a b"]);
+        var split = CommandDisplay.FormatProcessArguments(["\"a", "b\""]);
+        var empty = CommandDisplay.FormatProcessArguments([string.Empty]);
+        var none = CommandDisplay.FormatProcessArguments([]);
+
+        Assert.Equal("\"a b\"", single);
+        Assert.Equal("\"\\\"a\" \"b\\\"\"", split);
+        Assert.NotEqual(single, split);
+        Assert.Equal("\"\"", empty);
+        Assert.NotEqual(none, empty);
     }
 
     [Fact]
@@ -217,7 +232,8 @@ public sealed class ProcessArgumentSnapshotTests(ITestOutputHelper output)
         var error = Record.Exception(() => formatted = CommandDisplay.FormatProcessArguments(source));
         Observe("maximum", error, null, [source], formatted: formatted);
         Assert.Null(error);
-        Assert.Equal(new string(' ', CommandArgumentPolicy.MaximumArgumentCount - 1), formatted);
+        Assert.Equal(string.Join(' ', Enumerable.Repeat("\"\"",
+            CommandArgumentPolicy.MaximumArgumentCount)), formatted);
         AssertSingleObservation(source);
     }
 

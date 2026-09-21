@@ -155,7 +155,7 @@ public sealed class CommandArgumentUnicodeBoundaryTests
         var formatted = CommandDisplay.FormatArguments(arguments);
         Assert.True(CommandArgumentPolicy.TryValidateFormatted(formatted, out error), error);
         Assert.Same(argument, arguments[1]);
-        Assert.Equal("build " + (argument.Any(char.IsWhiteSpace) ? $"\"{argument}\"" : argument), formatted);
+        Assert.Equal("build " + (argument.Length == 0 ? "\"\"" : argument.Any(char.IsWhiteSpace) ? $"\"{argument}\"" : argument), formatted);
         var evaluation = CreateRealHardPolicy().Evaluate(new ShellCommand("dotnet", arguments, Directory.GetCurrentDirectory()));
         Assert.Equal(CommandHardPolicyDisposition.Pass, evaluation.Disposition);
         Assert.Equal(argument, evaluation.NormalizedCommand!.Arguments[1]);

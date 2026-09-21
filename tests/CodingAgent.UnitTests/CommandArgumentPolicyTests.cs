@@ -70,7 +70,7 @@ public sealed class CommandArgumentPolicyTests
     [Fact]
     public void FormatArguments_AcceptsMaximumDerivedFormattedBoundary()
     {
-        var argument = " " + new string('a', 63);
+        var argument = new string('"', 64);
         var arguments = Enumerable.Repeat(argument, CommandArgumentPolicy.MaximumArgumentCount).ToArray();
 
         var formatted = CommandDisplay.FormatArguments(arguments);

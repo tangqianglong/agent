@@ -949,7 +949,7 @@ WHERE WorkspaceId = @WorkspaceId OR RunAttemptId = @RunAttemptId;
 
 此边界用于非 durable Docker 命令的 container removal callback；durable reconciliation/Verified cleanup 不在本次变更范围。取消回调阻塞/异常的本地注入测试不能推断真实 Docker 回调已发生同类故障。异常终止必须先确认本机进程退出；无法确认仍抛 indeterminate、不得发布 terminal receipt，且不得提前 cleanup。此改进不覆盖同步 telemetry listener、日志/OS 暂停，也不证明远端 container/volume 已被清除。阶段结论仍为 `repository/local contract passed; live production acceptance pending`。
 
-命令在格式化、启动、durable identity 和 receipt 生成前受不可配置硬上限约束：最多 `256` 个参数、单参数最多 `4,096` characters、原始参数合计最多 `16,384` characters、格式化文本最多 `17,151` characters。任一超限都必须在物理 runner invocation 前 fail closed。`ProcessRunner` 除 retained stdout/stderr cap 外，每流最多读取 retained cap 的 `8` 倍；超过时必须终止进程树并记录 `output-read-limit-exceeded`，不能继续读取并丢弃到 EOF。
+命令在格式化、启动、durable identity 和 receipt 生成前受不可配置硬上限约束：最多 `256` 个参数、单参数最多 `4,096` characters、原始参数合计最多 `16,384` characters、格式化文本最多 `33,535` characters。任一超限都必须在物理 runner invocation 前 fail closed。`ProcessRunner` 除 retained stdout/stderr cap 外，每流最多读取 retained cap 的 `8` 倍；超过时必须终止进程树并记录 `output-read-limit-exceeded`，不能继续读取并丢弃到 EOF。
 
 查看 `coding_agent.command_process_settlement.attempts{outcome}`：
 

@@ -12,9 +12,10 @@ internal static class CommandArgumentPolicy
     public const int MaximumArgumentCharacters = 4_096;
     public const int MaximumAggregateArgumentCharacters = 16_384;
 
-    // CommandDisplay may add one separator and two surrounding quotes per argument.
+    // Canonical quoting can double every admitted character, then add two quotes and one
+    // separator per argument. The raw vector limits remain the authoritative allocation bound.
     public const int MaximumFormattedArgumentCharacters =
-        MaximumAggregateArgumentCharacters + (MaximumArgumentCount * 3) - 1;
+        (MaximumAggregateArgumentCharacters * 2) + (MaximumArgumentCount * 3) - 1;
 
     public static bool TryValidate(IReadOnlyList<string>? arguments, out string error) =>
         TryValidate(arguments, requireCanonicalUnicode: true, out error);

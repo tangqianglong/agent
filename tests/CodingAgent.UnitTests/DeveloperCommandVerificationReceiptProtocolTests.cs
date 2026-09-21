@@ -1,6 +1,7 @@
 using System.Text.Json;
 using CodingAgent.Application.ActionJournal;
 using CodingAgent.Domain.Models;
+using CodingAgent.Infrastructure.Execution;
 
 namespace CodingAgent.UnitTests;
 
@@ -74,6 +75,43 @@ public sealed class DeveloperCommandVerificationReceiptProtocolTests
             operation,
             command,
             new string('b', 64)));
+    }
+
+    [Fact]
+    public void SnapshotBinding_DistinguishesCanonicalLogicalArgumentVectors()
+    {
+        var operation = CreateOperation("build");
+        var single = CreateCommand(
+            CommandDisplay.FormatProcessArguments(["a b"]),
+            "compiled",
+            string.Empty);
+        var split = CreateCommand(
+            CommandDisplay.FormatProcessArguments(["\"a", "b\""]),
+            "compiled",
+            string.Empty);
+
+        var singleReceipt = DeveloperCommandVerificationReceiptProtocol.Create(
+            "build",
+            SessionIdentity,
+            operation,
+            single,
+            WorkspaceSnapshot);
+        var splitReceipt = DeveloperCommandVerificationReceiptProtocol.Create(
+            "build",
+            SessionIdentity,
+            operation,
+            split,
+            WorkspaceSnapshot);
+
+        Assert.NotEqual(single.Arguments, split.Arguments);
+        Assert.NotEqual(singleReceipt.BindingSha256, splitReceipt.BindingSha256);
+        Assert.False(DeveloperCommandVerificationReceiptProtocol.Matches(
+            singleReceipt,
+            "build",
+            SessionIdentity,
+            operation,
+            split,
+            WorkspaceSnapshot));
     }
 
     [Fact]
