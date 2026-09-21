@@ -529,6 +529,21 @@ public sealed class SqlServerDurableOperationStoreTests(SqlServerAgentJobStoreDa
             """));
     }
 
+    [Fact]
+    public void PersistedEventSequenceAdvanceBoundary_PreservesLastValueAndRejectsExhaustionWithoutDisclosure()
+    {
+        var operationId = Guid.Parse("89c3f96a-da54-48ee-b5cf-90c964d0434c");
+
+        Assert.Equal(
+            int.MaxValue,
+            SqlServerDurableOperationStore.AdvancePersistedEventSequence(int.MaxValue - 1, operationId));
+
+        var exception = Assert.Throws<DurableOperationIntegrityException>(() =>
+            SqlServerDurableOperationStore.AdvancePersistedEventSequence(int.MaxValue, operationId));
+
+        AssertEventSequenceExhaustionIsOpaque(exception, operationId);
+    }
+
     [SqlServerConfiguredFact]
     public async Task Lifecycle_FreezesSingleDispatchAndRecoversObservedAndVerifiedSnapshots()
     {
@@ -604,6 +619,194 @@ public sealed class SqlServerDurableOperationStoreTests(SqlServerAgentJobStoreDa
         Assert.Equal(4, await ScalarAsync<int>(connectionString, "SELECT COUNT(*) FROM agent.AgentActionOperationEvents;"));
     }
 
+    [SqlServerConfiguredFact]
+    public async Task AuthorizeDispatchEventSequenceExhaustion_RejectsBeforeDispatchMutation()
+    {
+        database.RequireAvailable();
+        var connectionString = await CreateSchemaDatabaseAsync();
+        var foundation = await CreateFoundationAsync(connectionString);
+        var store = new SqlServerDurableOperationStore(connectionString, TestWriterArtifactIdentity.Identity);
+        var definition = CreateDefinition(foundation.Lease.RunAttemptId, "dispatch-sequence-exhaustion");
+        await store.GetOrPrepareAsync(foundation.Lease, definition);
+        await SetEventSequenceAsync(connectionString, definition.OperationId, int.MaxValue);
+
+        var exception = await Assert.ThrowsAsync<DurableOperationIntegrityException>(() =>
+            store.AuthorizeDispatchAsync(
+                foundation.Lease,
+                definition.OperationId,
+                "process:dispatch-sequence-exhaustion"));
+
+        AssertEventSequenceExhaustionIsOpaque(exception, definition.OperationId);
+        Assert.Equal((byte)DurableOperationStatus.Prepared, await ScalarAsync<byte>(
+            connectionString,
+            $"SELECT Status FROM agent.AgentActionOperations WHERE OperationId = '{definition.OperationId}';"));
+        Assert.Equal(0, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT DispatchCount FROM agent.AgentActionOperations WHERE OperationId = '{definition.OperationId}';"));
+        Assert.Equal(int.MaxValue, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT EventSequence FROM agent.AgentActionOperations WHERE OperationId = '{definition.OperationId}';"));
+        Assert.Equal(1, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT COUNT(*) FROM agent.AgentActionOperationEvents WHERE OperationId = '{definition.OperationId}';"));
+        Assert.Equal(1, await ScalarAsync<int>(
+            connectionString,
+            $"""
+            SELECT COUNT(*)
+            FROM agent.AgentActionOperations
+            WHERE OperationId = '{definition.OperationId}'
+              AND ExternalIdentity IS NULL
+              AND DispatchWriterArtifactSchemaVersion IS NULL
+              AND DispatchWriterArtifactSha256 IS NULL;
+            """));
+    }
+
+    [SqlServerConfiguredFact]
+    public async Task ObserveEventSequenceExhaustion_RejectsBeforeReceiptOrOperationMutation()
+    {
+        database.RequireAvailable();
+        var connectionString = await CreateSchemaDatabaseAsync();
+        var foundation = await CreateFoundationAsync(connectionString);
+        var store = new SqlServerDurableOperationStore(connectionString, TestWriterArtifactIdentity.Identity);
+        var definition = CreateDefinition(foundation.Lease.RunAttemptId, "observe-sequence-exhaustion");
+        await store.GetOrPrepareAsync(foundation.Lease, definition);
+        await store.AuthorizeDispatchAsync(
+            foundation.Lease,
+            definition.OperationId,
+            "process:observe-sequence-exhaustion");
+        await SetEventSequenceAsync(connectionString, definition.OperationId, int.MaxValue);
+        const string receipt = "{\"exitCode\":0,\"stdout\":\"sequence-boundary\"}";
+
+        var exception = await Assert.ThrowsAsync<DurableOperationIntegrityException>(() =>
+            store.ObserveAsync(
+                foundation.Lease,
+                definition.OperationId,
+                "command.result",
+                receipt,
+                Hash(receipt),
+                1));
+
+        AssertEventSequenceExhaustionIsOpaque(exception, definition.OperationId);
+        Assert.Equal((byte)DurableOperationStatus.Dispatched, await ScalarAsync<byte>(
+            connectionString,
+            $"SELECT Status FROM agent.AgentActionOperations WHERE OperationId = '{definition.OperationId}';"));
+        Assert.Equal(int.MaxValue, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT EventSequence FROM agent.AgentActionOperations WHERE OperationId = '{definition.OperationId}';"));
+        Assert.Equal(0, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT COUNT(*) FROM agent.AgentActionObservations WHERE OperationId = '{definition.OperationId}';"));
+        Assert.Equal(2, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT COUNT(*) FROM agent.AgentActionOperationEvents WHERE OperationId = '{definition.OperationId}';"));
+        Assert.Equal(1, await ScalarAsync<int>(
+            connectionString,
+            $"""
+            SELECT COUNT(*)
+            FROM agent.AgentActionOperations
+            WHERE OperationId = '{definition.OperationId}'
+              AND OutputHash IS NULL
+              AND OutputRef IS NULL
+              AND ObservedAt IS NULL;
+            """));
+    }
+
+    [SqlServerConfiguredFact]
+    public async Task VerifyEventSequenceExhaustion_RejectsBeforeVerificationMutation()
+    {
+        database.RequireAvailable();
+        var connectionString = await CreateSchemaDatabaseAsync();
+        var foundation = await CreateFoundationAsync(connectionString);
+        var store = new SqlServerDurableOperationStore(connectionString, TestWriterArtifactIdentity.Identity);
+        var definition = CreateDefinition(foundation.Lease.RunAttemptId, "verify-sequence-exhaustion");
+        await store.GetOrPrepareAsync(foundation.Lease, definition);
+        await store.AuthorizeDispatchAsync(
+            foundation.Lease,
+            definition.OperationId,
+            "process:verify-sequence-exhaustion");
+        const string receipt = "{\"exitCode\":0,\"stdout\":\"verify-boundary\"}";
+        var receiptHash = Hash(receipt);
+        await store.ObserveAsync(
+            foundation.Lease,
+            definition.OperationId,
+            "command.result",
+            receipt,
+            receiptHash,
+            1);
+        await SetEventSequenceAsync(connectionString, definition.OperationId, int.MaxValue);
+
+        var exception = await Assert.ThrowsAsync<DurableOperationIntegrityException>(() =>
+            store.VerifyAsync(foundation.Lease, definition.OperationId, receiptHash));
+
+        AssertEventSequenceExhaustionIsOpaque(exception, definition.OperationId);
+        Assert.Equal((byte)DurableOperationStatus.Observed, await ScalarAsync<byte>(
+            connectionString,
+            $"SELECT Status FROM agent.AgentActionOperations WHERE OperationId = '{definition.OperationId}';"));
+        Assert.Equal(int.MaxValue, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT EventSequence FROM agent.AgentActionOperations WHERE OperationId = '{definition.OperationId}';"));
+        Assert.Equal(1, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT COUNT(*) FROM agent.AgentActionObservations WHERE OperationId = '{definition.OperationId}';"));
+        Assert.Equal(3, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT COUNT(*) FROM agent.AgentActionOperationEvents WHERE OperationId = '{definition.OperationId}';"));
+        Assert.Equal(1, await ScalarAsync<int>(
+            connectionString,
+            $"""
+            SELECT COUNT(*)
+            FROM agent.AgentActionOperations
+            WHERE OperationId = '{definition.OperationId}'
+              AND VerificationHash IS NULL
+              AND VerificationRef IS NULL
+              AND VerifiedAt IS NULL;
+            """));
+    }
+
+    [SqlServerConfiguredFact]
+    public async Task ManualRecoveryEventSequenceExhaustion_RejectsBeforeRecoveryMutation()
+    {
+        database.RequireAvailable();
+        var connectionString = await CreateSchemaDatabaseAsync();
+        var foundation = await CreateFoundationAsync(connectionString);
+        var store = new SqlServerDurableOperationStore(connectionString, TestWriterArtifactIdentity.Identity);
+        var definition = CreateDefinition(foundation.Lease.RunAttemptId, "recovery-sequence-exhaustion");
+        await store.GetOrPrepareAsync(foundation.Lease, definition);
+        await store.AuthorizeDispatchAsync(
+            foundation.Lease,
+            definition.OperationId,
+            "process:recovery-sequence-exhaustion");
+        await SetEventSequenceAsync(connectionString, definition.OperationId, int.MaxValue);
+
+        var exception = await Assert.ThrowsAsync<DurableOperationIntegrityException>(() =>
+            store.MarkManualRecoveryAsync(
+                foundation.Lease,
+                definition.OperationId,
+                "unknown_dispatch",
+                "receipt_missing"));
+
+        AssertEventSequenceExhaustionIsOpaque(exception, definition.OperationId);
+        Assert.Equal((byte)DurableOperationStatus.Dispatched, await ScalarAsync<byte>(
+            connectionString,
+            $"SELECT Status FROM agent.AgentActionOperations WHERE OperationId = '{definition.OperationId}';"));
+        Assert.Equal(int.MaxValue, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT EventSequence FROM agent.AgentActionOperations WHERE OperationId = '{definition.OperationId}';"));
+        Assert.Equal(2, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT COUNT(*) FROM agent.AgentActionOperationEvents WHERE OperationId = '{definition.OperationId}';"));
+        Assert.Equal(1, await ScalarAsync<int>(
+            connectionString,
+            $"""
+            SELECT COUNT(*)
+            FROM agent.AgentActionOperations
+            WHERE OperationId = '{definition.OperationId}'
+              AND FailureClass IS NULL
+              AND RetryDisposition IS NULL
+              AND ErrorCode IS NULL
+              AND FailedAt IS NULL;
+            """));
+    }
 
     [SqlServerConfiguredFact]
     public async Task WriterArtifactProvenance_IsPhaseSpecificImmutableAndFailsClosedAcrossBuilds()
@@ -1866,6 +2069,27 @@ public sealed class SqlServerDurableOperationStoreTests(SqlServerAgentJobStoreDa
         Assert.Equal(expectedSha256, await ScalarAsync<string>(
             connectionString,
             $"SELECT WriterArtifactSha256 FROM agent.AgentActionObservations WHERE OperationId = '{operationId}';"));
+    }
+
+    private static Task SetEventSequenceAsync(string connectionString, Guid operationId, int eventSequence) =>
+        ExecuteAsync(
+            connectionString,
+            """
+            UPDATE agent.AgentActionOperations
+            SET EventSequence = @EventSequence
+            WHERE OperationId = @OperationId;
+            """,
+            new SqlParameter("@EventSequence", SqlDbType.Int) { Value = eventSequence },
+            new SqlParameter("@OperationId", SqlDbType.UniqueIdentifier) { Value = operationId });
+
+    private static void AssertEventSequenceExhaustionIsOpaque(
+        DurableOperationIntegrityException exception,
+        Guid operationId)
+    {
+        Assert.Contains(operationId.ToString(), exception.Message, StringComparison.Ordinal);
+        Assert.Contains("EventSequence", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(int.MaxValue.ToString(), exception.ToString(), StringComparison.Ordinal);
+        Assert.Null(exception.InnerException);
     }
 
     private static void AssertWriterDigestIsPrivate(Exception exception, string incompatibleSha256)

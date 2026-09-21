@@ -163,6 +163,8 @@ public sealed class SqlServerDurableOperationStore(
                 throw new DurableOperationIntegrityException(
                     $"Durable operation {operationId} cannot authorize a dispatch from {snapshot.Status}.");
 
+            var sequence = AdvancePersistedEventSequence(current.EventSequence, operationId);
+
             if (approvalRequirement.IsRequired)
             {
                 var proof = approvalRequirement.Proof!;
@@ -197,7 +199,6 @@ public sealed class SqlServerDurableOperationStore(
                     cancellationToken);
             }
 
-            var sequence = current.EventSequence + 1;
             await using (var update = connection.CreateCommand())
             {
                 update.Transaction = transaction;
@@ -308,7 +309,7 @@ public sealed class SqlServerDurableOperationStore(
                 throw new DurableOperationIntegrityException(
                     $"Durable operation {operationId} has a receipt while still Dispatched.");
 
-            var sequence = current.EventSequence + 1;
+            var sequence = AdvancePersistedEventSequence(current.EventSequence, operationId);
             var outputRef = ObservationRef(operationId);
             await using (var command = connection.CreateCommand())
             {
@@ -416,7 +417,7 @@ public sealed class SqlServerDurableOperationStore(
                 throw new DurableOperationIntegrityException(
                     $"Durable operation {operationId} verification hash does not match its receipt.");
 
-            var sequence = current.EventSequence + 1;
+            var sequence = AdvancePersistedEventSequence(current.EventSequence, operationId);
             var verificationRef = ObservationRef(operationId);
             await using (var update = connection.CreateCommand())
             {
@@ -499,7 +500,7 @@ public sealed class SqlServerDurableOperationStore(
                 throw new DurableOperationIntegrityException(
                     $"Durable operation {operationId} cannot enter ManualRecovery from {snapshot.Status}.");
 
-            var sequence = current.EventSequence + 1;
+            var sequence = AdvancePersistedEventSequence(current.EventSequence, operationId);
             await using (var update = connection.CreateCommand())
             {
                 update.Transaction = transaction;
@@ -1289,6 +1290,17 @@ public sealed class SqlServerDurableOperationStore(
             operation.FailureClass,
             operation.ErrorCode,
             operation.RetryDisposition);
+    }
+
+    internal static int AdvancePersistedEventSequence(int eventSequence, Guid operationId)
+    {
+        if (eventSequence == int.MaxValue)
+        {
+            throw new DurableOperationIntegrityException(
+                $"Durable operation {operationId} cannot advance EventSequence because its capacity is exhausted.");
+        }
+
+        return checked(eventSequence + 1);
     }
 
     private static void ValidatePersistedOperation(PersistedOperation operation)
