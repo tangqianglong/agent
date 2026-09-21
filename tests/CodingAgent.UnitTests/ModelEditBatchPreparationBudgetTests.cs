@@ -12,12 +12,13 @@ using Xunit.Abstractions;
 
 namespace CodingAgent.UnitTests;
 
-public sealed class ModelEditBatchPreparationBudgetTests(ITestOutputHelper output)
+public sealed class ModelEditBatchPreparationBudgetTests(ITestOutputHelper output) : IDisposable
 {
     private const string OptionName = "MaxDeveloperEditPreparationBytes";
     private const string PathA = "src/F00.md";
     private const string LimitMessage = "Developer edit batch exceeds the configured preparation payload limit.";
     private readonly string root = Path.Combine(Path.GetTempPath(), "coding-agent-edit-449", Guid.NewGuid().ToString("N"));
+    private bool testCompleted;
     private static string FilePath(int n) => $"src/F{n:00}.md";
     private static void Limit(Fixture f, long bytes) => typeof(AgentOptions).GetProperty(OptionName)?.SetValue(f.Options, checked((int)bytes));
     private static long Metadata(ApplyTextEditsAction action) => 2L * ((action.Reason?.Length ?? 0) + action.Edits.Sum(e =>
@@ -37,7 +38,7 @@ public sealed class ModelEditBatchPreparationBudgetTests(ITestOutputHelper outpu
         var encoding = Codec(codec); var f = await OpenAsync(before, encoding: encoding);
         var action = new ApplyTextEditsAction { Reason = "budget", Edits = [Edit(PathA, before, after)] };
         Limit(f, Metadata(action) + Payload(encoding, before, after) - (below ? 1 : 0));
-        if (below) { await RejectedAsync(f, async () => _ = await Execute(f, action)); return; }
+        if (below) { await RejectedAsync(f, async () => _ = await Execute(f, action)); testCompleted = true; return; }
         await Execute(f, action);
         Assert.Equal(1, f.Mutations.Calls);
         Assert.Equal(before is null ? null : Bytes(encoding, before), f.Mutations.Last!.BeforeContent);
@@ -45,6 +46,7 @@ public sealed class ModelEditBatchPreparationBudgetTests(ITestOutputHelper outpu
         Assert.Equal(DurableFileContentComparison.ExactBytes, f.Mutations.Last.BeforeComparison);
         Assert.Equal(DeveloperToolSessionContractProtocol.FileMutationHandlerVersion, f.Mutations.Last.HandlerVersion);
         await ReceiptAsync(f, "exact-logical-payload");
+        testCompleted = true;
     }
 
     [Theory, InlineData(0), InlineData(1), InlineData(2), InlineData(3), InlineData(4), InlineData(5)]
@@ -56,6 +58,7 @@ public sealed class ModelEditBatchPreparationBudgetTests(ITestOutputHelper outpu
         var action = new ApplyTextEditsAction { Edits = Enumerable.Range(0, 3).Select(i => Edit(FilePath(i), text, text)).ToList() };
         Limit(f, Metadata(action) + 3 * Payload(e, text, text) - 1);
         await RejectedAsync(f, async () => _ = await Execute(f, action));
+        testCompleted = true;
     }
 
     [Theory, InlineData(0, false), InlineData(0, true), InlineData(1, false), InlineData(1, true)]
@@ -66,12 +69,13 @@ public sealed class ModelEditBatchPreparationBudgetTests(ITestOutputHelper outpu
         action.Edits[conflictIndex].ExpectedFileHash = new string('0', 64);
         var budget = Metadata(action) + 3 * Payload(Codec(0), text, null) + 2 * Bytes(Codec(0), "updated").Length;
         Limit(f, budget - (below ? 1 : 0));
-        if (below) { await RejectedAsync(f, async () => _ = await Execute(f, action)); return; }
+        if (below) { await RejectedAsync(f, async () => _ = await Execute(f, action)); testCompleted = true; return; }
         var error = await Assert.ThrowsAsync<InvalidOperationException>(async () => _ = await Execute(f, action));
         Assert.Contains("Expected=", error.Message, StringComparison.Ordinal);
         Assert.Equal(conflictIndex, f.Mutations.Calls);
         Assert.Equal(await new WorkspaceFingerprintProvider().ComputeAsync(f.Session.WorkingPath, CancellationToken.None), f.Session.ExpectedWorkspaceSnapshotSha256);
         await ReceiptAsync(f, "deferred-order-under-budget");
+        testCompleted = true;
     }
 
     [Theory, InlineData(50), InlineData(51)]
@@ -79,9 +83,10 @@ public sealed class ModelEditBatchPreparationBudgetTests(ITestOutputHelper outpu
     {
         var f = await OpenAsync("x", count: count); f.Options.MaxPatchFiles = 1;
         var action = new ApplyTextEditsAction { Edits = Enumerable.Range(0, count).Select(i => Edit(FilePath(i), "x", "x")).ToList() };
-        if (count > 50) { await RejectedAsync(f, async () => _ = await Execute(f, action)); return; }
+        if (count > 50) { await RejectedAsync(f, async () => _ = await Execute(f, action)); testCompleted = true; return; }
         await Execute(f, action); Assert.Equal(count, f.Mutations.Calls); Assert.Empty(f.Session.Changes);
         await ReceiptAsync(f, "fifty-no-op-files");
+        testCompleted = true;
     }
 
     [Theory, InlineData(0), InlineData(1), InlineData(2), InlineData(3), InlineData(4), InlineData(5)]
@@ -100,6 +105,7 @@ public sealed class ModelEditBatchPreparationBudgetTests(ITestOutputHelper outpu
         }
         Limit(f, Metadata(action) - 1);
         await RejectedAsync(f, async () => _ = await Execute(f, action));
+        testCompleted = true;
     }
 
     [Theory, InlineData(0), InlineData(1), InlineData(2)]
@@ -110,6 +116,7 @@ public sealed class ModelEditBatchPreparationBudgetTests(ITestOutputHelper outpu
         var budget = Metadata(action) + (stage switch { 0 => text.Length - 1, 1 => text.Length + 2 * text.Length - 1, _ => text.Length + 2 * text.Length + 127 });
         Limit(f, budget);
         await RejectedAsync(f, async () => _ = await Execute(f, action));
+        testCompleted = true;
     }
 
     [Theory, InlineData(-1), InlineData(0), InlineData(64_000_001), InlineData(int.MaxValue)]
@@ -119,6 +126,7 @@ public sealed class ModelEditBatchPreparationBudgetTests(ITestOutputHelper outpu
         var options = new AgentOptions(); property.SetValue(options, value);
         var error = Assert.Throws<ArgumentOutOfRangeException>(options.ValidateProductionRanges);
         Assert.Contains(OptionName, error.Message, StringComparison.Ordinal);
+        testCompleted = true;
     }
 
     [Theory, InlineData(1), InlineData(16_000_000), InlineData(64_000_000)]
@@ -127,6 +135,7 @@ public sealed class ModelEditBatchPreparationBudgetTests(ITestOutputHelper outpu
         var property = typeof(AgentOptions).GetProperty(OptionName); Assert.NotNull(property);
         var options = new AgentOptions(); Assert.Equal(16_000_000, property.GetValue(options));
         property.SetValue(options, value); options.ValidateProductionRanges();
+        testCompleted = true;
     }
 
     [Theory, InlineData(false), InlineData(true)]
@@ -134,6 +143,7 @@ public sealed class ModelEditBatchPreparationBudgetTests(ITestOutputHelper outpu
     {
         var f = await OpenAsync("a"); Limit(f, oversized ? int.MaxValue : 0);
         await RejectedAsync(f, () => ApplyAsync(f, Edit(PathA, "a", "b")));
+        testCompleted = true;
     }
     private sealed record Fixture(DeveloperToolExecutor Executor, DeveloperToolSession Session, RecordingMutations Mutations, AgentOptions Options);
     private async Task<Fixture> OpenAsync(string? a, int count = 1, Encoding? encoding = null)
@@ -192,4 +202,9 @@ public sealed class ModelEditBatchPreparationBudgetTests(ITestOutputHelper outpu
         public Task<CommandResult> BuildAsync(string path, CancellationToken token) => throw new InvalidOperationException("No commands in owned fixture.");
         public Task<CommandResult> TestAsync(string path, CancellationToken token) => throw new InvalidOperationException("No commands in owned fixture.");
     }
+    public void Dispose()
+    {
+        if (testCompleted && Directory.Exists(root)) Directory.Delete(root, recursive: true);
+    }
+
 }

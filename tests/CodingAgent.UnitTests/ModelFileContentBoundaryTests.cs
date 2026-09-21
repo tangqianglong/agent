@@ -10,12 +10,13 @@ using Xunit.Abstractions;
 
 namespace CodingAgent.UnitTests;
 
-public sealed class ModelFileContentBoundaryTests(ITestOutputHelper output)
+public sealed class ModelFileContentBoundaryTests(ITestOutputHelper output) : IDisposable
 {
     private const string Canary = "owned-fake-value-446-not-a-real-credential";
     private const string Denial = "File content is sensitive and cannot be sent to the model.";
     private const string Relative = "src/Settings.json";
     private readonly string root = Path.Combine(Path.GetTempPath(), "coding-agent-content-446", Guid.NewGuid().ToString("N"));
+    private bool testCompleted;
     private static readonly string[] Markers = ["api_key", "apikey", "api-key", "password", "clientsecret", "client_secret", "privatekey", "access_token", "refresh_token"];
     private static string Sensitive(int id, bool upper = false) =>
         Canary + "\n" + new string('x', 512) + "\n" + (upper ? Markers[id].ToUpperInvariant() : Markers[id]) + "=synthetic";
@@ -65,6 +66,7 @@ public sealed class ModelFileContentBoundaryTests(ITestOutputHelper output)
             : tool.ReadFileAsync(source, Relative, CancellationToken.None));
         AssertDenied(observation.Error);
         Assert.Null(observation.Value);
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(SessionReads))]
@@ -88,6 +90,7 @@ public sealed class ModelFileContentBoundaryTests(ITestOutputHelper output)
             Assert.Empty(observation.Files);
         }
         else { AssertDenied(result.Error); Assert.Null(result.Value); }
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(IndexedDenials))]
@@ -107,6 +110,7 @@ public sealed class ModelFileContentBoundaryTests(ITestOutputHelper output)
         Assert.Empty(observation.Content);
         Assert.Empty(observation.Files);
         Assert.False(observation.ProducedNewInformation);
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(PathDenials))]
@@ -127,6 +131,7 @@ public sealed class ModelFileContentBoundaryTests(ITestOutputHelper output)
             Assert.Empty(observation.Content);
             Assert.Empty(observation.Files);
         }
+        testCompleted = true;
     }
 
     [Theory]
@@ -162,6 +167,7 @@ public sealed class ModelFileContentBoundaryTests(ITestOutputHelper output)
         var list = await executor.ExecuteAsync(session, Action(3, Relative), CancellationToken.None);
         Assert.Contains(Relative, list.Files);
         await CaptureAsync(path, () => tool.ReadFileAsync(source, Relative, CancellationToken.None));
+        testCompleted = true;
     }
 
     [Theory]
@@ -171,6 +177,7 @@ public sealed class ModelFileContentBoundaryTests(ITestOutputHelper output)
         var result = await BoundaryAsync(mode, Encoding.UTF8.GetBytes(new string('x', 4097)), CancellationToken.None);
         if (mode == 4) { Assert.Null(result.Error); Assert.DoesNotContain(Canary, result.Value!); }
         else Assert.IsType<IOException>(result.Error);
+        testCompleted = true;
     }
 
     [Theory]
@@ -181,6 +188,7 @@ public sealed class ModelFileContentBoundaryTests(ITestOutputHelper output)
         var error = Assert.IsType<InvalidDataException>(result.Error);
         Assert.Equal("Text content is not valid Unicode for its encoding.", error.Message);
         Assert.Null(error.InnerException);
+        testCompleted = true;
     }
 
     [Theory]
@@ -190,6 +198,7 @@ public sealed class ModelFileContentBoundaryTests(ITestOutputHelper output)
         using var cancellation = new CancellationTokenSource(); cancellation.Cancel();
         var result = await BoundaryAsync(mode, Encoding.UTF8.GetBytes(Sensitive(0)), cancellation.Token);
         Assert.IsAssignableFrom<OperationCanceledException>(result.Error);
+        testCompleted = true;
     }
 
     private async Task<(string? Value, Exception? Error)> BoundaryAsync(int mode, byte[] bytes, CancellationToken token)
@@ -258,4 +267,9 @@ public sealed class ModelFileContentBoundaryTests(ITestOutputHelper output)
         public Task<CommandResult> BuildAsync(string path, CancellationToken token) => throw new InvalidOperationException("No command is permitted by this read-only fixture.");
         public Task<CommandResult> TestAsync(string path, CancellationToken token) => throw new InvalidOperationException("No command is permitted by this read-only fixture.");
     }
+    public void Dispose()
+    {
+        if (testCompleted && Directory.Exists(root)) Directory.Delete(root, recursive: true);
+    }
+
 }

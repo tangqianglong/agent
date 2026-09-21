@@ -12,13 +12,14 @@ using Xunit.Abstractions;
 
 namespace CodingAgent.UnitTests;
 
-public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
+public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output) : IDisposable
 {
     private const string Relative = "src/Value.md";
     private const string First = "src/First.md";
     private const string Canary = "owned-fake-value-447-not-a-real-credential";
     private const string Denial = "File content is sensitive and cannot be sent to the model.";
     private readonly string root = Path.Combine(Path.GetTempPath(), "coding-agent-edit-447", Guid.NewGuid().ToString("N"));
+    private bool testCompleted;
     private static readonly string[] Markers = ["api_key", "apikey", "api-key", "password", "clientsecret", "client_secret", "privatekey", "access_token", "refresh_token", "-----BEGIN PRIVATE KEY-----", "-----BEGIN ENCRYPTED PRIVATE KEY-----", "-----BEGIN RSA PRIVATE KEY-----", "-----BEGIN DSA PRIVATE KEY-----", "-----BEGIN EC PRIVATE KEY-----", "-----BEGIN OPENSSH PRIVATE KEY-----", "-----BEGIN PGP PRIVATE KEY BLOCK-----"];
     private static string Sensitive(int marker) => "before\n" + Canary + "\n" + string.Join("\n", Enumerable.Repeat(new string('x', 80), 10)) + "\n" + Markers[marker].ToUpperInvariant() + "=synthetic";
     public static IEnumerable<object[]> Originals() => from marker in Enumerable.Range(0, Markers.Length) from delete in new[] { false, true } from wrongHash in new[] { false, true } select new object[] { marker, delete, wrongHash };
@@ -36,6 +37,7 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
         var r = await CaptureAsync(f, () => ExecuteAsync(f, edit));
         Denied(r, f);
         Assert.Equal(Denial, r.Error!.Message);
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(Proposals))]
@@ -47,6 +49,7 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
         var r = await CaptureAsync(f, () => ExecuteAsync(f, edit));
         Denied(r, f);
         Assert.Equal(Denial, r.Error!.Message);
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(Paths))]
@@ -56,6 +59,7 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
         var edit = Edit(relative, "before\n" + Canary, (PatchOperation)mode);
         var r = await CaptureAsync(f, () => ExecuteAsync(f, edit));
         Denied(r, f);
+        testCompleted = true;
     }
 
     [Theory, InlineData(false, false), InlineData(false, true), InlineData(true, false), InlineData(true, true)]
@@ -64,6 +68,7 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
         var f = await OpenAsync(create ? null : "before", indexMode: 2);
         var r = await CaptureAsync(f, () => ExecuteAsync(f, Edit(Relative, "before", create ? PatchOperation.Create : delete ? PatchOperation.Delete : PatchOperation.Update)));
         Denied(r, f);
+        testCompleted = true;
     }
 
     [Theory, InlineData(false, false), InlineData(false, true), InlineData(true, false), InlineData(true, true)]
@@ -76,6 +81,7 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
         var edits = sensitiveFirst ? new[] { denied, safe } : new[] { safe, denied };
         var r = await CaptureAsync(f, () => ExecuteAsync(f, edits));
         Denied(r, f);
+        testCompleted = true;
     }
 
     public static IEnumerable<object[]> DeferredDenials() => from mode in Enumerable.Range(0, 7) from denial in Enumerable.Range(0, 3) select new object[] { mode, denial };
@@ -92,6 +98,7 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
         var r = await CaptureAsync(f, () => ExecuteAsync(f, [.. InvalidEdits(First, mode), last]));
         if (denial == 2) { Assert.IsType<InvalidDataException>(r.Error); Unchanged(r, f); }
         else Denied(r, f);
+        testCompleted = true;
     }
 
     [Theory, InlineData(0), InlineData(1), InlineData(2), InlineData(3), InlineData(4), InlineData(5), InlineData(6)]
@@ -112,6 +119,7 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
         Assert.Equal(Relative, change.FilePath); Assert.Equal("before", change.OriginalContent); Assert.Equal("after", change.NewContent);
         var diff = await f.Executor.ExecuteAsync(f.Session, new GetDiffAction(), CancellationToken.None);
         Assert.Equal(change.UnifiedDiff, diff.Content);
+        testCompleted = true;
     }
 
     private static TextEdit[] InvalidEdits(string path, int mode)
@@ -147,6 +155,7 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
             ? JsonSerializer.Serialize(await f.Executor.CreatePatchAsync(f.Session, "complete", CancellationToken.None))
             : JsonSerializer.Serialize(await f.Executor.ExecuteAsync(f.Session, mode == 0 ? new GetDiffAction() : new FinishAction(), CancellationToken.None)));
         Denied(r, f);
+        testCompleted = true;
     }
 
     [Fact]
@@ -156,6 +165,7 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
         f.Session.Changes.Add(Relative, new FilePatch { FilePath = Relative, OriginalContent = Sensitive(0), NewContent = "after", UnifiedDiff = "-before\n+after" });
         var r = await CaptureAsync(f, () => ExecuteAsync(f, Edit(First, "before", PatchOperation.Update)));
         Denied(r, f);
+        testCompleted = true;
     }
 
     [Theory, InlineData(0, false), InlineData(0, true), InlineData(1, false), InlineData(1, true), InlineData(2, false), InlineData(2, true), InlineData(3, false), InlineData(3, true), InlineData(4, false), InlineData(4, true), InlineData(5, false), InlineData(5, true)]
@@ -183,6 +193,7 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
         Assert.Equal(Hash("before\n世界 🌍"), file.OriginalContentHash);
         Assert.Equal(diff.Content, file.UnifiedDiff);
         Assert.Equal(delete ? PatchOperation.Delete : PatchOperation.Update, file.Operation);
+        testCompleted = true;
     }
 
     [Fact]
@@ -198,6 +209,7 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
         Assert.Equal(PatchOperation.Create, file.Operation); Assert.Null(file.OriginalContent); Assert.Null(file.OriginalContentHash); Assert.Equal("final", file.NewContent);
         var finish = await f.Executor.ExecuteAsync(f.Session, new FinishAction(), CancellationToken.None);
         Assert.Equal(file.UnifiedDiff, finish.Content);
+        testCompleted = true;
     }
 
     [Theory, InlineData(false), InlineData(true)]
@@ -209,6 +221,7 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
         var r = await CaptureAsync(f, () => ExecuteAsync(f, edit));
         Assert.IsType<InvalidDataException>(r.Error); Assert.Equal("Text content is not valid Unicode for its encoding.", r.Error.Message);
         Unchanged(r, f);
+        testCompleted = true;
     }
 
     [Fact]
@@ -218,6 +231,7 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
         using var cts = new CancellationTokenSource(); cts.Cancel();
         var r = await CaptureAsync(f, async () => JsonSerializer.Serialize(await f.Executor.ExecuteAsync(f.Session, new ApplyTextEditsAction { Edits = [Edit(Relative, "before", PatchOperation.Update)] }, cts.Token)));
         Assert.IsAssignableFrom<OperationCanceledException>(r.Error); Unchanged(r, f);
+        testCompleted = true;
     }
 
     private sealed record Fixture(string Source, DeveloperToolExecutor Executor, DeveloperToolSession Session, RecordingMutations Mutations);
@@ -292,4 +306,9 @@ public sealed class ModelEditDiffAuthorizationTests(ITestOutputHelper output)
         public Task<CommandResult> BuildAsync(string path, CancellationToken token) => throw new InvalidOperationException("No commands in this fixture.");
         public Task<CommandResult> TestAsync(string path, CancellationToken token) => throw new InvalidOperationException("No commands in this fixture.");
     }
+    public void Dispose()
+    {
+        if (testCompleted && Directory.Exists(root)) Directory.Delete(root, recursive: true);
+    }
+
 }

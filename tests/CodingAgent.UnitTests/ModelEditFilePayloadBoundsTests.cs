@@ -12,12 +12,13 @@ using Xunit.Abstractions;
 
 namespace CodingAgent.UnitTests;
 
-public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output)
+public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output) : IDisposable
 {
     private const string PathA = "src/A.md";
     private const string PathB = "src/B.md";
     private const string LimitMessage = "Developer edit or patch exceeds the configured payload limit.";
     private readonly string root = Path.Combine(Path.GetTempPath(), "coding-agent-edit-448", Guid.NewGuid().ToString("N"));
+    private bool testCompleted;
     public static IEnumerable<object[]> EncodingsAndOperations() => from codec in Enumerable.Range(0, 6) from delete in new[] { false, true } select new object[] { codec, delete };
     public static IEnumerable<object[]> Boundaries() => from codec in Enumerable.Range(0, 6) from delete in new[] { false, true } from below in new[] { false, true } select new object[] { codec, delete, below };
     public static IEnumerable<object[]> CacheFields() => from field in Enumerable.Range(0, 5) from mode in Enumerable.Range(0, 4) select new object[] { field, mode };
@@ -30,6 +31,7 @@ public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output)
         f.Options.MaxFilePatchCharacters = 256;
         var last = Edit(PathA, source, delete ? null : "b"); last.ExpectedFileHash = new string('0', 64);
         await RejectedAsync(f, () => ApplyAsync(f, Edit(PathB, "a", "b"), last));
+        testCompleted = true;
     }
 
     [Theory, InlineData(false, false), InlineData(false, true), InlineData(true, false), InlineData(true, true)]
@@ -39,6 +41,7 @@ public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output)
         f.Options.MaxFilePatchCharacters = 256;
         var replacement = lines ? string.Concat(Enumerable.Repeat("x\n", 60)) : new string('b', 257);
         await RejectedAsync(f, () => ApplyAsync(f, Edit(PathB, "a", "b"), Edit(PathA, create ? null : "a", replacement)));
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(Boundaries))]
@@ -51,7 +54,7 @@ public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output)
         var diff = DeveloperToolExecutor.UnifiedDiff(PathA, before, after);
         var limit = before.Length + (after?.Length ?? 0) + diff.Length;
         f.Options.MaxFilePatchCharacters = limit - (below ? 1 : 0);
-        if (below) { await RejectedAsync(f, () => ApplyAsync(f, Edit(PathA, before, after))); return; }
+        if (below) { await RejectedAsync(f, () => ApplyAsync(f, Edit(PathA, before, after))); testCompleted = true; return; }
         await ApplyAsync(f, Edit(PathA, before, after));
         Assert.Equal(1, f.Mutations.Calls);
         Assert.Equal(Bytes(encoding, before), f.Mutations.Last!.BeforeContent);
@@ -66,6 +69,7 @@ public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output)
         if (after is null) Assert.False(File.Exists(Target(f, PathA)));
         else Assert.Equal(Bytes(encoding, after), await File.ReadAllBytesAsync(Target(f, PathA)));
         await ReceiptAsync(f, "exact-boundary");
+        testCompleted = true;
     }
 
     [Theory, InlineData(false), InlineData(true)]
@@ -74,10 +78,11 @@ public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output)
         var f = await OpenAsync(null);
         var diff = DeveloperToolExecutor.UnifiedDiff(PathA, null, "hello");
         f.Options.MaxFilePatchCharacters = 5 + diff.Length - (below ? 1 : 0);
-        if (below) { await RejectedAsync(f, () => ApplyAsync(f, Edit(PathA, null, "hello"))); return; }
+        if (below) { await RejectedAsync(f, () => ApplyAsync(f, Edit(PathA, null, "hello"))); testCompleted = true; return; }
         await ApplyAsync(f, Edit(PathA, null, "hello"));
         Assert.Equal("hello", await File.ReadAllTextAsync(Target(f, PathA)));
         await ReceiptAsync(f, "create-boundary");
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(CacheFields))]
@@ -105,6 +110,7 @@ public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output)
             else if (mode == 2) _ = await f.Executor.CreatePatchAsync(f.Session, "complete", CancellationToken.None);
             else await ApplyAsync(f, Edit(PathB, "a", "b"));
         });
+        testCompleted = true;
     }
 
     [Theory, InlineData(false), InlineData(true)]
@@ -116,6 +122,7 @@ public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output)
         f.Options.MaxPatchCharacters = size * 2 - (count ? 0 : 1);
         f.Options.MaxPatchFiles = count ? 1 : 2;
         await RejectedAsync(f, () => ApplyAsync(f, Edit(PathB, "a", "b"), Edit(PathA, "a", "b")));
+        testCompleted = true;
     }
 
     [Fact]
@@ -127,6 +134,7 @@ public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output)
         await ApplyAsync(f, Edit(PathA, "a", "b"), Edit(PathB, "a", "b"));
         Assert.Equal(2, f.Mutations.Calls); Assert.Equal(2, f.Session.Changes.Count);
         await ReceiptAsync(f, "exact-total");
+        testCompleted = true;
     }
 
     [Fact]
@@ -139,6 +147,7 @@ public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output)
         Assert.Equal(PathB, Assert.Single(f.Session.Changes).Key); Assert.Equal(3, f.Mutations.Calls);
         Assert.False(File.Exists(Target(f, PathA))); Assert.Equal("b", await File.ReadAllTextAsync(Target(f, PathB)));
         await ReceiptAsync(f, "remove-and-replace");
+        testCompleted = true;
     }
 
     [Fact]
@@ -150,6 +159,7 @@ public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output)
         f.Options.MaxFilePatchCharacters = size;
         await ApplyAsync(f, Edit(PathA, original, "b"));
         await RejectedAsync(f, () => ApplyAsync(f, Edit(PathA, "b", new string('c', 40))));
+        testCompleted = true;
     }
 
     [Theory, InlineData(false), InlineData(true)]
@@ -163,6 +173,7 @@ public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output)
         Assert.Equal(rawByteOverflow ? 1100 : 257, (await File.ReadAllTextAsync(Target(f, PathA))).Length);
         // The real mutation already happened: do not mislabel this as rollback or a zero-write denial.
         await ReceiptAsync(f, "post-mutation-rejection");
+        testCompleted = true;
     }
 
     [Fact]
@@ -176,6 +187,7 @@ public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output)
         Assert.NotEqual(before, f.Session.ExpectedWorkspaceSnapshotSha256);
         Assert.Equal(await new WorkspaceFingerprintProvider().ComputeAsync(f.Session.WorkingPath, CancellationToken.None), f.Session.ExpectedWorkspaceSnapshotSha256);
         await ReceiptAsync(f, "ordinary-partial-conflict");
+        testCompleted = true;
     }
 
     private sealed record Fixture(DeveloperToolExecutor Executor, DeveloperToolSession Session, RecordingMutations Mutations, AgentOptions Options);
@@ -235,4 +247,9 @@ public sealed class ModelEditFilePayloadBoundsTests(ITestOutputHelper output)
         public Task<CommandResult> BuildAsync(string path, CancellationToken token) => throw new InvalidOperationException("No commands in owned fixture.");
         public Task<CommandResult> TestAsync(string path, CancellationToken token) => throw new InvalidOperationException("No commands in owned fixture.");
     }
+    public void Dispose()
+    {
+        if (testCompleted && Directory.Exists(root)) Directory.Delete(root, recursive: true);
+    }
+
 }
