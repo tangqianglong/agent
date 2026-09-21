@@ -52,7 +52,9 @@ public sealed partial class DeveloperSessionRunnerTests
         {
             scenario.Tools.Session!.ExpectedWorkspaceSnapshotSha256 = value switch
             {
-                "different" => new string('b', 64), "null" => null, "empty" => string.Empty,
+                "different" => new string('b', 64),
+                "null" => null,
+                "empty" => string.Empty,
                 "case" => scenario.Tools.Session.ExpectedWorkspaceSnapshotSha256!.ToUpperInvariant(),
                 _ => throw new ArgumentOutOfRangeException(nameof(value))
             };
@@ -149,21 +151,32 @@ public sealed partial class DeveloperSessionRunnerTests
     [InlineData("progress")]
     public async Task VerificationViewOwnership_ExactUtf16RejectsJsonHashCollision(string boundary)
     {
+        const string admittedKey = "\ud800";
+        const string changedKey = "\ud801";
         var scenario = VerificationViewScenario.Create(boundary, "GetDiff");
-        ((ApplyTextEditsAction)scenario.Actions[0]).Edits[0].Reason = "\ud800";
+        scenario.Tools.BeforeReturn = (session, action, _) =>
+        {
+            if (action is not ApplyTextEditsAction) return;
+            var file = session.Changes["src/First.cs"];
+            session.Changes.Remove("src/First.cs");
+            session.Changes.Add(admittedKey, file);
+        };
         scenario.Callback = () =>
         {
-            var file = scenario.Tools.Session!.Changes["src/First.cs"];
-            var original = JsonSerializer.Serialize(file);
-            file.Reason = "\ud801";
-            Assert.Equal(original, JsonSerializer.Serialize(file));
+            var file = scenario.Tools.Session!.Changes[admittedKey];
+            var original = JsonSerializer.Serialize(admittedKey);
+            scenario.Tools.Session.Changes.Remove(admittedKey);
+            scenario.Tools.Session.Changes.Add(changedKey, file);
+            Assert.Equal(original, JsonSerializer.Serialize(changedKey));
             return Task.CompletedTask;
         };
         AssertVerificationViewDrift(await Assert.ThrowsAsync<DeveloperSessionStepIntegrityException>(scenario.RunAsync));
+        AssertVerificationViewStopped(scenario);
     }
 
     public static IEnumerable<object[]> VerificationViewFailureCases() =>
-        from boundary in VerificationViewBoundaries from failure in new[] { "io", "invalid", "durable", "cancel" }
+        from boundary in VerificationViewBoundaries
+        from failure in new[] { "io", "invalid", "durable", "cancel" }
         select new object[] { boundary, failure };
 
     [Theory]
@@ -179,7 +192,8 @@ public sealed partial class DeveloperSessionRunnerTests
     }
 
     public static IEnumerable<object[]> VerificationViewPriorityCases() =>
-        from boundary in VerificationViewBoundaries from priority in new[] { "cancel", "action", "observation" }
+        from boundary in VerificationViewBoundaries
+        from priority in new[] { "cancel", "action", "observation" }
         select new object[] { boundary, priority };
 
     [Theory]
@@ -354,9 +368,12 @@ public sealed partial class DeveloperSessionRunnerTests
             ConfigureAuthenticatedReceipts(tools.Inner, auth);
             var scenario = new VerificationViewScenario
             {
-                Actions = actions, Tools = tools, Boundary = boundary,
+                Actions = actions,
+                Tools = tools,
+                Boundary = boundary,
                 TargetRound = action switch { "Build" => 2, "Test" => 3, "GetDiff" => 4, _ => throw new ArgumentOutOfRangeException(nameof(action)) },
-                Authenticator = auth, Reporter = null!
+                Authenticator = auth,
+                Reporter = null!
             };
             scenario.Reporter = new AdmissionProgressReporter(_ => boundary == "progress" ? scenario.InvokeAsync() : Task.CompletedTask);
             tools.AfterComplete = () => boundary == "journal" ? scenario.InvokeAsync() : Task.CompletedTask;
