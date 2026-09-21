@@ -17,11 +17,12 @@ namespace CodingAgent.UnitTests;
 public sealed class InitialPatchWriteScopeTests : IDisposable
 {
     // 0: ordinary leased; 1/2: durable apply/rollback; 3/4: compatibility apply/rollback;
-    // 5: ordinary without a lease. All fixtures remain under redirected TEMP for inspection.
+    // 5: ordinary without a lease. Failed fixtures remain under redirected TEMP for inspection.
     private readonly string root = Path.Combine(Path.GetTempPath(), "coding-agent-initial-scope-460", Guid.NewGuid().ToString("N"));
     private readonly ITestOutputHelper output;
     private readonly TrackingValidator validator;
     private readonly TrackingExecutor executor = new();
+    private bool testCompleted;
 
     public InitialPatchWriteScopeTests(ITestOutputHelper output)
     {
@@ -72,6 +73,7 @@ public sealed class InitialPatchWriteScopeTests : IDisposable
         Assert.Empty(executor.Requests);
         AssertBefore(change);
         Assert.DoesNotContain("**", allowed);
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(PrefixCases))]
@@ -88,6 +90,7 @@ public sealed class InitialPatchWriteScopeTests : IDisposable
         Assert.Equal(0, validator.ResolveCalls);
         Assert.Empty(executor.Requests);
         Assert.Empty(Directory.GetFiles(root, "*", SearchOption.AllDirectories));
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(Revocations))]
@@ -104,6 +107,7 @@ public sealed class InitialPatchWriteScopeTests : IDisposable
         Assert.Equal(0, validator.ResolveCalls);
         Assert.Empty(executor.Requests);
         AssertBefore(change);
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(AcceptedCases))]
@@ -126,6 +130,7 @@ public sealed class InitialPatchWriteScopeTests : IDisposable
             Assert.Same(lease, request.MutationLease);
         }
         else Assert.Empty(executor.Requests);
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(Modes))]
@@ -141,6 +146,7 @@ public sealed class InitialPatchWriteScopeTests : IDisposable
         Assert.Equal(0, validator.ResolveCalls);
         Assert.Empty(executor.Requests);
         Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(Modes))]
@@ -156,6 +162,7 @@ public sealed class InitialPatchWriteScopeTests : IDisposable
         Assert.Equal(0, validator.ResolveCalls);
         Assert.Empty(executor.Requests);
         Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Theory, MemberData(nameof(InvalidPaths))]
@@ -169,6 +176,7 @@ public sealed class InitialPatchWriteScopeTests : IDisposable
         Assert.Equal(0, validator.ResolveCalls);
         Assert.Empty(executor.Requests);
         Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Theory, InlineData(false), InlineData(true)]
@@ -196,6 +204,7 @@ public sealed class InitialPatchWriteScopeTests : IDisposable
         Assert.Equal(0, validator.ResolveCalls);
         Assert.Empty(executor.Requests);
         Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Fact]
@@ -208,6 +217,7 @@ public sealed class InitialPatchWriteScopeTests : IDisposable
 
         Assert.Equal(0, validator.ResolveCalls);
         Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     private async Task Apply(int mode, IReadOnlyList<CodePatch> patches, IReadOnlyCollection<string> allowed, TestLease lease, CancellationToken token = default)
@@ -250,12 +260,16 @@ public sealed class InitialPatchWriteScopeTests : IDisposable
         else Assert.Equal(Encoding.UTF8.GetBytes(change.OriginalContent), File.ReadAllBytes(path));
         Assert.Empty(Directory.GetFiles(root, "*.tmp", SearchOption.AllDirectories));
     }
-    public void Dispose() => output.WriteLine("SCOPE460 " + JsonSerializer.Serialize(new
+    public void Dispose()
     {
-        root,
-        files = Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order().Select(path => new
-        { path, length = new FileInfo(path).Length, sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) }).ToArray()
-    }));
+        output.WriteLine("SCOPE460 " + JsonSerializer.Serialize(new
+        {
+            root,
+            files = Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order().Select(path => new
+            { path, length = new FileInfo(path).Length, sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) }).ToArray()
+        }));
+        if (testCompleted) Directory.Delete(root, recursive: true);
+    }
 
     private sealed class TestLease(Action<int>? onCall = null) : IProjectLockLease
     {
