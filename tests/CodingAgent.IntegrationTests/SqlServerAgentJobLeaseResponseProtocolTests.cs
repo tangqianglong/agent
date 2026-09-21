@@ -687,6 +687,12 @@ public sealed class SqlServerAgentJobLeaseResponseProtocolTests
             Assert.Contains("ReadAgentJobLeaseClaimResponseAsync", method, StringComparison.Ordinal);
             Assert.Contains("ValidateAgentJobLeaseClaimContext", method, StringComparison.Ordinal);
             Assert.Contains("MaterializeClaimedLeaseAsync", method, StringComparison.Ordinal);
+            Assert.Contains("FencingToken < @MaximumFencingToken", method, StringComparison.Ordinal);
+            Assert.Contains("FencingToken = @MaximumFencingToken", method, StringComparison.Ordinal);
+            Assert.Contains("THROW 51282", method, StringComparison.Ordinal);
+            Assert.Contains("new SqlParameter(\"@MaximumFencingToken\", SqlDbType.BigInt) { Value = long.MaxValue }", method, StringComparison.Ordinal);
+            Assert.Contains("catch (SqlException exception) when (exception.Number == FencingTokenExhaustedErrorNumber)", method, StringComparison.Ordinal);
+            Assert.Contains("throw new AgentJobFencingTokenExhaustedException()", method, StringComparison.Ordinal);
             Assert.Contains("TryRollbackAsync(transaction)", method, StringComparison.Ordinal);
             Assert.DoesNotContain("CommandBehavior.SingleResult", method, StringComparison.Ordinal);
             Assert.True(

@@ -3397,6 +3397,174 @@ public sealed class SqlServerAgentJobStoreTests(SqlServerAgentJobStoreDatabase d
     }
 
     [SqlServerConfiguredFact]
+    public async Task ClaimNext_FencingTokenBoundaryAdvancesOnceThenExhaustionFailsClosedWithoutMutation()
+    {
+        database.RequireAvailable();
+        await database.ResetAsync();
+        var connectionString = database.ConnectionString!;
+        var store = CreateStore(connectionString);
+        await store.InitializeAsync(CancellationToken.None);
+
+        var exhausted = CreateSnapshot("fencing-exhausted-oldest");
+        var lastAvailable = CreateSnapshot("fencing-last-available");
+        Assert.True(await store.TryCreateAsync(exhausted, 10, CancellationToken.None));
+        Assert.True(await store.TryCreateAsync(lastAvailable, 10, CancellationToken.None));
+        await SetFencingTokenAsync(connectionString, exhausted.Job.JobId, long.MaxValue, releaseLease: true);
+        await SetFencingTokenAsync(connectionString, lastAvailable.Job.JobId, long.MaxValue - 1, releaseLease: true);
+
+        var lastLease = Assert.IsType<AgentJobLease>(await store.TryClaimNextAsync(
+            "fencing-last-worker",
+            TimeSpan.FromSeconds(10),
+            CancellationToken.None));
+        Assert.Equal(lastAvailable.Job.JobId, lastLease.Snapshot.Job.JobId);
+        Assert.Equal(long.MaxValue, lastLease.FencingToken);
+
+        var before = await ReadLeaseMutationStateAsync(connectionString, exhausted.Job.JobId);
+        var exception = await Assert.ThrowsAsync<AgentJobFencingTokenExhaustedException>(
+            () => store.TryClaimNextAsync(
+                "fencing-exhausted-worker",
+                TimeSpan.FromSeconds(10),
+                CancellationToken.None));
+        var after = await ReadLeaseMutationStateAsync(connectionString, exhausted.Job.JobId);
+
+        Assert.Null(exception.InnerException);
+        Assert.Equal(before, after);
+    }
+
+    [SqlServerConfiguredFact]
+    public async Task BeginDecision_FencingTokenExhaustionFailsClosedWithoutJobOrEventMutation()
+    {
+        database.RequireAvailable();
+        await database.ResetAsync();
+        var connectionString = database.ConnectionString!;
+        var store = CreateStore(connectionString);
+        await store.InitializeAsync(CancellationToken.None);
+        var intent = await CreateDecisionIntentSnapshotAsync(
+            store,
+            AgentJobStatus.ApprovalIntegrating,
+            "begin-decision-fencing-exhausted");
+        await SetFencingTokenAsync(connectionString, intent.Job.JobId, long.MaxValue, releaseLease: true);
+        var before = await ReadLeaseMutationStateAsync(connectionString, intent.Job.JobId);
+
+        var exception = await Assert.ThrowsAsync<AgentJobFencingTokenExhaustedException>(
+            () => store.TryBeginDecisionAsync(
+                intent,
+                "begin-decision-fencing-worker",
+                TimeSpan.FromSeconds(10),
+                CancellationToken.None));
+        var after = await ReadLeaseMutationStateAsync(connectionString, intent.Job.JobId);
+
+        Assert.Null(exception.InnerException);
+        Assert.Equal(before, after);
+    }
+
+    [SqlServerConfiguredFact]
+    public async Task DecisionClaim_FencingTokenBoundaryAdvancesOnceThenExhaustionFailsClosedWithoutMutation()
+    {
+        database.RequireAvailable();
+        await database.ResetAsync();
+        var connectionString = database.ConnectionString!;
+        var store = CreateStore(connectionString);
+        await store.InitializeAsync(CancellationToken.None);
+        var intent = await CreateDecisionIntentSnapshotAsync(
+            store,
+            AgentJobStatus.ApprovalIntegrating,
+            "decision-claim-fencing-boundary");
+        var initialLease = Assert.IsType<AgentJobLease>(await store.TryBeginDecisionAsync(
+            intent,
+            "decision-fencing-preparer",
+            TimeSpan.FromSeconds(10),
+            CancellationToken.None));
+        await SetFencingTokenAsync(
+            connectionString,
+            initialLease.Snapshot.Job.JobId,
+            long.MaxValue - 1,
+            releaseLease: true);
+
+        var lastLease = Assert.IsType<AgentJobLease>(await store.TryClaimDecisionAsync(
+            initialLease.Snapshot.Job.JobId,
+            "decision-fencing-last-worker",
+            TimeSpan.FromSeconds(10),
+            CancellationToken.None));
+        Assert.Equal(long.MaxValue, lastLease.FencingToken);
+        await SetFencingTokenAsync(
+            connectionString,
+            lastLease.Snapshot.Job.JobId,
+            long.MaxValue,
+            releaseLease: true);
+        var before = await ReadLeaseMutationStateAsync(connectionString, lastLease.Snapshot.Job.JobId);
+
+        var exception = await Assert.ThrowsAsync<AgentJobFencingTokenExhaustedException>(
+            () => store.TryClaimDecisionAsync(
+                lastLease.Snapshot.Job.JobId,
+                "decision-fencing-exhausted-worker",
+                TimeSpan.FromSeconds(10),
+                CancellationToken.None));
+        var after = await ReadLeaseMutationStateAsync(connectionString, lastLease.Snapshot.Job.JobId);
+
+        Assert.Null(exception.InnerException);
+        Assert.Equal(before, after);
+    }
+
+    [SqlServerConfiguredFact]
+    public async Task ClaimNextDecision_FencingTokenExhaustedOldestDoesNotBlockHealthyCandidate()
+    {
+        database.RequireAvailable();
+        await database.ResetAsync();
+        var connectionString = database.ConnectionString!;
+        var store = CreateStore(connectionString);
+        await store.InitializeAsync(CancellationToken.None);
+
+        var exhaustedIntent = await CreateDecisionIntentSnapshotAsync(
+            store,
+            AgentJobStatus.ApprovalIntegrating,
+            "decision-queue-fencing-exhausted");
+        var exhaustedLease = Assert.IsType<AgentJobLease>(await store.TryBeginDecisionAsync(
+            exhaustedIntent,
+            "decision-queue-exhausted-preparer",
+            TimeSpan.FromSeconds(10),
+            CancellationToken.None));
+        await SetFencingTokenAsync(
+            connectionString,
+            exhaustedLease.Snapshot.Job.JobId,
+            long.MaxValue,
+            releaseLease: true);
+
+        var lastAvailableIntent = await CreateDecisionIntentSnapshotAsync(
+            store,
+            AgentJobStatus.ApprovalIntegrating,
+            "decision-queue-fencing-last-available");
+        var lastAvailableLease = Assert.IsType<AgentJobLease>(await store.TryBeginDecisionAsync(
+            lastAvailableIntent,
+            "decision-queue-last-preparer",
+            TimeSpan.FromSeconds(10),
+            CancellationToken.None));
+        await SetFencingTokenAsync(
+            connectionString,
+            lastAvailableLease.Snapshot.Job.JobId,
+            long.MaxValue - 1,
+            releaseLease: true);
+
+        var claimed = Assert.IsType<AgentJobLease>(await store.TryClaimNextDecisionAsync(
+            "decision-queue-last-worker",
+            TimeSpan.FromSeconds(10),
+            CancellationToken.None));
+        Assert.Equal(lastAvailableLease.Snapshot.Job.JobId, claimed.Snapshot.Job.JobId);
+        Assert.Equal(long.MaxValue, claimed.FencingToken);
+
+        var before = await ReadLeaseMutationStateAsync(connectionString, exhaustedLease.Snapshot.Job.JobId);
+        var exception = await Assert.ThrowsAsync<AgentJobFencingTokenExhaustedException>(
+            () => store.TryClaimNextDecisionAsync(
+                "decision-queue-exhausted-worker",
+                TimeSpan.FromSeconds(10),
+                CancellationToken.None));
+        var after = await ReadLeaseMutationStateAsync(connectionString, exhaustedLease.Snapshot.Job.JobId);
+
+        Assert.Null(exception.InnerException);
+        Assert.Equal(before, after);
+    }
+
+    [SqlServerConfiguredFact]
     public async Task RequestCancellation_CancelsQueuedJobBeforeItCanBeClaimed()
     {
         database.RequireAvailable();
@@ -3413,6 +3581,74 @@ public sealed class SqlServerAgentJobStoreTests(SqlServerAgentJobStoreDatabase d
         Assert.Equal(AgentJobStatus.Cancelled, loaded.Job.Status);
         Assert.True(loaded.Job.CancellationRequested);
     }
+
+    private static async Task SetFencingTokenAsync(
+        string connectionString,
+        Guid jobId,
+        long fencingToken,
+        bool releaseLease)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE agent.AgentJobs
+            SET FencingToken = @FencingToken,
+                LeaseOwner = CASE WHEN @ReleaseLease = 1 THEN NULL ELSE LeaseOwner END,
+                LeaseExpiresAt = CASE WHEN @ReleaseLease = 1 THEN NULL ELSE LeaseExpiresAt END
+            WHERE JobId = @JobId;
+            """;
+        command.Parameters.Add(new SqlParameter("@FencingToken", SqlDbType.BigInt) { Value = fencingToken });
+        command.Parameters.Add(new SqlParameter("@ReleaseLease", SqlDbType.Bit) { Value = releaseLease });
+        command.Parameters.Add(new SqlParameter("@JobId", SqlDbType.UniqueIdentifier) { Value = jobId });
+        Assert.Equal(1, await command.ExecuteNonQueryAsync());
+    }
+
+    private static async Task<AgentJobLeaseMutationState> ReadLeaseMutationStateAsync(
+        string connectionString,
+        Guid jobId)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT Status,
+                   Payload,
+                   UpdatedAt,
+                   CancellationRequested,
+                   NextAttemptAt,
+                   LeaseOwner,
+                   LeaseExpiresAt,
+                   FencingToken,
+                   (SELECT COUNT_BIG(*) FROM agent.AgentJobEvents WHERE JobId = @JobId) AS EventCount
+            FROM agent.AgentJobs
+            WHERE JobId = @JobId;
+            """;
+        command.Parameters.Add(new SqlParameter("@JobId", SqlDbType.UniqueIdentifier) { Value = jobId });
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync());
+        return new AgentJobLeaseMutationState(
+            (AgentJobStatus)reader.GetByte(0),
+            reader.GetString(1),
+            reader.GetDateTimeOffset(2),
+            reader.GetBoolean(3),
+            reader.IsDBNull(4) ? null : reader.GetDateTimeOffset(4),
+            reader.IsDBNull(5) ? null : reader.GetString(5),
+            reader.IsDBNull(6) ? null : reader.GetDateTimeOffset(6),
+            reader.GetInt64(7),
+            reader.GetInt64(8));
+    }
+
+    private sealed record AgentJobLeaseMutationState(
+        AgentJobStatus Status,
+        string Payload,
+        DateTimeOffset UpdatedAt,
+        bool CancellationRequested,
+        DateTimeOffset? NextAttemptAt,
+        string? LeaseOwner,
+        DateTimeOffset? LeaseExpiresAt,
+        long FencingToken,
+        long EventCount);
 
     private static AgentDeploymentRouteIdentity CreateRoute(char digestCharacter) =>
         new(AgentDeploymentRouteIdentityProtocol.CurrentSchemaVersion, new string(digestCharacter, 64));

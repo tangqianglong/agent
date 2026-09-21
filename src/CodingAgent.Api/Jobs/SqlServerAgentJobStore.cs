@@ -23,6 +23,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
     private const int FailedStatus = (int)AgentJobStatus.Failed;
     private const int CancelledStatus = (int)AgentJobStatus.Cancelled;
     private const int MaximumLeaseOwnerLength = 200;
+    private const int FencingTokenExhaustedErrorNumber = 51282;
 
     // Restore admission is intentionally separate from the persisted writer format.
     private static readonly JsonSerializerOptions RestoreJsonOptions = new(FileAgentJobStore.CreateJsonOptions())
@@ -1173,6 +1174,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                                   )
                               )
                           )
+                          AND FencingToken < @MaximumFencingToken
                         ORDER BY CreatedAt, JobId
                     )
                     UPDATE Candidate
@@ -1200,9 +1202,37 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                            inserted.ParentJobId AS ParentJobId,
                            inserted.DecisionIdempotencyKeyHash AS DecisionIdempotencyKeyHash,
                            inserted.DecisionIdempotencyRequestHash AS DecisionIdempotencyRequestHash;
+
+                    IF @@ROWCOUNT = 0
+                       AND EXISTS
+                       (
+                           SELECT 1
+                           FROM agent.AgentJobs WITH
+                               (UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK, INDEX(IX_AgentJobs_Claim))
+                           WHERE DeploymentRouteSchemaVersion = @DeploymentRouteSchemaVersion
+                             AND DeploymentRouteSha256 = @DeploymentRouteSha256
+                             AND
+                             (
+                                 Status = @QueuedStatus
+                                 OR
+                                 (
+                                     Status = @RunningStatus
+                                     AND (LeaseExpiresAt IS NULL OR LeaseExpiresAt <= @Now)
+                                     AND
+                                     (
+                                         CancellationRequested = 1
+                                         OR NextAttemptAt IS NULL
+                                         OR NextAttemptAt <= @Now
+                                     )
+                                 )
+                             )
+                             AND FencingToken = @MaximumFencingToken
+                       )
+                        THROW 51282, 'The durable agent job fencing token capacity is exhausted.', 1;
                     """;
                 command.Parameters.Add(new SqlParameter("@QueuedStatus", SqlDbType.TinyInt) { Value = QueuedStatus });
                 command.Parameters.Add(new SqlParameter("@RunningStatus", SqlDbType.TinyInt) { Value = RunningStatus });
+                command.Parameters.Add(new SqlParameter("@MaximumFencingToken", SqlDbType.BigInt) { Value = long.MaxValue });
                 AddDeploymentRouteParameters(command, DeploymentRoute);
                 command.Parameters.Add(CreateLeaseOwnerParameter(leaseOwner));
                 command.Parameters.Add(new SqlParameter("@LeaseDurationMilliseconds", SqlDbType.Int)
@@ -1235,6 +1265,11 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return lease;
+        }
+        catch (SqlException exception) when (exception.Number == FencingTokenExhaustedErrorNumber)
+        {
+            await TryRollbackAsync(transaction);
+            throw new AgentJobFencingTokenExhaustedException();
         }
         catch
         {
@@ -1600,10 +1635,29 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                       AND CancellationRequested = 0
                       AND DecisionIdempotencyKeyHash IS NULL
                       AND DecisionIdempotencyRequestHash IS NULL
-                      AND (LeaseOwner IS NULL OR LeaseExpiresAt <= @Now);
+                      AND (LeaseOwner IS NULL OR LeaseExpiresAt <= @Now)
+                      AND FencingToken < @MaximumFencingToken;
+
+                    IF @@ROWCOUNT = 0
+                       AND EXISTS
+                       (
+                           SELECT 1
+                           FROM agent.AgentJobs WITH (UPDLOCK, HOLDLOCK, ROWLOCK)
+                           WHERE JobId = @JobId
+                             AND TenantIdSha256 = @TenantIdSha256
+                             AND PrincipalIdSha256 = @PrincipalIdSha256
+                             AND Status = @AwaitingApprovalStatus
+                             AND CancellationRequested = 0
+                             AND DecisionIdempotencyKeyHash IS NULL
+                             AND DecisionIdempotencyRequestHash IS NULL
+                             AND (LeaseOwner IS NULL OR LeaseExpiresAt <= @Now)
+                             AND FencingToken = @MaximumFencingToken
+                       )
+                        THROW 51282, 'The durable agent job fencing token capacity is exhausted.', 1;
                     """;
                 AddSnapshotParameters(command, snapshot, includeCreatedAt: false);
                 command.Parameters.Add(new SqlParameter("@AwaitingApprovalStatus", SqlDbType.TinyInt) { Value = AwaitingApprovalStatus });
+                command.Parameters.Add(new SqlParameter("@MaximumFencingToken", SqlDbType.BigInt) { Value = long.MaxValue });
                 command.Parameters.Add(CreateLeaseOwnerParameter(leaseOwner));
                 command.Parameters.Add(new SqlParameter("@LeaseDurationMilliseconds", SqlDbType.Int) { Value = leaseDurationMilliseconds });
 
@@ -1633,6 +1687,11 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return lease;
+        }
+        catch (SqlException exception) when (exception.Number == FencingTokenExhaustedErrorNumber)
+        {
+            await TryRollbackAsync(transaction);
+            throw new AgentJobFencingTokenExhaustedException();
         }
         catch
         {
@@ -1691,6 +1750,7 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                           AND Status IN (@ApprovalIntegratingStatus, @RejectingStatus)
                           AND (LeaseOwner IS NULL OR LeaseExpiresAt <= @Now)
                           AND (@RequestedJobId IS NULL OR JobId = @RequestedJobId)
+                          AND FencingToken < @MaximumFencingToken
                         ORDER BY UpdatedAt, JobId
                     )
                     UPDATE Candidate
@@ -1712,9 +1772,25 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                            inserted.ParentJobId AS ParentJobId,
                            inserted.DecisionIdempotencyKeyHash AS DecisionIdempotencyKeyHash,
                            inserted.DecisionIdempotencyRequestHash AS DecisionIdempotencyRequestHash;
+
+                    IF @@ROWCOUNT = 0
+                       AND EXISTS
+                       (
+                           SELECT 1
+                           FROM agent.AgentJobs WITH
+                               (UPDLOCK, READPAST, ROWLOCK, READCOMMITTEDLOCK, INDEX(IX_AgentJobs_DecisionClaim))
+                           WHERE DeploymentRouteSchemaVersion = @DeploymentRouteSchemaVersion
+                             AND DeploymentRouteSha256 = @DeploymentRouteSha256
+                             AND Status IN (@ApprovalIntegratingStatus, @RejectingStatus)
+                             AND (LeaseOwner IS NULL OR LeaseExpiresAt <= @Now)
+                             AND (@RequestedJobId IS NULL OR JobId = @RequestedJobId)
+                             AND FencingToken = @MaximumFencingToken
+                       )
+                        THROW 51282, 'The durable agent job fencing token capacity is exhausted.', 1;
                     """;
                 command.Parameters.Add(new SqlParameter("@ApprovalIntegratingStatus", SqlDbType.TinyInt) { Value = ApprovalIntegratingStatus });
                 command.Parameters.Add(new SqlParameter("@RejectingStatus", SqlDbType.TinyInt) { Value = RejectingStatus });
+                command.Parameters.Add(new SqlParameter("@MaximumFencingToken", SqlDbType.BigInt) { Value = long.MaxValue });
                 AddDeploymentRouteParameters(command, DeploymentRoute);
                 command.Parameters.Add(new SqlParameter("@RequestedJobId", SqlDbType.UniqueIdentifier)
                 {
@@ -1749,6 +1825,11 @@ public sealed class SqlServerAgentJobStore : IAgentJobStore
                 cancellationToken);
             await transaction.CommitAsync(cancellationToken);
             return lease;
+        }
+        catch (SqlException exception) when (exception.Number == FencingTokenExhaustedErrorNumber)
+        {
+            await TryRollbackAsync(transaction);
+            throw new AgentJobFencingTokenExhaustedException();
         }
         catch
         {

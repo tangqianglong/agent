@@ -175,3 +175,6 @@ public sealed class AgentJobInvalidIdempotencyKeyException(string message)
 
 public sealed class AgentJobInvalidSourceIdentityException(string message)
     : ArgumentException(message);
+
+public sealed class AgentJobFencingTokenExhaustedException()
+    : InvalidOperationException("The durable agent job fencing token capacity is exhausted.");
