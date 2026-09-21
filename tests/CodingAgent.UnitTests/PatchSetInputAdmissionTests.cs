@@ -27,6 +27,7 @@ public sealed class PatchSetInputAdmissionTests : IDisposable
     private const string LimitMessage = "Patch set exceeds the configured preparation input limit.";
     private readonly string root = Path.Combine(Path.GetTempPath(), "coding-agent-patch-set-admission-459", Guid.NewGuid().ToString("N"));
     private readonly ITestOutputHelper output;
+    private bool testCompleted;
     public PatchSetInputAdmissionTests(ITestOutputHelper output) { this.output = output; Directory.CreateDirectory(root); }
     private string FileFor(string path) => Path.Combine(root, path);
     private IProjectPathValidator Validator() => new ProjectPathValidator(new AgentSecurityOptions { AllowedWorkspaceRoots = [root] });
@@ -49,6 +50,7 @@ public sealed class PatchSetInputAdmissionTests : IDisposable
         var phase = rollback ? SourceIntegrationMutationPhase.Rollback : SourceIntegrationMutationPhase.Apply;
         if (below) { await Rejected(() => Apply(options, executor, [Patch(change)], phase: phase)); Assert.Empty(executor.Requests); Assert.Equal(before, File.Exists(FileFor("A.cs")) ? File.ReadAllText(FileFor("A.cs")) : null); }
         else { await Apply(options, executor, [Patch(change)], phase: phase); var dispatched = Assert.Single(executor.Requests); Assert.Equal(before is null ? null : Encoding.UTF8.GetBytes(before), dispatched.BeforeContent); Assert.Equal(after is null ? null : Encoding.UTF8.GetBytes(after), dispatched.AfterContent); Assert.Equal("source-integration-patch-set/v1", dispatched.HandlerVersion); Assert.Equal((short)2, dispatched.OperationSchemaVersion); Assert.Equal((short)2, dispatched.ReceiptSchemaVersion); Assert.Equal(rollback ? DurableFileContentComparison.ExactBytes : DurableFileContentComparison.BomAwareText, dispatched.BeforeComparison); Assert.Equal(rollback ? DurableFileContentComparison.BomAwareText : DurableFileContentComparison.ExactBytes, dispatched.AfterComparison); Assert.Equal(after, File.Exists(FileFor("A.cs")) ? File.ReadAllText(FileFor("A.cs")) : null); }
+        testCompleted = true;
     }
 
     [Theory, InlineData(false, false), InlineData(false, true), InlineData(true, false), InlineData(true, true)]
@@ -59,6 +61,7 @@ public sealed class PatchSetInputAdmissionTests : IDisposable
         if (below) { await Rejected(() => Apply(options, durable ? executor : null, [Patch(a), Patch(b)])); Assert.Empty(executor.Requests); }
         else await Apply(options, durable ? executor : null, [Patch(a), Patch(b)]);
         Assert.Equal(below ? "before" : "after", File.ReadAllText(FileFor("A.cs"))); Assert.Equal(below ? "before" : "after", File.ReadAllText(FileFor("B.cs")));
+        testCompleted = true;
     }
 
     [Theory, InlineData(0, false), InlineData(0, true), InlineData(1, false), InlineData(1, true), InlineData(2, false), InlineData(2, true)]
@@ -72,6 +75,7 @@ public sealed class PatchSetInputAdmissionTests : IDisposable
         if (below) { await Rejected(() => Apply(options, executor, [Patch(a), Patch(b)])); Assert.Empty(executor.Requests); }
         else { await Apply(options, executor, [Patch(a), Patch(b)]); Assert.Equal(mode == 2 ? 0 : 1, executor.Requests.Count); }
         Assert.Equal(mode != 2, File.Exists(FileFor("A.cs"))); if (mode != 2) Assert.Equal("before", File.ReadAllText(FileFor("A.cs")));
+        testCompleted = true;
     }
 
     [Theory, InlineData("Reason"), InlineData("UnifiedDiff"), InlineData("OriginalContentHash"), InlineData("FilePath")]
@@ -80,6 +84,7 @@ public sealed class PatchSetInputAdmissionTests : IDisposable
         var change = Change("A.cs", null, "after"); typeof(FilePatch).GetProperty(property)!.SetValue(change, new string('x', 4096));
         var options = new AgentOptions(); Set(options, ByteOption, 128); var executor = new TrackingExecutor();
         await Rejected(() => Apply(options, executor, [Patch(change)])); Assert.Empty(executor.Requests); Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Theory, InlineData(false, false), InlineData(false, true), InlineData(true, false), InlineData(true, true)]
@@ -90,12 +95,14 @@ public sealed class PatchSetInputAdmissionTests : IDisposable
         if (below) { await Rejected(() => Apply(options, durable ? executor : null, patches)); Assert.Empty(executor.Requests); }
         else await Apply(options, durable ? executor : null, patches);
         Assert.Equal("same", File.ReadAllText(FileFor("A.cs")));
+        testCompleted = true;
     }
 
     [Fact]
     public async Task HugeOuterCount_IsRejectedBeforeIndexerOrPlanAllocation()
     {
         await Rejected(() => Apply(new AgentOptions(), new TrackingExecutor(), new HugePatchList())); Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Theory, InlineData(ByteOption, 0), InlineData(ByteOption, -1), InlineData(ByteOption, 64000001), InlineData(ByteOption, int.MaxValue), InlineData(CountOption, 0), InlineData(CountOption, -1), InlineData(CountOption, 100001), InlineData(CountOption, int.MaxValue)]
@@ -104,18 +111,21 @@ public sealed class PatchSetInputAdmissionTests : IDisposable
         var options = new AgentOptions(); Set(options, property, value); var executor = new TrackingExecutor();
         await Rejected(() => Apply(options, executor, [Patch(Change("A.cs", null, "after"))]));
         await Rejected(() => Apply(options, null, [Patch(Change("B.cs", null, "after"))])); Assert.Empty(executor.Requests); Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Theory, InlineData(ByteOption, 0), InlineData(ByteOption, 64000001), InlineData(CountOption, 0), InlineData(CountOption, 100001)]
     public void ProductionValidation_RejectsInvalidRange(string name, int value)
     {
         var property = typeof(AgentOptions).GetProperty(name); Assert.NotNull(property); var options = new AgentOptions(); property.SetValue(options, value); var error = Assert.Throws<ArgumentOutOfRangeException>(options.ValidateProductionRanges); Assert.Contains(name, error.Message, StringComparison.Ordinal);
+        testCompleted = true;
     }
 
     [Theory, InlineData(ByteOption, 1, 16000000), InlineData(ByteOption, 64000000, 16000000), InlineData(CountOption, 1, 1000), InlineData(CountOption, 100000, 1000)]
     public void ProductionValidation_AcceptsDocumentedRangeAndDefaults(string name, int value, int expectedDefault)
     {
         var property = typeof(AgentOptions).GetProperty(name); Assert.NotNull(property); var options = new AgentOptions(); Assert.Equal(expectedDefault, property.GetValue(options)); property.SetValue(options, value); options.ValidateProductionRanges();
+        testCompleted = true;
     }
 
     [Fact]
@@ -123,6 +133,7 @@ public sealed class PatchSetInputAdmissionTests : IDisposable
     {
         var change = Change("A.cs", null, "after"); change.Reason = new string('x', 8_000_001); var executor = new TrackingExecutor();
         await Rejected(() => new PatchApplier(Validator(), executor).ApplyPatchSetAsync(Request([Patch(change)]), new TestLease(), CancellationToken.None)); Assert.Empty(executor.Requests); Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Fact]
@@ -132,6 +143,7 @@ public sealed class PatchSetInputAdmissionTests : IDisposable
         var start = GC.GetTotalAllocatedBytes(true); var error = await Record.ExceptionAsync(() => Apply(options, executor, [Patch(change)])); var allocated = GC.GetTotalAllocatedBytes(true) - start;
         output.WriteLine("SET459-ALLOCATION " + JsonSerializer.Serialize(new { allocated, ceiling = 1_048_576, inputCharacters = change.NewContent!.Length }));
         Assert.True(allocated < 1_048_576, $"Rejected manifest preparation allocated {allocated} bytes."); Assert.IsType<InvalidOperationException>(error); Assert.Equal(LimitMessage, error.Message); Assert.Empty(executor.Requests); Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Theory, InlineData(false), InlineData(true)]
@@ -141,6 +153,7 @@ public sealed class PatchSetInputAdmissionTests : IDisposable
         var lease = new TestLease(() => { b.NewContent = new string('x', 4096); b.FilePath = "injected.cs"; patches[1].Changes = [Change("injected.cs", null, "injected")]; patches.Add(Patch(Change("extra.cs", null, "extra"))); Set(options, ByteOption, 1); Set(options, CountOption, 1); });
         await Apply(options, durable ? executor : null, patches, lease);
         Assert.Equal("first", File.ReadAllText(FileFor("A.cs"))); Assert.Equal("second", File.ReadAllText(FileFor("B.cs"))); Assert.False(File.Exists(FileFor("injected.cs"))); Assert.False(File.Exists(FileFor("extra.cs")));
+        testCompleted = true;
     }
 
     [Fact]
@@ -152,6 +165,7 @@ public sealed class PatchSetInputAdmissionTests : IDisposable
         var selected = new ServiceCollection(); selected.AddSingleton(boundOptions); selected.AddSingleton(Validator()); selected.AddSingleton<IDurableFileMutationExecutor>(executor); ((IServiceCollection)selected).Add(descriptor);
         using var provider = selected.BuildServiceProvider(); using var scope = provider.CreateScope(); var sut = scope.ServiceProvider.GetRequiredService<IPatchApplier>();
         await Rejected(() => sut.ApplyPatchSetAsync(Request([Patch(Change("A.cs", null, "after"))]), new TestLease(), CancellationToken.None)); Assert.Empty(executor.Requests); Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
     [Fact]
@@ -159,9 +173,15 @@ public sealed class PatchSetInputAdmissionTests : IDisposable
     {
         using var canceled = new CancellationTokenSource(); canceled.Cancel(); var executor = new TrackingExecutor();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new PatchApplier(Validator(), executor).ApplyPatchSetAsync(Request([Patch(Change("A.cs", null, "after"))]), new TestLease(), canceled.Token)); Assert.Empty(executor.Requests); Assert.Empty(Directory.GetFiles(root));
+        testCompleted = true;
     }
 
-    public void Dispose() => output.WriteLine("SET459 " + JsonSerializer.Serialize(new { root, files = Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order().Select(path => new { path, length = new FileInfo(path).Length, sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) }).ToArray() }));
+    public void Dispose()
+    {
+        if (!Directory.Exists(root)) return;
+        output.WriteLine("SET459 " + JsonSerializer.Serialize(new { root, files = Directory.GetFiles(root, "*", SearchOption.AllDirectories).Order().Select(path => new { path, length = new FileInfo(path).Length, sha256 = Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))) }).ToArray() }));
+        if (testCompleted) Directory.Delete(root, recursive: true);
+    }
     private sealed class TestLease(Action? first = null) : IProjectLockLease
     {
         private int calls; public CancellationToken LeaseLostToken => CancellationToken.None;
