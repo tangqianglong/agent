@@ -278,6 +278,8 @@ public sealed class SqlServerSourceIntegrationJournal(string connectionString) :
             return current;
         }
 
+        var nextRevision = AdvancePersistedRevision(current.Revision);
+
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
@@ -287,7 +289,7 @@ public sealed class SqlServerSourceIntegrationJournal(string connectionString) :
                 LastWorkerVersion = @WorkerVersion,
                 LastOrchestratorVersion = @OrchestratorVersion,
                 LastMaxLlmDispatches = @MaxLlmDispatches,
-                Revision = Revision + 1,
+                Revision = @NextRevision,
                 UpdatedAt = SYSUTCDATETIME()
             WHERE RunAttemptId = @RunAttemptId
               AND SourceId = @SourceId
@@ -297,6 +299,7 @@ public sealed class SqlServerSourceIntegrationJournal(string connectionString) :
         AddIdentityParameters(command, current.Definition);
         AddLeaseParameters(command, lease);
         command.Parameters.Add(new SqlParameter("@Revision", SqlDbType.BigInt) { Value = current.Revision });
+        command.Parameters.Add(new SqlParameter("@NextRevision", SqlDbType.BigInt) { Value = nextRevision });
         command.Parameters.Add(new SqlParameter("@PreviousFencingToken", SqlDbType.BigInt)
         {
             Value = current.LastLease.FencingToken
@@ -313,13 +316,15 @@ public sealed class SqlServerSourceIntegrationJournal(string connectionString) :
         SourceIntegrationTransition transition,
         CancellationToken cancellationToken)
     {
+        var nextRevision = AdvancePersistedRevision(current.Revision);
+
         await using var command = connection.CreateCommand();
         command.Transaction = transaction;
         command.CommandText = """
             DECLARE @Now datetimeoffset(7) = SYSUTCDATETIME();
             UPDATE agent.AgentSourceIntegrations
             SET State = @TargetState,
-                Revision = Revision + 1,
+                Revision = @NextRevision,
                 LastLeaseOwner = @LeaseOwner,
                 LastFencingToken = @FencingToken,
                 LastWorkerVersion = @WorkerVersion,
@@ -373,11 +378,23 @@ public sealed class SqlServerSourceIntegrationJournal(string connectionString) :
         AddState(command, "@Completed", SourceIntegrationState.Completed);
         AddState(command, "@ManualRecovery", SourceIntegrationState.ManualRecovery);
         command.Parameters.Add(new SqlParameter("@Revision", SqlDbType.BigInt) { Value = current.Revision });
+        command.Parameters.Add(new SqlParameter("@NextRevision", SqlDbType.BigInt) { Value = nextRevision });
         AddNullable(command, "@ObservedTreeHash", SqlDbType.Char, 64, transition.ObservedTreeHash);
         AddNullable(command, "@ValidationHash", SqlDbType.Char, 64, transition.ValidationHash);
         AddNullable(command, "@CommitSha", SqlDbType.VarChar, CommitShaMax, transition.CommitSha);
         AddNullable(command, "@ReasonCode", SqlDbType.NVarChar, ReasonCodeMax, transition.ReasonCode);
         await RequireSingleUpdateAsync(command, "persist the source integration transition", cancellationToken);
+    }
+
+    private static long AdvancePersistedRevision(long revision)
+    {
+        if (revision == long.MaxValue)
+        {
+            throw new SourceIntegrationJournalException(
+                "The persisted source integration revision capacity is exhausted.");
+        }
+
+        return checked(revision + 1);
     }
 
     private Task<T> ExecuteSerializableAsync<T>(

@@ -77,6 +77,51 @@ public sealed class SqlServerSourceIntegrationJournalTests(SqlServerAgentJobStor
     }
 
     [Fact]
+    public void RevisionAdvance_IsComputedBeforeEitherSqlMutation()
+    {
+        var source = File.ReadAllText(RepositoryTestPaths.GetRepositoryFile(
+            "src",
+            "CodingAgent.Api",
+            "Journal",
+            "SqlServerSourceIntegrationJournal.cs"));
+        var acquire = Slice(
+            source,
+            "private static async Task<PersistedSourceIntegration> AcquireCoreAsync(",
+            "private static async Task UpdateTransitionAsync(");
+        var transition = Slice(
+            source,
+            "private static async Task UpdateTransitionAsync(",
+            "private static long AdvancePersistedRevision(");
+
+        foreach (var mutation in new[] { acquire, transition })
+        {
+            var advance = mutation.IndexOf(
+                "var nextRevision = AdvancePersistedRevision(current.Revision);",
+                StringComparison.Ordinal);
+            var command = mutation.IndexOf("connection.CreateCommand()", StringComparison.Ordinal);
+            Assert.True(advance >= 0, "The persisted revision must be advanced explicitly.");
+            Assert.True(command > advance, "Revision exhaustion must fail before creating a SQL mutation command.");
+            Assert.Contains("Revision = @NextRevision", mutation, StringComparison.Ordinal);
+            Assert.Contains(
+                "new SqlParameter(\"@NextRevision\", SqlDbType.BigInt)",
+                mutation,
+                StringComparison.Ordinal);
+            Assert.DoesNotContain("Revision = Revision + 1", mutation, StringComparison.Ordinal);
+        }
+
+        var helper = Slice(
+            source,
+            "private static long AdvancePersistedRevision(",
+            "private Task<T> ExecuteSerializableAsync<T>(");
+        Assert.Contains("revision == long.MaxValue", helper, StringComparison.Ordinal);
+        Assert.Contains(
+            "The persisted source integration revision capacity is exhausted.",
+            helper,
+            StringComparison.Ordinal);
+        Assert.Contains("return checked(revision + 1);", helper, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void ExecuteSerializable_UsesDeadlockRetryOnlyAroundFreshSerializableDatabaseUnit()
     {
         var source = File.ReadAllText(RepositoryTestPaths.GetRepositoryFile(
@@ -474,6 +519,92 @@ public sealed class SqlServerSourceIntegrationJournalTests(SqlServerAgentJobStor
             journal.GetOrCreateAsync(foundation.Lease, definition));
     }
 
+
+    [SqlServerConfiguredFact]
+    public async Task RevisionBoundary_AllowsLastFenceTakeoverAndRejectsExhaustionWithoutMutation()
+    {
+        Assert.True(database.IsAvailable, "Configured SQL fixture did not produce an available database.");
+        var connectionString = await database.CreateDatabaseAsync(
+            File.ReadAllText(SqlServerAgentJobStoreDatabase.FindSchemaScript()));
+        var foundation = await CreateFoundationAsync(connectionString);
+        var journal = new SqlServerSourceIntegrationJournal(connectionString);
+        var definition = CreateDefinition(foundation.Lease);
+        await journal.GetOrCreateAsync(foundation.Lease, definition);
+        await SetSourceRevisionAsync(connectionString, definition, long.MaxValue - 1);
+
+        var lastLease = foundation.Lease with
+        {
+            LeaseOwner = "source-worker-last-revision",
+            FencingToken = foundation.Lease.FencingToken + 1
+        };
+        await SetJobLeaseAsync(connectionString, lastLease);
+
+        var acquired = await journal.GetOrCreateAsync(lastLease, definition);
+        var exactRetry = await journal.GetOrCreateAsync(lastLease, definition);
+
+        Assert.Equal(long.MaxValue, acquired.Revision);
+        Assert.Equal(lastLease, acquired.LastLease);
+        Assert.Equal(acquired, exactRetry);
+
+        var exhaustedLease = lastLease with
+        {
+            LeaseOwner = "source-worker-exhausted-revision",
+            FencingToken = lastLease.FencingToken + 1
+        };
+        await SetJobLeaseAsync(connectionString, exhaustedLease);
+        var before = await ReadMutableRowAsync(connectionString, definition);
+
+        var exception = await Assert.ThrowsAsync<SourceIntegrationJournalException>(() =>
+            journal.GetOrCreateAsync(exhaustedLease, definition));
+
+        Assert.Equal(
+            "The persisted source integration revision capacity is exhausted.",
+            exception.Message);
+        Assert.Null(exception.InnerException);
+        var after = await ReadMutableRowAsync(connectionString, definition);
+        AssertMutableRowsEqual(before, after);
+    }
+
+    [SqlServerConfiguredFact]
+    public async Task TransitionRevisionExhaustion_RejectsBeforeSourceMutation()
+    {
+        Assert.True(database.IsAvailable, "Configured SQL fixture did not produce an available database.");
+        var connectionString = await database.CreateDatabaseAsync(
+            File.ReadAllText(SqlServerAgentJobStoreDatabase.FindSchemaScript()));
+        var foundation = await CreateFoundationAsync(connectionString);
+        var journal = new SqlServerSourceIntegrationJournal(connectionString);
+        var definition = CreateDefinition(foundation.Lease);
+        await journal.GetOrCreateAsync(foundation.Lease, definition);
+        var completedTransition = CreateTransition(
+            definition,
+            foundation.Lease,
+            SourceIntegrationState.Prepared,
+            SourceIntegrationState.PatchApplying);
+        await journal.TransitionAsync(foundation.Lease, completedTransition);
+        await SetSourceRevisionAsync(connectionString, definition, long.MaxValue);
+
+        var exactRetry = await journal.TransitionAsync(foundation.Lease, completedTransition);
+        Assert.Equal(long.MaxValue, exactRetry.Revision);
+        Assert.Equal(completedTransition, exactRetry.LastTransition);
+        var before = await ReadMutableRowAsync(connectionString, definition);
+
+        var exception = await Assert.ThrowsAsync<SourceIntegrationJournalException>(() =>
+            journal.TransitionAsync(
+                foundation.Lease,
+                CreateTransition(
+                    definition,
+                    foundation.Lease,
+                    SourceIntegrationState.PatchApplying,
+                    SourceIntegrationState.PatchApplied)));
+
+        Assert.Equal(
+            "The persisted source integration revision capacity is exhausted.",
+            exception.Message);
+        Assert.Null(exception.InnerException);
+        var after = await ReadMutableRowAsync(connectionString, definition);
+        AssertMutableRowsEqual(before, after);
+    }
+
     private static async Task<Foundation> CreateFoundationAsync(string connectionString)
     {
         const int maxLlmDispatches = 4;
@@ -599,6 +730,58 @@ public sealed class SqlServerSourceIntegrationJournalTests(SqlServerAgentJobStor
         command.CommandTimeout = 120;
         command.Parameters.AddRange(parameters);
         await command.ExecuteNonQueryAsync();
+    }
+
+    private static Task SetSourceRevisionAsync(
+        string connectionString,
+        SourceIntegrationDefinition definition,
+        long revision) =>
+        ExecuteAsync(
+            connectionString,
+            """
+            UPDATE agent.AgentSourceIntegrations
+            SET Revision = @Revision
+            WHERE RunAttemptId = @RunAttemptId AND SourceId = @SourceId;
+            """,
+            new SqlParameter("@Revision", SqlDbType.BigInt) { Value = revision },
+            new SqlParameter("@RunAttemptId", SqlDbType.UniqueIdentifier) { Value = definition.RunAttemptId },
+            new SqlParameter("@SourceId", SqlDbType.UniqueIdentifier) { Value = definition.SourceId });
+
+    private static async Task<object[]> ReadMutableRowAsync(
+        string connectionString,
+        SourceIntegrationDefinition definition)
+    {
+        await using var connection = new SqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT {string.Join(", ", MutableColumns.Select(column => $"[{column}]"))}
+            FROM agent.AgentSourceIntegrations
+            WHERE RunAttemptId = @RunAttemptId AND SourceId = @SourceId;
+            """;
+        command.CommandTimeout = 120;
+        command.Parameters.Add(
+            new SqlParameter("@RunAttemptId", SqlDbType.UniqueIdentifier) { Value = definition.RunAttemptId });
+        command.Parameters.Add(
+            new SqlParameter("@SourceId", SqlDbType.UniqueIdentifier) { Value = definition.SourceId });
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.True(await reader.ReadAsync(), "The source integration row was not found.");
+        var values = new object[reader.FieldCount];
+        reader.GetValues(values);
+        Assert.False(await reader.ReadAsync(), "Multiple source integration rows were found.");
+        return values;
+    }
+
+    private static void AssertMutableRowsEqual(object[] expected, object[] actual)
+    {
+        Assert.Equal(MutableColumns.Length, expected.Length);
+        Assert.Equal(expected.Length, actual.Length);
+        for (var index = 0; index < expected.Length; index++)
+        {
+            Assert.True(
+                Equals(expected[index], actual[index]),
+                $"Mutable column {MutableColumns[index]} changed after revision exhaustion.");
+        }
     }
 
     private static string Slice(string value, string startMarker, string endMarker)
