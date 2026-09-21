@@ -75,6 +75,92 @@ public sealed class LocalDeveloperSessionStepStoreTests
             test.Store.CompleteStepAsync(test.Identity.Lease, drifted));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task DurableText_RejectsMalformedUtf16BeforeJournalMutation(int field)
+    {
+        var test = await CreateMaterializedAsync();
+        var malformed = new string((char)0xd800, 1);
+        var replacementHash = DeveloperSessionStepPayloadLimits.ComputeSha256("\uFFFD");
+
+        if (field == 0)
+        {
+            var malformedStep = CreateStep(test.Identity, 1, malformed) with
+            {
+                PromptHash = replacementHash
+            };
+            await Assert.ThrowsAsync<DeveloperSessionStepIntegrityException>(() =>
+                test.Store.PrepareStepAsync(test.Identity.Lease, malformedStep));
+            Assert.Empty(await test.Store.GetStepsAsync(
+                test.Identity.Lease,
+                test.Identity.Definition.SessionId,
+                test.Identity.Definition.SessionGeneration));
+            return;
+        }
+
+        await test.Store.PrepareStepAsync(test.Identity.Lease, CreateStep(test.Identity, 1, "prompt"));
+        var completion = CreateCompletion(
+            test.Identity,
+            1,
+            nameof(GetDiffAction),
+            actionCounted: false);
+        completion = field switch
+        {
+            1 => completion with { ActionType = malformed },
+            2 => completion with { ActionPayload = malformed, ActionHash = replacementHash },
+            3 => completion with { ObservationPayload = malformed, ObservationHash = replacementHash },
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
+
+        await Assert.ThrowsAsync<DeveloperSessionStepIntegrityException>(() =>
+            test.Store.CompleteStepAsync(test.Identity.Lease, completion));
+        var prepared = Assert.Single(await test.Store.GetStepsAsync(
+            test.Identity.Lease,
+            test.Identity.Definition.SessionId,
+            test.Identity.Definition.SessionGeneration));
+        Assert.Equal(DeveloperSessionStepState.Prepared, prepared.State);
+        Assert.Null(prepared.Completion);
+    }
+
+    [Fact]
+    public async Task DurableText_AcceptsReplacementCharacterAndValidSurrogatePairs()
+    {
+        var test = await CreateMaterializedAsync();
+        var validText = "replacement-\uFFFD-astral-\U0001F600";
+        await test.Store.PrepareStepAsync(
+            test.Identity.Lease,
+            CreateStep(test.Identity, 1, validText));
+        var completion = CreateCompletion(
+            test.Identity,
+            1,
+            "action-\U0001F600",
+            actionCounted: false) with
+        {
+            ActionPayload = validText,
+            ActionHash = DeveloperSessionStepPayloadLimits.ComputeSha256(validText),
+            ObservationPayload = validText,
+            ObservationHash = DeveloperSessionStepPayloadLimits.ComputeSha256(validText)
+        };
+
+        var accepted = await test.Store.CompleteStepAsync(test.Identity.Lease, completion);
+
+        Assert.Equal(completion, accepted.Completion);
+    }
+
+    [Theory]
+    [InlineData(0xd800)]
+    [InlineData(0xdc00)]
+    public void DurableTextValidator_RejectsLoneSurrogates(int codeUnit)
+    {
+        var malformed = new string((char)codeUnit, 1);
+
+        Assert.Throws<DeveloperSessionStepIntegrityException>(() =>
+            DeveloperSessionStepPayloadLimits.ValidateWellFormedUtf16(malformed, "payload"));
+    }
+
     [Fact]
     public async Task Takeover_AllowsHigherFenceAndRejectsStaleOwner()
     {

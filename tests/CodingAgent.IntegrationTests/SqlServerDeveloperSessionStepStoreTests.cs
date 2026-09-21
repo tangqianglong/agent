@@ -214,6 +214,48 @@ public sealed class SqlServerDeveloperSessionStepStoreTests(SqlServerAgentJobSto
             store.PrepareStepAsync(lease, definition));
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public async Task DurableText_RejectsMalformedUtf16BeforeOpeningSqlConnection(int field)
+    {
+        var store = new SqlServerDeveloperSessionStepStore(
+            "Server=localhost,1;Database=unused;User Id=unused;Password=unused;Connect Timeout=1");
+        var lease = CreateLease(Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var malformed = new string((char)0xd800, 1);
+        var replacementHash = DeveloperSessionStepPayloadLimits.ComputeSha256("\uFFFD");
+        var step = new DeveloperSessionStepDefinition
+        {
+            SessionId = Guid.NewGuid(),
+            SessionGeneration = Guid.NewGuid(),
+            RoundNo = 1,
+            SchemaVersion = DeveloperSessionStepPayloadLimits.CurrentSchemaVersion,
+            PromptPayload = field == 0 ? malformed : "prompt",
+            PromptHash = field == 0 ? replacementHash : Hash("prompt")
+        };
+
+        if (field == 0)
+        {
+            await Assert.ThrowsAsync<DeveloperSessionStepIntegrityException>(() =>
+                store.PrepareStepAsync(lease, step));
+            return;
+        }
+
+        var completion = CreateCompletion(step, nameof(GetDiffAction), "action", actionCounted: false);
+        completion = field switch
+        {
+            1 => completion with { ActionType = malformed },
+            2 => completion with { ActionPayload = malformed, ActionHash = replacementHash },
+            3 => completion with { ObservationPayload = malformed, ObservationHash = replacementHash },
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
+
+        await Assert.ThrowsAsync<DeveloperSessionStepIntegrityException>(() =>
+            store.CompleteStepAsync(lease, completion));
+    }
+
     [Fact]
     public void CompletionProgress_AcceptsUncountedGetDiffAndRejectsCountedGetDiff()
     {

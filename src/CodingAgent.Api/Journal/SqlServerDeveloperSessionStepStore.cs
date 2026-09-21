@@ -885,6 +885,9 @@ public sealed class SqlServerDeveloperSessionStepStore(string connectionString)
         ArgumentException.ThrowIfNullOrWhiteSpace(completion.ActionType);
         if (completion.ActionType.Length > DeveloperSessionStepPayloadLimits.MaximumActionTypeCharacters)
             throw new DeveloperSessionStepIntegrityException("Developer action type exceeds the durable limit.");
+        DeveloperSessionStepPayloadLimits.ValidateWellFormedUtf16(
+            completion.ActionType,
+            nameof(completion.ActionType));
         ValidatePayload(
             completion.ActionPayload,
             completion.ActionHash,
@@ -978,6 +981,7 @@ public sealed class SqlServerDeveloperSessionStepStore(string connectionString)
         if (payload.Length > maximumCharacters)
             throw new DeveloperSessionStepIntegrityException(
                 $"{name} exceeds the durable payload limit of {maximumCharacters} characters.");
+        DeveloperSessionStepPayloadLimits.ValidateWellFormedUtf16(payload, name);
         ValidateHash(expectedHash, name + "Hash");
         var actualHash = DeveloperSessionStepPayloadLimits.ComputeSha256(payload);
         if (!string.Equals(actualHash, expectedHash, StringComparison.Ordinal))

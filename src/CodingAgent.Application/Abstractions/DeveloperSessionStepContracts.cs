@@ -21,6 +21,24 @@ public static class DeveloperSessionStepPayloadLimits
     public const int MaximumActionTypeCharacters = 128;
     public const short CurrentSchemaVersion = 1;
 
+    public static void ValidateWellFormedUtf16(string value, string name)
+    {
+        ArgumentNullException.ThrowIfNull(value);
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+
+        for (var index = 0; index < value.Length; index++)
+        {
+            var character = value[index];
+            if (!char.IsSurrogate(character)) continue;
+            if (!char.IsHighSurrogate(character) ||
+                index + 1 >= value.Length ||
+                !char.IsLowSurrogate(value[index + 1]))
+                throw new DeveloperSessionStepIntegrityException(
+                    $"{name} contains malformed UTF-16.");
+            index++;
+        }
+    }
+
     public static string ComputeSha256(string value)
     {
         ArgumentNullException.ThrowIfNull(value);
