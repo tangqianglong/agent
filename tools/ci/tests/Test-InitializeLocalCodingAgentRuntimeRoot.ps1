@@ -9,6 +9,7 @@ $script:CallerSid = 'S-1-5-21-111-222-333-1001'
 $script:SystemSid = 'S-1-5-18'
 $script:AdministratorsSid = 'S-1-5-32-544'
 $script:ProductionScript = Join-Path (Split-Path -Path $PSScriptRoot -Parent) 'Initialize-LocalCodingAgentRuntimeRoot.ps1'
+$script:ValidationScript = Join-Path (Split-Path -Path $PSScriptRoot -Parent) 'Test-LocalCodingAgentRuntimeRoot.ps1'
 
 function Assert-Equal($Expected, $Actual, [string]$Reason) {
     if ($Expected -cne $Actual) { throw "$Reason expected=[$Expected] actual=[$Actual]" }
@@ -198,6 +199,19 @@ function Invoke-ExpectedFailure([string]$Expected, [bool]$Elevated = $true, [boo
 }
 
 . $script:ProductionScript
+. $script:ValidationScript
+
+function Invoke-ValidationCore {
+    return Invoke-LocalCodingAgentRuntimeRootValidationCore -Api (New-FakeApi)
+}
+function Invoke-ValidationExpectedFailure([string]$Expected) {
+    $message = $null
+    try { Invoke-ValidationCore | Out-Null }
+    catch { $message = [string]$_.Exception.Message }
+    Assert-Equal $Expected $message 'fixed validation failure'
+    Assert-False ($message -match 'fixture') 'validation provider detail leaked'
+}
+
 $results = New-Object 'Collections.Generic.List[object]'
 function Run-Test([string]$Name, [scriptblock]$Body) {
     try {
@@ -440,6 +454,78 @@ Run-Test 'production source never launches UAC or deletes paths' {
     Assert-True ($source.IndexOf("`$script:Roles = @('disks', 'vm', 'media', 'state')", [StringComparison]::Ordinal) -ge 0) 'fixed roles missing'
 }
 
+Run-Test 'read-only validator accepts only the exact private empty layout' {
+    Reset-Case
+    Add-PrivateLayout
+    $receipt = Invoke-ValidationCore
+    Assert-Equal 'coding-agent-local-runtime-root-validation/v1' $receipt.schema 'validation schema'
+    Assert-Equal 'valid' $receipt.status 'validation status'
+    Assert-Equal $script:Root $receipt.root 'validation root'
+    Assert-Equal 4 $receipt.emptyRoleCount 'empty role count'
+    Assert-Equal 3 $receipt.trustedPrincipalCount 'trusted count'
+    Assert-False $receipt.mutationAttempted 'validation mutation receipt'
+    Assert-NoMutations 'read-only validation'
+}
+Run-Test 'read-only validator rejects an absent root without mutation' {
+    Reset-Case
+    Invoke-ValidationExpectedFailure 'runtime-private-layout-invalid'
+    Assert-NoMutations 'absent validation root'
+}
+Run-Test 'read-only validator rejects the inherited recoverable root without mutation' {
+    Reset-Case
+    Add-RecoverableRoot
+    Invoke-ValidationExpectedFailure 'runtime-private-layout-invalid'
+    Assert-NoMutations 'recoverable root is not valid'
+}
+Run-Test 'read-only validator rejects wrong private owner without mutation' {
+    Reset-Case
+    Add-PrivateLayout
+    $script:Acls[$script:Root] = New-PrivateAcl 'S-1-5-21-9-9-9-9'
+    Invoke-ValidationExpectedFailure 'runtime-private-layout-invalid'
+    Assert-NoMutations 'wrong owner validation'
+}
+Run-Test 'read-only validator rejects a foreign ACL rule without mutation' {
+    Reset-Case
+    Add-PrivateLayout
+    $script:Acls[$script:Root + '\state'].Rules +=
+        New-AclRule 'S-1-5-32-545' 1179817 'Allow' $false 0 0
+    Invoke-ValidationExpectedFailure 'runtime-private-layout-invalid'
+    Assert-NoMutations 'foreign rule validation'
+}
+Run-Test 'read-only validator rejects a nonempty role without mutation' {
+    Reset-Case
+    Add-PrivateLayout
+    $script:Children[$script:Root + '\media'] = @(New-FileItem ($script:Root + '\media\unexpected.iso'))
+    Invoke-ValidationExpectedFailure 'runtime-private-layout-invalid'
+    Assert-NoMutations 'nonempty role validation'
+}
+Run-Test 'read-only validator rejects a role reparse point without mutation' {
+    Reset-Case
+    Add-PrivateLayout
+    $script:Items[$script:Root + '\vm'] = New-DirectoryItem ($script:Root + '\vm') $true
+    Invoke-ValidationExpectedFailure 'runtime-private-layout-invalid'
+    Assert-NoMutations 'reparse role validation'
+}
+Run-Test 'read-only validator rejects an incomplete API before provider calls' {
+    Reset-Case
+    $message = $null
+    try { Invoke-LocalCodingAgentRuntimeRootValidationCore -Api @{ GetItem = {} } | Out-Null }
+    catch { $message = [string]$_.Exception.Message }
+    Assert-Equal 'runtime-read-api-invalid' $message 'read API contract'
+    Assert-Equal 0 $script:Calls.Count 'no provider calls'
+}
+Run-Test 'read-only validator sanitizes identity provider failure' {
+    Reset-Case
+    $script:Case = 'identity-query-error'
+    Invoke-ValidationExpectedFailure 'runtime-caller-identity-query-failed'
+    Assert-NoMutations 'identity validation boundary'
+}
+Run-Test 'read-only validator source has no mutation elevation or cleanup path' {
+    $source = [IO.File]::ReadAllText($script:ValidationScript)
+    Assert-False ($source -match '(?i)Start-Process|\bRunAs\b|Set-Acl|New-Item|Remove-Item|Directory\.Delete|File\.Delete') 'forbidden validator operation'
+    Assert-True ($source -match [regex]::Escape("'Initialize-LocalCodingAgentRuntimeRoot.ps1'")) 'initializer contract import missing'
+    Assert-True ($source -match 'mutationAttempted\s*=\s*\$false') 'read-only receipt missing'
+}
 $failed = @($results | Where-Object { -not $_.passed }).Count
 [Console]::OutputEncoding = New-Object Text.UTF8Encoding($false)
 [Console]::WriteLine(([ordered]@{
