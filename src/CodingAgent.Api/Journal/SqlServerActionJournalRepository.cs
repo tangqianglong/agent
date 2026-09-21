@@ -925,6 +925,8 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                 throw new ActionJournalTransitionException(
                     $"Action operation {operationId} cannot transition from {current.Status} to {transition.TargetStatus}.");
             ValidateTransitionForCurrentState(current, transition);
+            var nextEventSequence = AdvancePersistedEventSequence(
+                current.EventSequence, $"action operation {operationId}");
 
             ActionOperationHandle updated;
             await using (var update = CreateChildMutationCommand(
@@ -933,6 +935,7 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
             {
                 update.Parameters.Add(new SqlParameter("@OperationId", SqlDbType.UniqueIdentifier) { Value = operationId });
                 update.Parameters.Add(new SqlParameter("@ExpectedStatus", SqlDbType.TinyInt) { Value = (byte)current.Status });
+                update.Parameters.Add(new SqlParameter("@NextEventSequence", SqlDbType.Int) { Value = nextEventSequence });
                 AddTransitionParameters(update, transition);
                 AddWriterArtifactIdentity(update, "Dispatch", _writerArtifactIdentity);
                 try
@@ -1012,7 +1015,8 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
         string eventType,
         CancellationToken cancellationToken)
     {
-        var sequence = checked(operation.EventSequence + 1);
+        var sequence = AdvancePersistedEventSequence(
+            operation.EventSequence, $"action operation {operation.OperationId}");
         await using (var update = connection.CreateCommand())
         {
             update.Transaction = transaction;
@@ -2245,6 +2249,16 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
         return value;
     }
 
+    internal static int AdvancePersistedEventSequence(int value, string entity)
+    {
+        ValidatePersistedInt32Range(
+            value, 1, int.MaxValue, entity, nameof(ActionOperationHandle.EventSequence));
+        if (value == int.MaxValue)
+            throw new ActionJournalIntegrityException(
+                $"Persisted {entity} cannot advance {nameof(ActionOperationHandle.EventSequence)} because its capacity is exhausted.");
+        return value + 1;
+    }
+
     private static ActionJournalIntegrityException InvalidPersistedText(
         string entity,
         string field,
@@ -2563,7 +2577,7 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
             UPDATE o WITH (UPDLOCK, ROWLOCK)
             SET Status = @TargetStatus,
                 DispatchCount = CASE WHEN @TargetStatus = 1 THEN o.DispatchCount + 1 ELSE o.DispatchCount END,
-                EventSequence = o.EventSequence + 1,
+                EventSequence = @NextEventSequence,
                 ExternalIdentity = CASE WHEN @TargetStatus = 1 THEN COALESCE(@ExternalIdentity, o.ExternalIdentity) ELSE o.ExternalIdentity END,
                 DispatchWriterArtifactSchemaVersion = CASE
                     WHEN @TargetStatus = 1 THEN @DispatchWriterArtifactSchemaVersion

@@ -1921,6 +1921,25 @@ public sealed class SqlServerActionJournalTests(SqlServerAgentJobStoreDatabase d
     }
 
     [Fact]
+    public void PersistedEventSequenceAdvanceBoundary_PreservesLastValueAndRejectsExhaustionWithoutDisclosure()
+    {
+        var operationId = Guid.Parse("0aee0499-5fd8-428b-90ec-707bdf8d7622");
+        var entity = $"action operation {operationId}";
+
+        Assert.Equal(
+            int.MaxValue,
+            SqlServerActionJournalRepository.AdvancePersistedEventSequence(int.MaxValue - 1, entity));
+
+        var exception = Assert.Throws<ActionJournalIntegrityException>(() =>
+            SqlServerActionJournalRepository.AdvancePersistedEventSequence(int.MaxValue, entity));
+
+        Assert.Contains(operationId.ToString(), exception.Message, StringComparison.Ordinal);
+        Assert.Contains(nameof(ActionOperationHandle.EventSequence), exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(int.MaxValue.ToString(), exception.ToString(), StringComparison.Ordinal);
+        Assert.Null(exception.InnerException);
+    }
+
+    [Fact]
     public void PersistedRunFinalizationTextBoundary_RejectsOversizedFieldsWithoutDisclosure()
     {
         const string entity = "action operation 24b5ba9f-15f5-4d20-a1f4-dd0920bd9dd0";
@@ -2623,6 +2642,84 @@ public sealed class SqlServerActionJournalTests(SqlServerAgentJobStoreDatabase d
                 foundation.Lease,
                 operation.OperationId,
                 new ActionOperationTransition { TargetStatus = ActionOperationStatus.Dispatched }));
+    }
+
+    [SqlServerConfiguredFact]
+    public async Task EventSequenceExhaustion_RejectsTransitionBeforeMutation()
+    {
+        database.RequireAvailable();
+        var connectionString = await database.CreateDatabaseAsync(File.ReadAllText(SqlServerAgentJobStoreDatabase.FindSchemaScript()));
+        var repository = new SqlServerActionJournalRepository(connectionString, TestWriterArtifactIdentity.Identity);
+        await repository.InitializeAsync();
+        var foundation = await CreateFoundationAsync(connectionString, repository, "worker-sequence-transition", 27);
+        var operation = await PrepareOperationAsync(repository, foundation, "command/dotnet-sequence-transition");
+        await ExecuteAsync(
+            connectionString,
+            $"UPDATE agent.AgentActionOperations SET EventSequence = {int.MaxValue} WHERE OperationId = '{operation.OperationId}';");
+
+        var exception = await Assert.ThrowsAsync<ActionJournalIntegrityException>(() =>
+            repository.TransitionActionOperationAsync(
+                foundation.Lease,
+                operation.OperationId,
+                new ActionOperationTransition { TargetStatus = ActionOperationStatus.Dispatched }));
+
+        Assert.Contains(operation.OperationId.ToString(), exception.Message, StringComparison.Ordinal);
+        Assert.Contains(nameof(ActionOperationHandle.EventSequence), exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(int.MaxValue.ToString(), exception.ToString(), StringComparison.Ordinal);
+        Assert.Null(exception.InnerException);
+        Assert.Equal((int)ActionOperationStatus.Prepared, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT CONVERT(int, Status) FROM agent.AgentActionOperations WHERE OperationId = '{operation.OperationId}';"));
+        Assert.Equal(0, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT DispatchCount FROM agent.AgentActionOperations WHERE OperationId = '{operation.OperationId}';"));
+        Assert.Equal(int.MaxValue, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT EventSequence FROM agent.AgentActionOperations WHERE OperationId = '{operation.OperationId}';"));
+        Assert.Equal(1, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT COUNT(*) FROM agent.AgentActionOperationEvents WHERE OperationId = '{operation.OperationId}';"));
+        Assert.Equal(0, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT COUNT(*) FROM agent.AgentActionOperations WHERE OperationId = '{operation.OperationId}' AND DispatchWriterArtifactSha256 IS NOT NULL;"));
+    }
+
+    [SqlServerConfiguredFact]
+    public async Task EventSequenceExhaustion_RejectsFinalizationBeforeMutation()
+    {
+        database.RequireAvailable();
+        var connectionString = await database.CreateDatabaseAsync(File.ReadAllText(SqlServerAgentJobStoreDatabase.FindSchemaScript()));
+        var repository = new SqlServerActionJournalRepository(connectionString, TestWriterArtifactIdentity.Identity);
+        await repository.InitializeAsync();
+        var foundation = await CreateFoundationAsync(connectionString, repository, "worker-sequence-finalization", 28);
+        var operation = await PrepareOperationAsync(repository, foundation, "command/dotnet-sequence-finalization");
+        await repository.BeginRunAttemptFinalizationAsync(
+            foundation.Lease,
+            foundation.RunAttemptId,
+            new RunAttemptFinalization(RunAttemptStatus.Failed));
+        await ExecuteAsync(
+            connectionString,
+            $"UPDATE agent.AgentActionOperations SET EventSequence = {int.MaxValue} WHERE OperationId = '{operation.OperationId}';");
+
+        var exception = await Assert.ThrowsAsync<ActionJournalIntegrityException>(() =>
+            repository.ConvergeRunAttemptActionsAsync(foundation.Lease, foundation.RunAttemptId));
+
+        Assert.Contains(operation.OperationId.ToString(), exception.Message, StringComparison.Ordinal);
+        Assert.Contains(nameof(ActionOperationHandle.EventSequence), exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(int.MaxValue.ToString(), exception.ToString(), StringComparison.Ordinal);
+        Assert.Null(exception.InnerException);
+        Assert.Equal((int)ActionOperationStatus.Prepared, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT CONVERT(int, Status) FROM agent.AgentActionOperations WHERE OperationId = '{operation.OperationId}';"));
+        Assert.Equal(int.MaxValue, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT EventSequence FROM agent.AgentActionOperations WHERE OperationId = '{operation.OperationId}';"));
+        Assert.Equal(1, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT COUNT(*) FROM agent.AgentActionOperationEvents WHERE OperationId = '{operation.OperationId}';"));
+        Assert.Equal((int)RunAttemptStatus.Running, await ScalarAsync<int>(
+            connectionString,
+            $"SELECT CONVERT(int, Status) FROM agent.AgentRunAttempts WHERE RunAttemptId = '{foundation.RunAttemptId}';"));
     }
 
     [SqlServerConfiguredFact]
