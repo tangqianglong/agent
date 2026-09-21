@@ -26,9 +26,9 @@ public sealed partial class DurableAgentJobManagerTests
     public static IEnumerable<object[]> RunTraceHealthyCases()
     {
         foreach (var sampling in new[] { "healthy", "none", "no-listener" })
-        foreach (var outcome in new[] { "success", "failure", "cancel", "manual" })
-        foreach (var journaled in new[] { false, true })
-            yield return [sampling, outcome, journaled];
+            foreach (var outcome in new[] { "success", "failure", "cancel", "manual" })
+                foreach (var journaled in new[] { false, true })
+                    yield return [sampling, outcome, journaled];
     }
 
     [Theory]
@@ -39,10 +39,10 @@ public sealed partial class DurableAgentJobManagerTests
     public static IEnumerable<object[]> RunTraceFaultCases()
     {
         foreach (var boundary in new[] { "sample", "current-enter", "started", "stopped", "current-exit", "start-stop", "stop-exit" })
-        foreach (var fault in new[] { "io", "oce" })
-        foreach (var outcome in new[] { "success", "failure", "cancel", "manual" })
-        foreach (var journaled in new[] { false, true })
-            yield return [boundary, fault, outcome, journaled];
+            foreach (var fault in new[] { "io", "oce" })
+                foreach (var outcome in new[] { "success", "failure", "cancel", "manual" })
+                    foreach (var journaled in new[] { false, true })
+                        yield return [boundary, fault, outcome, journaled];
     }
 
     [Theory]
@@ -50,13 +50,33 @@ public sealed partial class DurableAgentJobManagerTests
     public Task RunTracing_PublicWorkerSettlesDespiteTraceFailure(string boundary, string fault, string outcome, bool journaled) =>
         AssertRunTraceAsync(boundary, fault, outcome, journaled);
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RunTracing_SourceRevisionExhaustionRequiresManualRecovery(bool journaled) =>
+        AssertRunTraceAsync("healthy", "io", "source-revision-exhausted", journaled);
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public Task RunTracing_GenericSourceJournalFailureRemainsOrdinaryFailure(bool journaled) =>
+        AssertRunTraceAsync("healthy", "io", "source-journal-transient", journaled);
+
     private async Task AssertRunTraceAsync(string boundary, string fault, string outcome, bool journaled)
     {
         using var parent = new Activity("run-trace-test-parent").Start();
         using var probe = new RunTraceProbe(boundary, fault, parent);
-        var failure = outcome == "manual"
-            ? (Exception)new CommandProcessOutcomeIndeterminateException("Original run process uncertainty.")
-            : new InvalidOperationException("Original run execution failure.");
+        var manualRecovery = outcome is "manual" or "source-revision-exhausted";
+        var failure = outcome switch
+        {
+            "manual" => new CommandProcessOutcomeIndeterminateException("Original run process uncertainty."),
+            "source-revision-exhausted" => new InvalidOperationException(
+                "Provider wrapper text must not escape.",
+                new AggregateException(new SourceIntegrationRevisionExhaustedException())),
+            "source-journal-transient" => new SourceIntegrationJournalException(
+                "Transient source journal failure."),
+            _ => new InvalidOperationException("Original run execution failure.")
+        };
         var orchestrator = new RunTraceOrchestrator(outcome, failure);
         var store = new InMemoryDurableLeaseStore();
         var journal = journaled ? new RecordingApprovalJournalRepository() : null;
@@ -65,9 +85,13 @@ public sealed partial class DurableAgentJobManagerTests
         using var manager = new AgentJobManager(services.GetRequiredService<IServiceScopeFactory>(), store, probe,
             new AgentJobOptions
             {
-                MaxConcurrentJobs = 1, MaxQueueDepth = 1, MaxEventsPerJob = 100,
-                LeaseDurationSeconds = 10, LeaseHeartbeatSeconds = 1,
-                DurablePollIntervalMilliseconds = 10, ShutdownDrainSeconds = 0,
+                MaxConcurrentJobs = 1,
+                MaxQueueDepth = 1,
+                MaxEventsPerJob = 100,
+                LeaseDurationSeconds = 10,
+                LeaseHeartbeatSeconds = 1,
+                DurablePollIntervalMilliseconds = 10,
+                ShutdownDrainSeconds = 0,
                 WorkerId = "run-trace-node"
             }, workerExecutionAdmissionGate: TestAdmissionGates.OpenWorker,
             submissionAdmissionGate: TestAdmissionGates.OpenSubmission,
@@ -103,20 +127,38 @@ public sealed partial class DurableAgentJobManagerTests
             Assert.Equal(outcome == "cancel", terminal.Job.CancellationRequested);
             var eventType = outcome switch
             {
-                "success" => "job.completed", "cancel" => "job.cancelled",
-                "manual" => "job.manual-recovery-required", _ => "job.failed"
+                "success" => "job.completed",
+                "cancel" => "job.cancelled",
+                "manual" or "source-revision-exhausted" => "job.manual-recovery-required",
+                _ => "job.failed"
             };
-            Assert.Single(terminal.Events, e => e.Progress.EventType == eventType);
+            var terminalEvent = Assert.Single(terminal.Events, e => e.Progress.EventType == eventType);
             Assert.DoesNotContain(terminal.Events, e => e.Progress.EventType is
                 "job.source-lease-recovery-scheduled" or "job.awaiting-approval");
-            if (outcome is "failure" or "manual")
+            if (outcome is "failure" or "manual" or "source-revision-exhausted" or "source-journal-transient")
             {
-                var message = outcome == "manual"
-                    ? "ManualRecovery required; automatic replay is blocked. " + failure.Message : failure.Message;
+                var message = outcome switch
+                {
+                    "manual" => "ManualRecovery required; automatic replay is blocked. " + failure.Message,
+                    "source-revision-exhausted" =>
+                        "ManualRecovery required; automatic replay is blocked. " +
+                        SourceIntegrationRevisionExhaustedException.PublicMessage,
+                    _ => failure.Message
+                };
+                var failureCode = outcome == "source-revision-exhausted"
+                    ? SourceIntegrationRevisionExhaustedException.FailureCode
+                    : null;
                 Assert.Equal(message, terminal.Job.FailureReason);
                 Assert.Equal(message, terminal.Job.Result?.FailureReason);
+                Assert.Equal(failureCode, terminal.Job.FailureCode);
+                Assert.Equal(failureCode, terminal.Job.Result?.FailureCode);
+                Assert.Equal(failureCode, terminalEvent.Progress.FailureCode);
+                Assert.Null(terminal.Job.RetryAfterSeconds);
+                Assert.Null(terminal.Job.Result?.RetryAfterSeconds);
+                Assert.Null(terminalEvent.Progress.RetryAfterSeconds);
                 Assert.Same(failure, Assert.Single(probe.Errors));
                 Assert.DoesNotContain("Injected", terminal.Job.FailureReason);
+                Assert.DoesNotContain("Provider wrapper", terminal.Job.FailureReason);
             }
             else
             {
@@ -132,13 +174,15 @@ public sealed partial class DurableAgentJobManagerTests
             {
                 var runStatus = outcome switch
                 {
-                    "success" => RunAttemptStatus.Succeeded, "cancel" => RunAttemptStatus.Cancelled,
-                    "manual" => RunAttemptStatus.ManualRecovery, _ => RunAttemptStatus.Failed
+                    "success" => RunAttemptStatus.Succeeded,
+                    "cancel" => RunAttemptStatus.Cancelled,
+                    "manual" or "source-revision-exhausted" => RunAttemptStatus.ManualRecovery,
+                    _ => RunAttemptStatus.Failed
                 };
                 Assert.Equal(runStatus, journal.Status);
                 Assert.Equal(runStatus, journal.FinalizationTarget);
-                Assert.Equal(outcome == "manual" ? 0 : 1, workspaces.FinalizationCalls);
-                Assert.Equal(outcome == "manual" ? 1 : 0, workspaces.QuarantineCalls);
+                Assert.Equal(manualRecovery ? 0 : 1, workspaces.FinalizationCalls);
+                Assert.Equal(manualRecovery ? 1 : 0, workspaces.QuarantineCalls);
                 Assert.NotNull(orchestrator.Context);
                 Assert.True(orchestrator.Context.DeferWorkspaceCleanupToHost);
             }
@@ -173,7 +217,7 @@ public sealed partial class DurableAgentJobManagerTests
         Assert.Equal(expectedStatus, (await reloaded.GetAsync(jobId, CancellationToken.None))?.Status);
         if (nextId is not null)
             Assert.Equal(AgentJobStatus.Succeeded, (await reloaded.GetAsync(nextId.Value, CancellationToken.None))?.Status);
-        if (outcome == "manual")
+        if (manualRecovery)
             Assert.Contains("ManualRecovery", (await Assert.ThrowsAsync<InvalidOperationException>(
                 () => reloaded.RetryAsync(jobId, CancellationToken.None))).Message);
         Assert.Equal(journaled ? 1 : 2, orchestrator.CallCount);
@@ -210,11 +254,13 @@ public sealed partial class DurableAgentJobManagerTests
             if (call == 1)
             {
                 if (outcome == "cancel") token.ThrowIfCancellationRequested();
-                if (outcome is "failure" or "manual") throw failure;
+                if (outcome is "failure" or "manual" or "source-revision-exhausted" or "source-journal-transient")
+                    throw failure;
             }
             return new AgentRunResult
             {
-                RunId = context?.RunId ?? Guid.NewGuid(), Status = AgentRunStatus.Succeeded,
+                RunId = context?.RunId ?? Guid.NewGuid(),
+                Status = AgentRunStatus.Succeeded,
                 CompletedAt = DateTimeOffset.UtcNow
             };
         }

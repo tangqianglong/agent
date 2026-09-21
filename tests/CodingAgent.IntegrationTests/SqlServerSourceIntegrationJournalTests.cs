@@ -115,9 +115,16 @@ public sealed class SqlServerSourceIntegrationJournalTests(SqlServerAgentJobStor
             "private Task<T> ExecuteSerializableAsync<T>(");
         Assert.Contains("revision == long.MaxValue", helper, StringComparison.Ordinal);
         Assert.Contains(
-            "The persisted source integration revision capacity is exhausted.",
+            "throw new SourceIntegrationRevisionExhaustedException();",
             helper,
             StringComparison.Ordinal);
+        Assert.DoesNotContain("throw new SourceIntegrationJournalException", helper, StringComparison.Ordinal);
+        Assert.Equal(
+            "The persisted source integration revision capacity is exhausted.",
+            SourceIntegrationRevisionExhaustedException.PublicMessage);
+        Assert.Equal(
+            "source_integration_revision_exhausted",
+            SourceIntegrationRevisionExhaustedException.FailureCode);
         Assert.Contains("return checked(revision + 1);", helper, StringComparison.Ordinal);
     }
 
@@ -554,7 +561,7 @@ public sealed class SqlServerSourceIntegrationJournalTests(SqlServerAgentJobStor
         await SetJobLeaseAsync(connectionString, exhaustedLease);
         var before = await ReadMutableRowAsync(connectionString, definition);
 
-        var exception = await Assert.ThrowsAsync<SourceIntegrationJournalException>(() =>
+        var exception = await Assert.ThrowsAsync<SourceIntegrationRevisionExhaustedException>(() =>
             journal.GetOrCreateAsync(exhaustedLease, definition));
 
         Assert.Equal(
@@ -588,7 +595,7 @@ public sealed class SqlServerSourceIntegrationJournalTests(SqlServerAgentJobStor
         Assert.Equal(completedTransition, exactRetry.LastTransition);
         var before = await ReadMutableRowAsync(connectionString, definition);
 
-        var exception = await Assert.ThrowsAsync<SourceIntegrationJournalException>(() =>
+        var exception = await Assert.ThrowsAsync<SourceIntegrationRevisionExhaustedException>(() =>
             journal.TransitionAsync(
                 foundation.Lease,
                 CreateTransition(

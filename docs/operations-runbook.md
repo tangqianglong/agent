@@ -1155,6 +1155,16 @@ WHERE RunAttemptId = @RunAttemptId;
 5. 禁止手工把状态改回 `Committed/Completed/RolledBack`，禁止复用旧 journal 重新执行。需要重新集成时，在代码所有者批准并完成证据快照后创建新的 run attempt/source generation；
 6. 若 `ManualRecovery` 未能持久化，按控制面高优先级事故处理：保持 mutation freeze，检查 SQL lease/权限/schema constraint、网络与 cancellation；不得仅凭抛出的异常宣称已隔离。
 
+#### SourceIntegration revision capacity exhausted
+
+终态事件为 `job.manual-recovery-required` 且 `FailureCode=source_integration_revision_exhausted` 时，表示该 source checkpoint 的持久 `Revision` 已达到 SQL `bigint` 上限。这是永久容量边界，不是瞬态 SQL/网络故障。
+
+1. 冻结该 Job/source generation 的自动重放与普通 retry；核对 RunAttempt 已为 `ManualRecovery`，工作区已进入 fenced quarantine，并保留 Job/Result/progress 的固定错误码和消息。
+2. 只读核对 source checkpoint 的 definition、state、revision、last lease/transition 及目标 ref/tree receipt。旧 checkpoint 必须保持原样；系统不会再消耗一个 revision 来把该 source 行改写成 `ManualRecovery`。
+3. 禁止把 `Revision` 手工重置、递减或直接改写旧 source 行，禁止复用旧 RunAttempt/source generation，也不得把 provider wrapper、连接串或 SQL 文本复制到公开错误。
+4. 完成副作用核验和事故证据保全后，由代码所有者批准新的 RunAttempt/source generation；新操作必须建立新的 deterministic definition/checkpoint。若同一逻辑身份不能安全创建新 checkpoint，继续保持隔离并升级控制面事故。
+5. 监控固定低基数 code 的首次出现即告警；容量达到 `long.MaxValue` 通常意味着数据损坏、异常写放大或不受控迁移，应审计 revision 增长来源，而不是恢复自动重试。
+
 ### 6.6 Detached HEAD durable commit admission failure
 
 告警或失败消息包含 `does not publish from detached HEAD` 时，表示 workspace checkpoint 捕获到 detached HEAD。该失败发生在正式源码 patch、SourceIntegration journal、commit object 与 reference CAS 之前；它不是已发布/未发布结果不明，也不应被手工改写为成功。

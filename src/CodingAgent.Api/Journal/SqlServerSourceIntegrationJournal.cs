@@ -390,8 +390,7 @@ public sealed class SqlServerSourceIntegrationJournal(string connectionString) :
     {
         if (revision == long.MaxValue)
         {
-            throw new SourceIntegrationJournalException(
-                "The persisted source integration revision capacity is exhausted.");
+            throw new SourceIntegrationRevisionExhaustedException();
         }
 
         return checked(revision + 1);

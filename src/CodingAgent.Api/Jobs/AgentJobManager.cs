@@ -5670,10 +5670,12 @@ public sealed class AgentJobManager : BackgroundService
         CancellationToken cancellationToken)
     {
         var failure = exception;
-        var requiresManualRecovery = manualRecovery || state.Job.Attempt <= 0;
+        var projectedRevisionExhaustion = FindSourceIntegrationRevisionExhaustion(exception);
+        var requiresManualRecovery =
+            manualRecovery || projectedRevisionExhaustion is not null || state.Job.Attempt <= 0;
         var durableExecutionContext = executionContext;
         RunAttemptHandle? terminalRun = null;
-        var projectedOverload = !requiresManualRecovery
+        var projectedOverload = !requiresManualRecovery && projectedRevisionExhaustion is null
             ? exception as AgentPromptMemoryAdmissionRejectedException
             : null;
         if (_usesDurableRunIdentity && state.Job.Attempt > 0)
@@ -5696,9 +5698,15 @@ public sealed class AgentJobManager : BackgroundService
                         RunId = durableExecutionContext.RunId,
                         ConversationId = state.Job.Request.ConversationId ?? Guid.Empty,
                         Status = AgentRunStatus.Failed,
-                        FailureReason = projectedOverload?.PublicMessage ?? failure.Message,
-                        FailureCode = projectedOverload?.FailureCode,
-                        RetryAfterSeconds = projectedOverload?.RetryAfterSeconds,
+                        FailureReason = projectedRevisionExhaustion is not null
+                            ? SourceIntegrationRevisionExhaustedException.PublicMessage
+                            : projectedOverload?.PublicMessage ?? failure.Message,
+                        FailureCode = projectedRevisionExhaustion is not null
+                            ? SourceIntegrationRevisionExhaustedException.FailureCode
+                            : projectedOverload?.FailureCode,
+                        RetryAfterSeconds = projectedRevisionExhaustion is not null
+                            ? null
+                            : projectedOverload?.RetryAfterSeconds,
                         CompletedAt = null
                     };
                     state.Job.Status = AgentJobStatus.Running;
@@ -5762,12 +5770,22 @@ public sealed class AgentJobManager : BackgroundService
         // Diagnostic failures must not strand terminal job publication after finalization.
         TryLog(() => _logger.LogError(failure, "Background agent job {JobId} failed", state.Job.JobId));
         var completedAt = DateTimeOffset.UtcNow;
-        projectedOverload = !requiresManualRecovery
+        projectedRevisionExhaustion = FindSourceIntegrationRevisionExhaustion(failure);
+        projectedOverload = !requiresManualRecovery && projectedRevisionExhaustion is null
             ? exception as AgentPromptMemoryAdmissionRejectedException
             : null;
-        var message = requiresManualRecovery
-            ? "ManualRecovery required; automatic replay is blocked. " + failure.Message
-            : projectedOverload?.PublicMessage ?? failure.Message;
+        var projectedFailureCode = projectedRevisionExhaustion is not null
+            ? SourceIntegrationRevisionExhaustedException.FailureCode
+            : projectedOverload?.FailureCode;
+        var projectedRetryAfterSeconds = projectedRevisionExhaustion is not null
+            ? null
+            : projectedOverload?.RetryAfterSeconds;
+        var message = projectedRevisionExhaustion is not null
+            ? "ManualRecovery required; automatic replay is blocked. " +
+              SourceIntegrationRevisionExhaustedException.PublicMessage
+            : requiresManualRecovery
+                ? "ManualRecovery required; automatic replay is blocked. " + failure.Message
+                : projectedOverload?.PublicMessage ?? failure.Message;
         lock (state.SyncRoot)
         {
             var failedResult = new AgentRunResult
@@ -5776,8 +5794,8 @@ public sealed class AgentJobManager : BackgroundService
                 ConversationId = state.Job.Request.ConversationId ?? Guid.Empty,
                 Status = AgentRunStatus.Failed,
                 FailureReason = message,
-                FailureCode = projectedOverload?.FailureCode,
-                RetryAfterSeconds = projectedOverload?.RetryAfterSeconds,
+                FailureCode = projectedFailureCode,
+                RetryAfterSeconds = projectedRetryAfterSeconds,
                 CompletedAt = completedAt
             };
             state.Job.Status = AgentJobStatus.Failed;
@@ -5786,8 +5804,8 @@ public sealed class AgentJobManager : BackgroundService
             state.Job.WaitState = null;
             state.Job.CompletedAt = completedAt;
             state.Job.FailureReason = message;
-            state.Job.FailureCode = projectedOverload?.FailureCode;
-            state.Job.RetryAfterSeconds = projectedOverload?.RetryAfterSeconds;
+            state.Job.FailureCode = projectedFailureCode;
+            state.Job.RetryAfterSeconds = projectedRetryAfterSeconds;
             state.Job.CurrentMessage = message;
             state.Job.Result = failedResult;
         }
@@ -5799,8 +5817,8 @@ public sealed class AgentJobManager : BackgroundService
             Status = AgentRunStatus.Failed,
             EventType = requiresManualRecovery ? ManualRecoveryEventType : "job.failed",
             Message = message,
-            FailureCode = projectedOverload?.FailureCode,
-            RetryAfterSeconds = projectedOverload?.RetryAfterSeconds
+            FailureCode = projectedFailureCode,
+            RetryAfterSeconds = projectedRetryAfterSeconds
         };
         if (durableExecutionContext is null || terminalRun is null)
             await AppendProgressAsync(state, progress, cancellationToken);
@@ -5896,6 +5914,33 @@ public sealed class AgentJobManager : BackgroundService
         string.Equals(eventType, ManualRecoveryEventType, StringComparison.Ordinal) ||
         string.Equals(eventType, ApprovalManualRecoveryEventType, StringComparison.Ordinal);
 
+    private static SourceIntegrationRevisionExhaustedException? FindSourceIntegrationRevisionExhaustion(
+        Exception exception)
+    {
+        var pending = new Stack<Exception>();
+        var visited = new HashSet<Exception>(ReferenceEqualityComparer.Instance);
+        visited.Add(exception);
+        pending.Push(exception);
+        while (pending.TryPop(out var current))
+        {
+            if (current is SourceIntegrationRevisionExhaustedException exhausted)
+                return exhausted;
+
+            if (current is AggregateException aggregate)
+            {
+                foreach (var inner in aggregate.InnerExceptions)
+                {
+                    if (visited.Add(inner)) pending.Push(inner);
+                }
+            }
+            else if (current.InnerException is { } inner && visited.Add(inner))
+            {
+                pending.Push(inner);
+            }
+        }
+        return null;
+    }
+
     private static bool RequiresManualRecovery(Exception exception)
     {
         var pending = new Stack<Exception>();
@@ -5909,6 +5954,7 @@ public sealed class AgentJobManager : BackgroundService
             if (current is DurableCommandApprovalRejectedException) continue;
             if (current is ActionJournalDeterminismException or ActionJournalIntegrityException
                 or ActionJournalVersionIncompatibilityException or DurableOperationException
+                or SourceIntegrationRevisionExhaustedException
                 or CommandProcessOutcomeIndeterminateException or WorkspaceCheckpointException
                 or WorkspaceIntegrityException or ActionJournalUnknownDispatchException
                 or ActionJournalTransitionException)

@@ -128,8 +128,13 @@ public sealed class SourceIntegrationConcurrencyException(string message, Except
 public sealed class SourceIntegrationTransitionException(string message, Exception? innerException = null)
     : SourceIntegrationJournalException(message, innerException);
 
-
-
+public sealed class SourceIntegrationRevisionExhaustedException(Exception? innerException = null)
+    : SourceIntegrationJournalException(PublicMessage, innerException)
+{
+    public const string FailureCode = "source_integration_revision_exhausted";
+    public const string PublicMessage =
+        "The persisted source integration revision capacity is exhausted.";
+}
 
 public sealed class SourceIntegrationManualRecoveryException(string message, Exception? innerException = null)
     : DurableOperationException(message, innerException);
