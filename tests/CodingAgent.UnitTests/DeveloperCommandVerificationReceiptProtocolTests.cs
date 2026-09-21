@@ -178,6 +178,33 @@ public sealed class DeveloperCommandVerificationReceiptProtocolTests
             receipt, "build", SessionIdentity, operation, command, WorkspaceSnapshot));
     }
 
+    [Theory]
+    [InlineData(nameof(CommandResult.FileName), "e9494e1d32feb8ad44ec1a125e9d5a35b59c5b50ef5a0b5589e91f1e29db4d1a")]
+    [InlineData(nameof(CommandResult.Arguments), "177e0e0f3f84fcfd132526de6721c71aeb4396b1c549fd8d71403c7ad30dab60")]
+    [InlineData(nameof(CommandResult.StandardOutput), "e6eb408f1a80706f45d199217a294ce07392a169dc63ead1591a2132b445348b")]
+    [InlineData(nameof(CommandResult.StandardError), "5eab92834647c5633408dec7fe635c74c929ee79c5a6b7345b1e45dc870195ea")]
+    public void CreateAndMatches_RejectMalformedUtf16InsteadOfCollidingWithReplacement(
+        string field,
+        string replacementBinding)
+    {
+        var operation = CreateOperation("build");
+        var command = CreateCommand("build", string.Empty, string.Empty);
+        SetCommandText(command, field, "\uFFFD");
+
+        var receipt = DeveloperCommandVerificationReceiptProtocol.Create(
+            "build", SessionIdentity, operation, command, WorkspaceSnapshot);
+
+        Assert.Equal(replacementBinding, receipt.BindingSha256);
+        Assert.True(DeveloperCommandVerificationReceiptProtocol.Matches(
+            receipt, "build", SessionIdentity, operation, command, WorkspaceSnapshot));
+
+        SetCommandText(command, field, "\uD800");
+        Assert.Throws<ArgumentException>(() => DeveloperCommandVerificationReceiptProtocol.Create(
+            "build", SessionIdentity, operation, command, WorkspaceSnapshot));
+        Assert.False(DeveloperCommandVerificationReceiptProtocol.Matches(
+            receipt, "build", SessionIdentity, operation, command, WorkspaceSnapshot));
+    }
+
     [Fact]
     public void LegacyReceiptJson_RemainsFrozenAndContainsNoSnapshotOrRawCommandData()
     {
@@ -341,6 +368,27 @@ public sealed class DeveloperCommandVerificationReceiptProtocolTests
             "developer-session/test",
             WorkspaceId,
             WorkspaceGeneration);
+
+    private static void SetCommandText(CommandResult command, string field, string value)
+    {
+        switch (field)
+        {
+            case nameof(CommandResult.FileName):
+                command.FileName = value;
+                break;
+            case nameof(CommandResult.Arguments):
+                command.Arguments = value;
+                break;
+            case nameof(CommandResult.StandardOutput):
+                command.StandardOutput = value;
+                break;
+            case nameof(CommandResult.StandardError):
+                command.StandardError = value;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(field), field, null);
+        }
+    }
 
     private static CommandResult CreateCommand(
         string arguments,

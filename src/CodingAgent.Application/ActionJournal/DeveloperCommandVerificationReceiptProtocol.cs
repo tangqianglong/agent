@@ -12,6 +12,8 @@ namespace CodingAgent.Application.ActionJournal;
 /// </summary>
 public static class DeveloperCommandVerificationReceiptProtocol
 {
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
+
     public const short LegacySchemaVersion = 1;
     public const short CurrentSchemaVersion = 2;
     public const short AuthenticatedSchemaVersion = 3;
@@ -382,6 +384,15 @@ public static class DeveloperCommandVerificationReceiptProtocol
                 "Developer command verification requires non-null command text fields.",
                 nameof(command));
         }
+        if (!IsWellFormedUtf16(command.FileName) ||
+            !IsWellFormedUtf16(command.Arguments) ||
+            !IsWellFormedUtf16(command.StandardOutput) ||
+            !IsWellFormedUtf16(command.StandardError))
+        {
+            throw new ArgumentException(
+                "Developer command verification requires well-formed UTF-16 command text fields.",
+                nameof(command));
+        }
     }
 
     private static void ValidateWorkspaceSnapshot(string workspaceSnapshotSha256)
@@ -437,8 +448,23 @@ public static class DeveloperCommandVerificationReceiptProtocol
         return normalized;
     }
 
+    private static bool IsWellFormedUtf16(string value)
+    {
+        for (var index = 0; index < value.Length; index++)
+        {
+            var character = value[index];
+            if (!char.IsSurrogate(character)) continue;
+            if (!char.IsHighSurrogate(character) ||
+                index + 1 >= value.Length ||
+                !char.IsLowSurrogate(value[index + 1]))
+                return false;
+            index++;
+        }
+        return true;
+    }
+
     private static string ComputeTextSha256(string value) =>
-        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value)))
+        Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(value)))
             .ToLowerInvariant();
 
     private static bool FixedTimeSha256Equals(string left, string right) =>
