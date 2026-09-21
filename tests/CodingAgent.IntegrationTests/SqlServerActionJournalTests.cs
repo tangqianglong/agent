@@ -1883,6 +1883,43 @@ public sealed class SqlServerActionJournalTests(SqlServerAgentJobStoreDatabase d
         }
     }
 
+    [Theory]
+    [InlineData(-1, 0, 1, "DispatchCount")]
+    [InlineData(2, 0, 1, "DispatchCount")]
+    [InlineData(0, 1, int.MaxValue, "EventSequence")]
+    public void PersistedActionCounterBoundary_RejectsOutOfRangeValuesWithoutDisclosure(
+        int value,
+        int minimum,
+        int maximum,
+        string field)
+    {
+        const string entity = "action operation counter-fixture";
+
+        var exception = Assert.Throws<ActionJournalIntegrityException>(() =>
+            SqlServerActionJournalRepository.ValidatePersistedInt32Range(
+                value, minimum, maximum, entity, field));
+
+        Assert.Contains(entity, exception.Message, StringComparison.Ordinal);
+        Assert.Contains(field, exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(value.ToString(), exception.Message, StringComparison.Ordinal);
+        Assert.Null(exception.InnerException);
+    }
+
+    [Fact]
+    public void PersistedActionCounterBoundary_PreservesLegalBoundaries()
+    {
+        const string entity = "action operation counter-fixture";
+
+        Assert.Equal(0, SqlServerActionJournalRepository.ValidatePersistedInt32Range(
+            0, 0, 1, entity, "DispatchCount"));
+        Assert.Equal(1, SqlServerActionJournalRepository.ValidatePersistedInt32Range(
+            1, 0, 1, entity, "DispatchCount"));
+        Assert.Equal(1, SqlServerActionJournalRepository.ValidatePersistedInt32Range(
+            1, 1, int.MaxValue, entity, "EventSequence"));
+        Assert.Equal(int.MaxValue, SqlServerActionJournalRepository.ValidatePersistedInt32Range(
+            int.MaxValue, 1, int.MaxValue, entity, "OperationSequence"));
+    }
+
     [Fact]
     public void PersistedRunFinalizationTextBoundary_RejectsOversizedFieldsWithoutDisclosure()
     {

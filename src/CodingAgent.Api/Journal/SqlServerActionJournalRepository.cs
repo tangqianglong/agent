@@ -467,7 +467,9 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                         operationId,
                         ValidatePersistedEnum(
                             (ActionOperationStatus)reader.GetByte(1), entity, nameof(RunFinalizationOperation.Status)),
-                        reader.GetInt32(2),
+                        ValidatePersistedInt32Range(
+                            reader.GetInt32(2), 1, int.MaxValue, entity,
+                            nameof(RunFinalizationOperation.EventSequence)),
                         ValidatePersistedOptionalText(
                             GetNullableString(reader, 3), 64, entity, nameof(RunFinalizationOperation.FailureClass)),
                         ValidatePersistedOptionalText(
@@ -849,13 +851,16 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                 await using var inserted = await insert.ExecuteReaderAsync(cancellationToken);
                 if (!await inserted.ReadAsync(cancellationToken))
                     throw LeaseRejected(lease, "prepare action operation");
+                var entity = $"action operation {definition.OperationId}";
                 handle = new ActionOperationHandle(
                     inserted.GetGuid(0), inserted.GetGuid(1),
                     ValidatePersistedEnum(
-                        (ActionOperationStatus)inserted.GetByte(2),
-                        $"action operation {definition.OperationId}",
+                        (ActionOperationStatus)inserted.GetByte(2), entity,
                         nameof(ActionOperationHandle.Status)),
-                    inserted.GetInt32(3), inserted.GetInt32(4));
+                    ValidatePersistedInt32Range(
+                        inserted.GetInt32(3), 0, 1, entity, nameof(ActionOperationHandle.DispatchCount)),
+                    ValidatePersistedInt32Range(
+                        inserted.GetInt32(4), 1, int.MaxValue, entity, nameof(ActionOperationHandle.EventSequence)));
             }
 
             await AppendEventAsync(
@@ -935,13 +940,16 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                     await using var reader = await update.ExecuteReaderAsync(cancellationToken);
                     if (!await reader.ReadAsync(cancellationToken))
                         throw LeaseRejected(lease, $"transition operation {operationId}");
+                    var entity = $"action operation {operationId}";
                     updated = new ActionOperationHandle(
                         reader.GetGuid(0), reader.GetGuid(1),
                         ValidatePersistedEnum(
-                            (ActionOperationStatus)reader.GetByte(2),
-                            $"action operation {operationId}",
+                            (ActionOperationStatus)reader.GetByte(2), entity,
                             nameof(ActionOperationHandle.Status)),
-                        reader.GetInt32(3), reader.GetInt32(4));
+                        ValidatePersistedInt32Range(
+                            reader.GetInt32(3), 0, 1, entity, nameof(ActionOperationHandle.DispatchCount)),
+                        ValidatePersistedInt32Range(
+                            reader.GetInt32(4), 1, int.MaxValue, entity, nameof(ActionOperationHandle.EventSequence)));
                 }
                 catch (SqlException exception) when (
                     exception.Number == ActionDispatchDeadlineExceededSqlErrorNumber)
@@ -1421,7 +1429,8 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
             var entity = $"action operation event {journalEventId}";
             events.Add(new ActionOperationEvent(
                 journalEventId, reader.GetGuid(1), reader.GetGuid(2), reader.GetGuid(3), reader.GetGuid(4),
-                reader.GetInt32(5),
+                ValidatePersistedInt32Range(
+                    reader.GetInt32(5), 1, int.MaxValue, entity, nameof(ActionOperationEvent.OperationSequence)),
                 ValidatePersistedRequiredText(
                     reader.GetString(6), 100, entity, nameof(ActionOperationEvent.EventType)),
                 reader.IsDBNull(7)
@@ -1622,8 +1631,10 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                 reader.GetString(2), 1024, entity, nameof(PersistedPreparedAction.ActionKey)),
             ValidatePersistedEnum(
                 (ActionOperationStatus)reader.GetByte(3), entity, nameof(PersistedPreparedAction.Status)),
-            reader.GetInt32(4),
-            reader.GetInt32(5),
+            ValidatePersistedInt32Range(
+                reader.GetInt32(4), 0, 1, entity, nameof(PersistedPreparedAction.DispatchCount)),
+            ValidatePersistedInt32Range(
+                reader.GetInt32(5), 1, int.MaxValue, entity, nameof(PersistedPreparedAction.EventSequence)),
             ValidatePersistedHash(reader.GetString(6), entity, nameof(PersistedPreparedAction.InputHash)),
             ValidatePersistedRequiredText(
                 reader.GetString(7), 100, entity, nameof(PersistedPreparedAction.ActionType)),
@@ -2221,6 +2232,19 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
         return value;
     }
 
+    internal static int ValidatePersistedInt32Range(
+        int value,
+        int minimum,
+        int maximum,
+        string entity,
+        string field)
+    {
+        if (value < minimum || value > maximum)
+            throw new ActionJournalIntegrityException(
+                $"Persisted {entity} contains invalid {field} integer value.");
+        return value;
+    }
+
     private static ActionJournalIntegrityException InvalidPersistedText(
         string entity,
         string field,
@@ -2790,7 +2814,10 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
                 reader.GetGuid(0),
                 ValidatePersistedEnum(
                     (ActionOperationStatus)reader.GetByte(1), entity, nameof(Status)),
-                reader.GetInt32(2), reader.GetInt32(3),
+                ValidatePersistedInt32Range(
+                    reader.GetInt32(2), 0, 1, entity, nameof(DispatchCount)),
+                ValidatePersistedInt32Range(
+                    reader.GetInt32(3), 1, int.MaxValue, entity, nameof(EventSequence)),
                 ValidatePersistedOptionalText(
                     GetNullableString(reader, 4), 512, entity, nameof(ExternalIdentity)),
                 ValidatePersistedOptionalHash(GetNullableString(reader, 5), entity, nameof(OutputHash)),
