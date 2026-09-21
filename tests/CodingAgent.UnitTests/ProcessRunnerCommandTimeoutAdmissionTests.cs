@@ -9,10 +9,12 @@ using Xunit.Abstractions;
 namespace CodingAgent.UnitTests;
 
 [Collection(ProcessRunnerTelemetryCollection.Name)]
-public sealed class ProcessRunnerCommandTimeoutAdmissionTests(ITestOutputHelper output)
+public sealed class ProcessRunnerCommandTimeoutAdmissionTests(ITestOutputHelper output) : IDisposable
 {
     private const string Rejection = "Command timeout must be within (0, 24h].";
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(10);
+    private readonly List<string> fixtureRoots = [];
+    private bool testCompleted;
     private static readonly TimeSpan[] Invalid =
     [
         TimeSpan.MinValue, TimeSpan.FromMilliseconds(-2), System.Threading.Timeout.InfiniteTimeSpan,
@@ -61,6 +63,7 @@ public sealed class ProcessRunnerCommandTimeoutAdmissionTests(ITestOutputHelper 
         Assert.Equal(string.Empty, result.StandardOutput);
         Assert.Equal(0, cleanupCalls);
         Assert.Equal(cleanupMode == 2 ? 0 : 1, gate.AvailableSlots);
+        testCompleted = true;
     }
 
     [Theory]
@@ -109,6 +112,7 @@ public sealed class ProcessRunnerCommandTimeoutAdmissionTests(ITestOutputHelper 
             $"invalid timeout dispatched={dispatched}; result={result?.Status.ToString() ?? "none"}; exception={error?.GetType().Name ?? "none"}");
         Assert.Equal(Rejection, result!.StandardError);
         Assert.Null(result.ExitCode);
+        testCompleted = true;
     }
 
     [Theory]
@@ -132,6 +136,7 @@ public sealed class ProcessRunnerCommandTimeoutAdmissionTests(ITestOutputHelper 
         Assert.Equal(0, result.ExitCode);
         Assert.Equal("git", result.FileName);
         Assert.Equal("started", (await File.ReadAllTextAsync(Path.Combine(directory, "started.txt"))).Trim());
+        testCompleted = true;
     }
 
     [Theory]
@@ -157,6 +162,16 @@ public sealed class ProcessRunnerCommandTimeoutAdmissionTests(ITestOutputHelper 
         Assert.Equal(CommandExecutionStatus.Failed, result.Status);
         Assert.NotEqual(Rejection, result.StandardError);
         Assert.Equal(0, cleanupCalls);
+        testCompleted = true;
+    }
+
+    public void Dispose()
+    {
+        if (!testCompleted) return;
+        foreach (var fixtureRoot in fixtureRoots)
+        {
+            if (Directory.Exists(fixtureRoot)) Directory.Delete(fixtureRoot, recursive: true);
+        }
     }
 
     private static ProcessRunner CreateRunner(ProcessCleanupAdmissionGate gate) =>
@@ -174,12 +189,13 @@ public sealed class ProcessRunnerCommandTimeoutAdmissionTests(ITestOutputHelper 
             ["/d", "/s", "/c", "echo started>started.txt"])
         : ("/bin/sh", ["-c", "printf 'started\n' > started.txt"]);
 
-    private static string CreateOwnedCanaryDirectory()
+    private string CreateOwnedCanaryDirectory()
     {
         var root = Path.GetFullPath(Path.GetTempPath());
         var path = Path.GetFullPath(Path.Combine(root, "coding-agent-command-timeout-" + Guid.NewGuid().ToString("N")));
         Assert.Equal(Path.TrimEndingDirectorySeparator(root), Path.GetDirectoryName(path));
         Assert.False(Directory.Exists(path));
+        fixtureRoots.Add(path);
         Directory.CreateDirectory(path);
         // Retain owned evidence; never delete/move any caller or preexisting directory.
         return path;
