@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -110,6 +111,58 @@ public sealed class OtlpNodeHttpHandlerSecurityTests
         {
             Directory.Delete(directory.FullName, recursive: true);
         }
+    }
+
+    [Fact]
+    public void RequestIdentitySequenceExhaustionFailsClosedAtJavaScriptBoundary()
+    {
+        var sequence = new AgentOtlpRequestIdSequence();
+        Assert.Equal(1, sequence.Next());
+
+        var current = typeof(AgentOtlpRequestIdSequence).GetField(
+            "_current",
+            BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert.NotNull(current);
+        current.SetValue(sequence, AgentOtlpRequestIdSequence.MaximumValue - 1);
+
+        Assert.Equal(AgentOtlpRequestIdSequence.MaximumValue, sequence.Next());
+        var exhausted = Assert.Throws<HttpRequestException>(() => sequence.Next());
+        Assert.Equal("OTLP helper request identity exhausted.", exhausted.Message);
+        Assert.Equal(
+            AgentOtlpRequestIdSequence.MaximumValue,
+            Assert.IsType<long>(current.GetValue(sequence)));
+
+        current.SetValue(sequence, long.MaxValue);
+        var overflow = Assert.Throws<HttpRequestException>(() => sequence.Next());
+        Assert.Equal("OTLP helper request identity exhausted.", overflow.Message);
+        Assert.Equal(long.MaxValue, Assert.IsType<long>(current.GetValue(sequence)));
+
+        current.SetValue(sequence, -1L);
+        var corrupted = Assert.Throws<HttpRequestException>(() => sequence.Next());
+        Assert.Equal("OTLP helper request identity exhausted.", corrupted.Message);
+        Assert.Equal(-1L, Assert.IsType<long>(current.GetValue(sequence)));
+    }
+
+    [Fact]
+    public async Task RequestIdentitySequenceAllocatesUniquePositiveValuesConcurrently()
+    {
+        const int count = 64;
+        var sequence = new AgentOtlpRequestIdSequence();
+        using var start = new ManualResetEventSlim(initialState: false);
+        var tasks = Enumerable.Range(0, count)
+            .Select(_ => Task.Run(() =>
+            {
+                start.Wait();
+                return sequence.Next();
+            }))
+            .ToArray();
+
+        start.Set();
+        var values = await Task.WhenAll(tasks);
+
+        Assert.Equal(
+            Enumerable.Range(1, count).Select(value => (long)value),
+            values.Order());
     }
 
     [Fact]

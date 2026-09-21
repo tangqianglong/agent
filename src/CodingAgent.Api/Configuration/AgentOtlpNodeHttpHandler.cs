@@ -197,7 +197,7 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
         private Task? _cleanup;
         private int _activeOperations;
         private int _stopped;
-        private long _nextId;
+        private readonly AgentOtlpRequestIdSequence _requestIds = new();
 
         private WorkerSession(Process process, Uri origin, TimeSpan requestTimeout)
         {
@@ -324,7 +324,7 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
             {
                 body = await ReadBodyAsync(request.Content, linked.Token).ConfigureAwait(false);
                 var headers = SerializeHeaders(request);
-                id = Interlocked.Increment(ref _nextId);
+                id = _requestIds.Next();
                 var completion = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
                 if (!_pending.TryAdd(id, completion))
                     throw new HttpRequestException("OTLP helper request identity collision.");
@@ -838,6 +838,28 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
             exception is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException)
         {
             throw new InvalidOperationException("The configured OTLP helper scratch directory is invalid.");
+        }
+    }
+}
+
+internal sealed class AgentOtlpRequestIdSequence
+{
+    // JSON numbers are decoded by the Node worker as IEEE-754 doubles. Never emit an
+    // identity that Number.isSafeInteger cannot represent exactly.
+    internal const long MaximumValue = (1L << 53) - 1;
+    private long _current;
+
+    internal long Next()
+    {
+        while (true)
+        {
+            var current = Volatile.Read(ref _current);
+            if (current < 0 || current >= MaximumValue)
+                throw new HttpRequestException("OTLP helper request identity exhausted.");
+
+            var next = current + 1;
+            if (Interlocked.CompareExchange(ref _current, next, current) == current)
+                return next;
         }
     }
 }
