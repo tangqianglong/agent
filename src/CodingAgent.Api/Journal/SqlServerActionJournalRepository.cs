@@ -42,6 +42,7 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
     private const string RunFinalizationObservedErrorCode = "run_finalization_observation_unverified";
     private const string LlmRunFinalizationFailureClass = "run_finalization";
     private const string LlmRunFinalizationPreparedErrorCode = "run_attempt_finalized_before_llm_dispatch";
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
     private readonly string _connectionString;
     private readonly AgentWriterArtifactIdentity _writerArtifactIdentity;
     private readonly AgentWriterArtifactCompatibilityPolicy _writerArtifactCompatibilityPolicy;
@@ -1892,6 +1893,7 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
         if (string.IsNullOrWhiteSpace(lease.LeaseOwner)) throw new ArgumentException("LeaseOwner is required.", nameof(lease));
         if (lease.LeaseOwner.Length > MaximumLeaseOwnerLength)
             throw new ArgumentOutOfRangeException(nameof(lease), $"LeaseOwner must not exceed {MaximumLeaseOwnerLength} characters.");
+        ValidateWellFormedUtf16(lease.LeaseOwner, nameof(lease.LeaseOwner));
         if (lease.FencingToken < 0) throw new ArgumentOutOfRangeException(nameof(lease), "FencingToken must be non-negative.");
         ValidateRequiredLength(lease.WorkerVersion, MaximumVersionLength, nameof(lease.WorkerVersion));
         ValidateRequiredLength(lease.OrchestratorVersion, MaximumVersionLength, nameof(lease.OrchestratorVersion));
@@ -2009,7 +2011,7 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
     }
 
     private static string HashKey(string value) =>
-        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
+        Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(value))).ToLowerInvariant();
 
     private static void ValidateHash(string value, string parameterName)
     {
@@ -2050,8 +2052,16 @@ public sealed class SqlServerActionJournalRepository : IActionJournalRepository
 
     private static void ValidateLength(string? value, int maximumLength, string parameterName)
     {
-        if (value is not null && value.Length > maximumLength)
+        if (value is null) return;
+        if (value.Length > maximumLength)
             throw new ArgumentOutOfRangeException(parameterName, $"Value must not exceed {maximumLength} characters.");
+        ValidateWellFormedUtf16(value, parameterName);
+    }
+
+    private static void ValidateWellFormedUtf16(string value, string parameterName)
+    {
+        if (!DurableTextEncoding.IsWellFormedUtf16(value))
+            throw new ArgumentException("Value contains malformed UTF-16.", parameterName);
     }
 
     private async Task ValidateChildMutationRunAttemptWriterArtifactAsync(

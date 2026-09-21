@@ -1615,6 +1615,142 @@ public sealed class SqlServerActionJournalTests(SqlServerAgentJobStoreDatabase d
             repository.PrepareRunAttemptAsync(lease, definition));
     }
 
+    [Theory]
+    [InlineData("lease-owner", 0xd800)]
+    [InlineData("lease-owner", 0xdc00)]
+    [InlineData("lease-worker", 0xd800)]
+    [InlineData("lease-worker", 0xdc00)]
+    [InlineData("lease-orchestrator", 0xd800)]
+    [InlineData("lease-orchestrator", 0xdc00)]
+    [InlineData("run-orchestrator", 0xd800)]
+    [InlineData("run-orchestrator", 0xdc00)]
+    [InlineData("run-minimum-worker", 0xd800)]
+    [InlineData("run-minimum-worker", 0xdc00)]
+    [InlineData("node-key", 0xd800)]
+    [InlineData("node-key", 0xdc00)]
+    [InlineData("node-type", 0xd800)]
+    [InlineData("node-type", 0xdc00)]
+    [InlineData("node-handler", 0xd800)]
+    [InlineData("node-handler", 0xdc00)]
+    [InlineData("action-key", 0xd800)]
+    [InlineData("action-key", 0xdc00)]
+    [InlineData("action-type", 0xd800)]
+    [InlineData("action-type", 0xdc00)]
+    [InlineData("action-input-ref", 0xd800)]
+    [InlineData("action-input-ref", 0xdc00)]
+    [InlineData("action-handler", 0xd800)]
+    [InlineData("action-handler", 0xdc00)]
+    [InlineData("transition-external-identity", 0xd800)]
+    [InlineData("transition-external-identity", 0xdc00)]
+    [InlineData("transition-output-ref", 0xd800)]
+    [InlineData("transition-output-ref", 0xdc00)]
+    [InlineData("transition-verification-ref", 0xd800)]
+    [InlineData("transition-verification-ref", 0xdc00)]
+    [InlineData("transition-failure-class", 0xd800)]
+    [InlineData("transition-failure-class", 0xdc00)]
+    [InlineData("transition-retry-disposition", 0xd800)]
+    [InlineData("transition-retry-disposition", 0xdc00)]
+    [InlineData("transition-error-code", 0xd800)]
+    [InlineData("transition-error-code", 0xdc00)]
+    [InlineData("transition-error-ref", 0xd800)]
+    [InlineData("transition-error-ref", 0xdc00)]
+    [InlineData("transition-public-summary", 0xd800)]
+    [InlineData("transition-public-summary", 0xdc00)]
+    [InlineData("transition-payload-ref", 0xd800)]
+    [InlineData("transition-payload-ref", 0xdc00)]
+    public async Task DurableControlTextBoundary_RejectsMalformedTextBeforeOpeningSqlConnection(
+        string field, int malformedCodeUnit)
+    {
+        var repository = new SqlServerActionJournalRepository(
+            "Server=127.0.0.1,1;Database=does-not-exist;User ID=none;Password=none;Encrypt=False;Connect Timeout=1",
+            TestWriterArtifactIdentity.Identity);
+        var malformed = new string((char)malformedCodeUnit, 1);
+        var lease = new ActionJournalLease(
+            Guid.NewGuid(),
+            field == "lease-owner" ? malformed : "control-text-preflight",
+            1,
+            field == "lease-worker" ? malformed : "worker/v1",
+            field == "lease-orchestrator" ? malformed : "orchestrator/v1");
+        var run = new RunAttemptDefinition(
+            Guid.NewGuid(),
+            1,
+            Guid.NewGuid(),
+            Hash("control-text-run"),
+            field == "run-orchestrator" ? malformed : "orchestrator/v1",
+            field == "run-minimum-worker" ? malformed : "worker/v1",
+            WriterArtifactSchemaVersion: TestWriterArtifactIdentity.SchemaVersion,
+            WriterArtifactSha256: TestWriterArtifactIdentity.Sha256);
+        var node = new NodeExecutionDefinition(
+            Guid.NewGuid(),
+            run.RunAttemptId,
+            field == "node-key" ? malformed : "node/control-text",
+            field == "node-type" ? malformed : "control-text",
+            Hash("control-text-node"),
+            field == "node-handler" ? malformed : "node-handler/v1");
+        var action = new ActionOperationDefinition(
+            Guid.NewGuid(),
+            node.NodeExecutionId,
+            field == "action-key" ? malformed : "action/control-text",
+            field == "action-type" ? malformed : "control-text",
+            ActionReplayClass.Never,
+            Hash("control-text-action"),
+            field == "action-handler" ? malformed : "action-handler/v1",
+            InputRef: field == "action-input-ref" ? malformed : null);
+        var transition = new ActionOperationTransition
+        {
+            TargetStatus = field == "transition-external-identity"
+                ? ActionOperationStatus.Dispatched
+                : ActionOperationStatus.Failed,
+            ExternalIdentity = field == "transition-external-identity" ? malformed : null,
+            OutputRef = field == "transition-output-ref" ? malformed : null,
+            VerificationRef = field == "transition-verification-ref" ? malformed : null,
+            FailureClass = field == "transition-failure-class" ? malformed : null,
+            RetryDisposition = field == "transition-retry-disposition" ? malformed : null,
+            ErrorCode = field == "transition-error-code" ? malformed : null,
+            ErrorRef = field == "transition-error-ref" ? malformed : null,
+            PublicSummary = field == "transition-public-summary" ? malformed : null,
+            PayloadRef = field == "transition-payload-ref" ? malformed : null
+        };
+
+        Func<Task> invoke = field switch
+        {
+            "lease-owner" or "lease-worker" or "lease-orchestrator" =>
+                () => repository.PrepareNodeExecutionAsync(lease, node),
+            "run-orchestrator" or "run-minimum-worker" =>
+                () => repository.PrepareRunAttemptAsync(lease, run),
+            "node-key" or "node-type" or "node-handler" =>
+                () => repository.PrepareNodeExecutionAsync(lease, node),
+            "action-key" or "action-type" or "action-input-ref" or "action-handler" =>
+                () => repository.PrepareActionOperationAsync(lease, action),
+            _ when field.StartsWith("transition-", StringComparison.Ordinal) =>
+                () => repository.TransitionActionOperationAsync(lease, action.OperationId, transition),
+            _ => throw new ArgumentOutOfRangeException(nameof(field))
+        };
+
+        var exception = await Assert.ThrowsAsync<ArgumentException>(invoke);
+
+        Assert.Contains("malformed UTF-16", exception.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DurableControlTextBoundary_AllowsValidReplacementAndAstralScalars(bool astral)
+    {
+        var repository = new SqlServerActionJournalRepository(
+            "Server=127.0.0.1,1;Database=does-not-exist;User ID=none;Password=none;Encrypt=False;Connect Timeout=1",
+            TestWriterArtifactIdentity.Identity);
+        var text = astral ? char.ConvertFromUtf32(0x1f680) : "\uFFFD";
+        var lease = new ActionJournalLease(
+            Guid.NewGuid(), "valid-scalar-preflight", 1, "worker/v1", "orchestrator/v1");
+        var node = new NodeExecutionDefinition(
+            Guid.NewGuid(), Guid.NewGuid(), $"node/{text}", "control-text",
+            Hash("valid-scalar-node"), "node-handler/v1");
+
+        await Assert.ThrowsAsync<SqlException>(() =>
+            repository.PrepareNodeExecutionAsync(lease, node));
+    }
+
     [SqlServerConfiguredFact]
     public async Task RunAttemptWriterCompatibility_IsDirectionalPhaseScopedAndExpiresAtRuntime()
     {

@@ -14,7 +14,7 @@ internal static class DurableLlmControlTextContract
             throw new ArgumentOutOfRangeException(
                 parameterName,
                 $"The value cannot exceed {maximumLength} UTF-16 code units.");
-        if (!DurableLlmPayloadLimits.IsWellFormedUtf16(value))
+        if (!DurableTextEncoding.IsWellFormedUtf16(value))
             throw new ArgumentException("The value contains malformed UTF-16.", parameterName);
     }
 
