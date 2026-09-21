@@ -12,6 +12,8 @@ namespace CodingAgent.Application.ActionJournal;
 /// </summary>
 public static class DeveloperPatchVerificationReceiptProtocol
 {
+    private static readonly Encoding StrictUtf8 = new UTF8Encoding(false, true);
+
     public const short LegacySchemaVersion = 1;
     public const short CurrentSchemaVersion = 2;
     public const short AuthenticatedSchemaVersion = 3;
@@ -551,6 +553,7 @@ public static class DeveloperPatchVerificationReceiptProtocol
     private static PatchChangeEnvelope CreatePatchChangeEnvelope(FilePatch change)
     {
         ArgumentNullException.ThrowIfNull(change);
+        ValidatePatchText(change);
         var filePath = ValidateCanonicalRelativePath(change.FilePath);
         if (!Enum.IsDefined(change.Operation))
             throw new ArgumentException("Developer patch set contains an invalid operation.", nameof(change));
@@ -567,6 +570,42 @@ public static class DeveloperPatchVerificationReceiptProtocol
             ComputeTextSha256(change.Reason));
     }
 
+    private static void ValidatePatchText(FilePatch change)
+    {
+        if (change.FilePath is null || change.UnifiedDiff is null || change.Reason is null)
+        {
+            throw new ArgumentException(
+                "Developer patch set requires non-null path, diff, and reason text.",
+                nameof(change));
+        }
+        if (!IsWellFormedUtf16(change.FilePath) ||
+            (change.OriginalContentHash is not null && !IsWellFormedUtf16(change.OriginalContentHash)) ||
+            (change.OriginalContent is not null && !IsWellFormedUtf16(change.OriginalContent)) ||
+            (change.NewContent is not null && !IsWellFormedUtf16(change.NewContent)) ||
+            !IsWellFormedUtf16(change.UnifiedDiff) ||
+            !IsWellFormedUtf16(change.Reason))
+        {
+            throw new ArgumentException(
+                "Developer patch set requires well-formed UTF-16 text.",
+                nameof(change));
+        }
+    }
+
+    private static bool IsWellFormedUtf16(string value)
+    {
+        for (var index = 0; index < value.Length; index++)
+        {
+            var character = value[index];
+            if (!char.IsSurrogate(character)) continue;
+            if (!char.IsHighSurrogate(character) ||
+                index + 1 >= value.Length ||
+                !char.IsLowSurrogate(value[index + 1]))
+                return false;
+            index++;
+        }
+        return true;
+    }
+
     private static string ValidateCanonicalRelativePath(string? value)
     {
         if (string.IsNullOrWhiteSpace(value) || Path.IsPathRooted(value) ||
@@ -578,7 +617,7 @@ public static class DeveloperPatchVerificationReceiptProtocol
     }
 
     private static string ComputeTextSha256(string? value) =>
-        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value ?? string.Empty)))
+        Convert.ToHexString(SHA256.HashData(StrictUtf8.GetBytes(value ?? string.Empty)))
             .ToLowerInvariant();
 
     private static bool FixedTimeSha256Equals(string left, string right) =>
