@@ -58,6 +58,27 @@ function New-PreparedMediaReceipt {
         fileId = 5678
     }
 }
+function New-RuntimeBudgetReceipt([string]$Phase) {
+    [long]$aggregate = $script:ExpectedIsoLength
+    [long]$projected = [long](24GB) + [long](8GB) + $script:ExpectedIsoLength
+    [pscustomobject][ordered]@{
+        schema = 'coding-agent-runtime-budget/v1'
+        status = 'passed'
+        phase = $Phase
+        volumeSerial = 1234
+        aggregateBytes = $aggregate
+        projectedAggregateBytes = $projected
+        stopAtBytes = [long](40GB)
+        availableBytes = [long](100GB)
+        requiredAvailableBytes = [long](44GB) - $aggregate + [long](12GB)
+        roles = [pscustomobject][ordered]@{
+            disks = [pscustomobject][ordered]@{observedBytes=[long]0;projectedBytes=[long](24GB);stopAtBytes=[long](25GB)}
+            vm = [pscustomobject][ordered]@{observedBytes=[long]0;projectedBytes=[long](8GB);stopAtBytes=[long](9GB)}
+            media = [pscustomobject][ordered]@{observedBytes=[long]$script:ExpectedIsoLength;projectedBytes=[long]$script:ExpectedIsoLength;stopAtBytes=[long](4GB)}
+            state = [pscustomobject][ordered]@{observedBytes=[long]0;projectedBytes=[long]0;stopAtBytes=[long](4GB)}
+        }
+    }
+}
 function Assert-NoHyperVCalls([string]$Reason) {
     $count = @($script:Calls | Where-Object Name -In @(
         'ListVMs','ListSwitches','NewVM','SetVM','AddDvd','SetFirmware','StartVM')).Count
@@ -87,6 +108,22 @@ function New-FakeApi {
             if ($script:Case -eq 'bad-media-path') { $receipt.path = 'F:\private\other.iso' }
             if ($script:Case -eq 'bad-media-length') { $receipt.bytes = [long]1 }
             if ($script:Case -eq 'bad-media-hash') { $receipt.sha256 = '0' * 64 }
+            $receipt
+        }
+        ValidateBudget = {
+            param([string]$Phase)
+            Add-Call 'ValidateBudget' $Phase
+            if ($script:Case -eq ('budget-' + $Phase + '-error')) {
+                throw 'fixture runtime budget failure with private text'
+            }
+            if ($script:Case -eq ('budget-' + $Phase + '-malformed')) {
+                return 'fixture private malformed budget output'
+            }
+            $receipt = New-RuntimeBudgetReceipt $Phase
+            if ($script:Case -eq ('budget-' + $Phase + '-bad-schema')) { $receipt.schema = 'wrong-schema' }
+            if ($script:Case -eq ('budget-' + $Phase + '-bad-projection')) {
+                $receipt.projectedAggregateBytes = [long](40GB)
+            }
             $receipt
         }
         ListVMs = {
@@ -160,13 +197,46 @@ function Run-Test([string]$Name, [scriptblock]$Body) {
 Run-Test 'production validator invocation is fixed and isolated' {
     Assert-Equal 'C:\Users\wands\AppData\Local\Programs\Python\Python312\python.exe' $script:PythonExe 'fixed Python'
     Assert-Equal '-B -S -W error -X utf8 -m tools.ci.local_runtime_prepare --validate-prepared-for-vm' $script:ValidatorArguments 'fixed validator argv'
+    Assert-Equal '-B -S -W error -X utf8 -m tools.ci.local_runtime_budget --phase' $script:BudgetValidatorArgumentsPrefix 'fixed budget argv'
     Assert-Equal 'F:\kakou' $script:ProjectRoot 'fixed validator cwd'
     Assert-True ($script:ValidatorTimeoutMilliseconds -gt 1800000) 'bridge timeout must exceed validator deadline'
+    Assert-True ($script:BudgetValidatorTimeoutMilliseconds -gt 10000) 'budget bridge timeout must exceed scan deadline'
 }
 Run-Test 'validator output parser accepts one bounded JSON receipt' {
     $json = (New-PreparedMediaReceipt | ConvertTo-Json -Compress) + "`n"
     $parsed = ConvertFrom-PreparedMediaValidatorOutput -ExitCode 0 -Stdout $json -Stderr ''
     [void](Assert-PreparedMediaReceipt -Receipt $parsed -ExpectedPath $script:Iso)
+}
+Run-Test 'runtime budget parser accepts exact bounded receipt' {
+    foreach ($phase in @('pre-create','pre-start','post-start')) {
+        $json = (New-RuntimeBudgetReceipt $phase | ConvertTo-Json -Depth 6 -Compress) + "`n"
+        $parsed = ConvertFrom-RuntimeBudgetValidatorOutput -ExitCode 0 -Stdout $json -Stderr ''
+        [void](Assert-RuntimeBudgetReceipt -Receipt $parsed -ExpectedPhase $phase)
+    }
+}
+Run-Test 'runtime budget parser rejects malformed or unsafe receipts' {
+    foreach ($case in @(
+            'schema','phase','projection','role-projection','aggregate-overhead',
+            'required-available','stderr','extra-line')) {
+        $receipt = New-RuntimeBudgetReceipt 'pre-create'
+        $stdout = $receipt | ConvertTo-Json -Depth 6 -Compress
+        $stderr = ''
+        if ($case -eq 'schema') { $receipt.schema='wrong'; $stdout=$receipt | ConvertTo-Json -Depth 6 -Compress }
+        if ($case -eq 'phase') { $receipt.phase='pre-start'; $stdout=$receipt | ConvertTo-Json -Depth 6 -Compress }
+        if ($case -eq 'projection') { $receipt.projectedAggregateBytes=[long](40GB); $stdout=$receipt | ConvertTo-Json -Depth 6 -Compress }
+        if ($case -eq 'role-projection') { $receipt.roles.disks.projectedBytes=[long](23GB); $stdout=$receipt | ConvertTo-Json -Depth 6 -Compress }
+        if ($case -eq 'aggregate-overhead') { $receipt.aggregateBytes += 1; $stdout=$receipt | ConvertTo-Json -Depth 6 -Compress }
+        if ($case -eq 'required-available') { $receipt.requiredAvailableBytes -= 1; $stdout=$receipt | ConvertTo-Json -Depth 6 -Compress }
+        if ($case -eq 'stderr') { $stderr='private provider text' }
+        if ($case -eq 'extra-line') { $stdout += "`nprivate" }
+        $message = $null
+        try {
+            $parsed = ConvertFrom-RuntimeBudgetValidatorOutput -ExitCode 0 -Stdout $stdout -Stderr $stderr
+            [void](Assert-RuntimeBudgetReceipt -Receipt $parsed -ExpectedPhase 'pre-create')
+        } catch { $message=$_.Exception.Message }
+        Assert-Equal 'runtime-budget-preflight-failed' $message ("budget parser {0}" -f $case)
+        Assert-True (-not $message.Contains('private')) ("budget parser {0} redacts" -f $case)
+    }
 }
 foreach ($parserCase in @(
     @{Name='nonzero';ExitCode=1;Stdout='{}';Stderr=''},
@@ -208,7 +278,13 @@ Run-Test 'success uses exact fixed scope and order' {
     Assert-Equal $script:Iso (@($script:Calls | Where-Object Name -eq 'AddDvd')[0].Arguments) 'fixed ISO'
     $callNames = @($script:Calls | ForEach-Object Name)
     Assert-Equal 1 @($callNames | Where-Object { $_ -eq 'ValidateMedia' }).Count 'one strong media validation'
-    Assert-True ([array]::IndexOf($callNames, 'ValidateMedia') -lt [array]::IndexOf($callNames, 'ListVMs')) 'media validation precedes Hyper-V'
+    $budgetPhases = @($script:Calls | Where-Object Name -eq 'ValidateBudget' | ForEach-Object Arguments)
+    Assert-Equal 'pre-create,pre-start,post-start' ($budgetPhases -join ',') 'three lifecycle budget guards'
+    Assert-True ([array]::IndexOf($callNames, 'ValidateMedia') -lt [array]::IndexOf($callNames, 'ValidateBudget')) 'media validation precedes budget'
+    Assert-True ([array]::IndexOf($callNames, 'ValidateBudget') -lt [array]::IndexOf($callNames, 'ListVMs')) 'pre-create budget precedes Hyper-V'
+    $startIndex = [array]::IndexOf($callNames, 'StartVM')
+    $lastBudgetIndex = [array]::LastIndexOf($callNames, 'ValidateBudget')
+    Assert-True ($lastBudgetIndex -gt $startIndex) 'post-start budget follows start'
 }
 Run-Test 'non-elevated fails before observation' {
     Reset-Case
@@ -247,6 +323,24 @@ foreach ($badReceipt in @(
         Invoke-FrozenCase ("bad receipt {0}" -f $badReceipt.Name) { $script:Case=$badReceipt.Case } 'runtime-media-preflight-failed' 0
         Assert-NoHyperVCalls ("bad receipt {0} Hyper-V boundary" -f $badReceipt.Name)
     }
+}
+Run-Test 'pre-create budget failure stops before Hyper-V' {
+    Invoke-FrozenCase 'pre-create budget' { $script:Case='budget-pre-create-error' } 'runtime-budget-pre-create-failed' 0
+    Assert-NoHyperVCalls 'pre-create budget Hyper-V boundary'
+}
+Run-Test 'malformed pre-create budget receipt stops before Hyper-V' {
+    Invoke-FrozenCase 'pre-create budget malformed' { $script:Case='budget-pre-create-malformed' } 'runtime-budget-pre-create-failed' 0
+    Assert-NoHyperVCalls 'malformed pre-create budget Hyper-V boundary'
+}
+Run-Test 'unsafe pre-create budget projection stops before Hyper-V' {
+    Invoke-FrozenCase 'pre-create budget projection' { $script:Case='budget-pre-create-bad-projection' } 'runtime-budget-pre-create-failed' 0
+    Assert-NoHyperVCalls 'unsafe pre-create projection Hyper-V boundary'
+}
+Run-Test 'pre-start budget failure preserves VM and never starts it' {
+    Invoke-FrozenCase 'pre-start budget' { $script:Case='budget-pre-start-error' } 'runtime-budget-pre-start-failed-preserved-no-retry' 4
+}
+Run-Test 'post-start budget failure reports running VM and never retries' {
+    Invoke-FrozenCase 'post-start budget' { $script:Case='budget-post-start-error' } 'runtime-budget-post-start-failed-vm-running-no-retry' 5
 }
 Run-Test 'provider errors are fixed and do not mutate' {
     Invoke-FrozenCase 'vm query' { $script:Case='vm-query-error' } 'vm-inventory-query-failed' 0
