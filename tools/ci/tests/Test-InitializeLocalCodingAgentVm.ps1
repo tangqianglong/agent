@@ -172,6 +172,106 @@ function New-FakeApi {
         }
     }
 }
+function New-RecoveryVm([string]$State = 'Off') {
+    [pscustomobject]@{
+        Name = 'CodingAgentLocal'
+        State = $State
+        Id = [guid]'11111111-2222-3333-4444-555555555555'
+        Generation = 2
+        MemoryStartup = [long](8GB)
+        ProcessorCount = if ($script:RecoveryCase -eq 'created-only') { 1 } else { 4 }
+        DynamicMemoryEnabled = $false
+        AutomaticStartAction = 'Nothing'
+        AutomaticStopAction = 'ShutDown'
+        AutomaticCheckpointsEnabled = $false
+        CheckpointType = 'Disabled'
+        Path = $script:Root + '\vm'
+        SnapshotFileLocation = $script:Root + '\vm'
+        SmartPagingFilePath = $script:Root + '\vm'
+    }
+}
+function New-RecoveryFakeApi {
+    @{
+        ListVMs = {
+            Add-Call 'ListVMs'
+            if ($script:RecoveryCase -eq 'inventory-error') { throw 'fixture private inventory text' }
+            $listCall = @($script:Calls | Where-Object Name -eq 'ListVMs').Count
+            if ($script:RecoveryCase -eq 'inventory-drift' -and $listCall -gt 1) { return @() }
+            if ($script:RecoveryCase -eq 'absent') {
+                return @([pscustomobject]@{Name='UnrelatedFixtureVm';State='Off'})
+            }
+            $state = if ($script:RecoveryCase -eq 'running') { 'Running' } `
+                elseif ($script:RecoveryCase -eq 'other-power') { 'Saved' } else { 'Off' }
+            $vm = New-RecoveryVm $state
+            if ($script:RecoveryCase -eq 'ambiguous') { return @($vm, (New-RecoveryVm $state)) }
+            @($vm)
+        }
+        GetHardDisks = {
+            param($Vm)
+            Add-Call 'GetHardDisks'
+            if ($script:RecoveryCase -eq 'component-error') { throw 'fixture private component text' }
+            $path = if ($script:RecoveryCase -eq 'wrong-vhd-path') { 'F:\user\other.vhdx' } `
+                else { $script:Root + '\disks\agent.vhdx' }
+            @([pscustomobject]@{
+                Path=$path;ControllerType='SCSI';ControllerNumber=0;ControllerLocation=0
+            })
+        }
+        InspectVhd = {
+            param([string]$Path)
+            Add-Call 'InspectVhd' $Path
+            if ($script:RecoveryCase -eq 'vhd-error') { throw 'fixture private VHD text' }
+            if ($script:RecoveryCase -eq 'vhd-empty') { return @() }
+            if ($script:RecoveryCase -eq 'vhd-multiple') {
+                return @([pscustomobject]@{Path=$Path;Size=[long](24GB);VhdFormat='VHDX';VhdType='Dynamic'},
+                    [pscustomobject]@{Path=$Path;Size=[long](24GB);VhdFormat='VHDX';VhdType='Dynamic'})
+            }
+            @([pscustomobject]@{
+                Path=$Path;Size=[long](24GB);VhdFormat='VHDX';VhdType='Dynamic'
+            })
+        }
+        GetDvds = {
+            param($Vm)
+            Add-Call 'GetDvds'
+            if ($script:RecoveryCase -eq 'no-dvd') { return @() }
+            @([pscustomobject]@{
+                Path=$script:Iso;ControllerType='SCSI';ControllerNumber=0;ControllerLocation=1
+            })
+        }
+        GetFirmware = {
+            param($Vm)
+            Add-Call 'GetFirmware'
+            $secureBoot = if ($script:RecoveryCase -eq 'firmware-mismatch') { 'Off' } else { 'On' }
+            @([pscustomobject]@{
+                SecureBoot=$secureBoot
+                SecureBootTemplate='MicrosoftUEFICertificateAuthority'
+                BootOrder=@([pscustomobject]@{Device=[pscustomobject]@{Path=$script:Iso}})
+            })
+        }
+        GetNetworkAdapters = {
+            param($Vm)
+            Add-Call 'GetNetworkAdapters'
+            @([pscustomobject]@{SwitchName='Default Switch'})
+        }
+    }
+}
+function Assert-NoRecoveryMutations([string]$Reason) {
+    $count = @($script:Calls | Where-Object Name -In @(
+        'NewVM','SetVM','AddDvd','SetFirmware','StartVM','StopVM','RemoveVM')).Count
+    Assert-Equal 0 $count $Reason
+}
+function Invoke-RecoveryFailure([string]$Case, [string]$Expected) {
+    Reset-Case
+    $script:RecoveryCase = $Case
+    $message = $null
+    try {
+        Invoke-LocalCodingAgentVmRecoveryInspectionCore -Api (New-RecoveryFakeApi) `
+            -Elevated $true | Out-Null
+    } catch { $message = $_.Exception.Message }
+    Assert-Equal $Expected $message ("recovery {0} fixed error" -f $Case)
+    Assert-True (-not $message.Contains('private')) ("recovery {0} redacts provider text" -f $Case)
+    Assert-NoRecoveryMutations ("recovery {0} mutation boundary" -f $Case)
+}
+
 function Invoke-FrozenCase([string]$Name, [scriptblock]$Arrange, [string]$ExpectedStage, [int]$ExpectedMutations) {
     Reset-Case
     & $Arrange
@@ -251,6 +351,103 @@ foreach ($parserCase in @(
         Assert-Equal 'runtime-media-preflight-failed' $message ("parser {0} fixed error" -f $parserCase.Name)
         Assert-True (-not $message.Contains('private')) ("parser {0} no provider text" -f $parserCase.Name)
     }
+}
+
+Run-Test 'recovery inspection reports absence without claiming rerun safety' {
+    Reset-Case
+    $script:RecoveryCase = 'absent'
+    $receipt = Invoke-LocalCodingAgentVmRecoveryInspectionCore -Api (New-RecoveryFakeApi) -Elevated $true
+    Assert-Equal 'coding-agent-local-vm-recovery-inspection/v1' $receipt.schema 'recovery schema'
+    Assert-Equal 'no-existing-vm' $receipt.status 'absence status'
+    Assert-Equal 'absent' $receipt.classification 'absence classification'
+    Assert-Equal $false $receipt.safeToRerunBootstrap 'absence alone never proves bootstrap preconditions'
+    Assert-Equal $false $receipt.ownershipProven 'absence ownership proof'
+    Assert-Equal 'ListVMs' (($script:Calls | ForEach-Object Name) -join ',') 'absence bounded query'
+    Assert-NoRecoveryMutations 'absence read-only'
+}
+Run-Test 'recovery inspection classifies configured off VM for manual disposition only' {
+    Reset-Case
+    $script:RecoveryCase = 'exact'
+    $receipt = Invoke-LocalCodingAgentVmRecoveryInspectionCore -Api (New-RecoveryFakeApi) -Elevated $true
+    Assert-Equal 'manual-disposition-required' $receipt.status 'existing status'
+    $expectedReceiptProperties = @(
+        'schema','status','classification','vmName','vmId','powerState','hardDiskCount','dvdCount',
+        'networkAdapterCount','creationShapeExact','configurationShapeExact','dvdShapeExact',
+        'firmwareShapeExact','ownershipProven','safeToRerunBootstrap','automaticAdoptionAllowed',
+        'mutationAttempted','cleanupAttempted','retryAttempted')
+    Assert-Equal ($expectedReceiptProperties -join ',') `
+        (@($receipt.PSObject.Properties.Name) -join ',') 'recovery receipt exact schema'
+    Assert-Equal 'configured-off-before-start-or-start-failed' $receipt.classification 'off classification'
+    Assert-Equal 'off' $receipt.powerState 'off normalized state'
+    Assert-Equal $true $receipt.creationShapeExact 'creation shape'
+    Assert-Equal $true $receipt.configurationShapeExact 'configuration shape'
+    Assert-Equal $true $receipt.dvdShapeExact 'DVD shape'
+    Assert-Equal $true $receipt.firmwareShapeExact 'firmware shape'
+    Assert-Equal $false $receipt.ownershipProven 'shape is not ownership proof'
+    Assert-Equal $false $receipt.automaticAdoptionAllowed 'no automatic adoption'
+    Assert-Equal $false $receipt.safeToRerunBootstrap 'existing VM blocks rerun'
+    Assert-NoRecoveryMutations 'exact shape read-only'
+}
+Run-Test 'recovery inspection classifies running VM without stop or retry' {
+    Reset-Case
+    $script:RecoveryCase = 'running'
+    $receipt = Invoke-LocalCodingAgentVmRecoveryInspectionCore -Api (New-RecoveryFakeApi) -Elevated $true
+    Assert-Equal 'running-before-or-after-post-start-validation' $receipt.classification 'running classification'
+    Assert-Equal 'running' $receipt.powerState 'running normalized state'
+    Assert-Equal $false $receipt.mutationAttempted 'running VM not mutated'
+    Assert-Equal $false $receipt.retryAttempted 'running VM not retried'
+    Assert-NoRecoveryMutations 'running inspection read-only'
+}
+Run-Test 'recovery inspection distinguishes configuration and DVD partial states' {
+    Reset-Case
+    $script:RecoveryCase = 'created-only'
+    $created = Invoke-LocalCodingAgentVmRecoveryInspectionCore -Api (New-RecoveryFakeApi) -Elevated $true
+    Assert-Equal 'created-before-or-during-configuration' $created.classification 'created classification'
+    Assert-Equal $true $created.creationShapeExact 'created base shape'
+    Assert-Equal $false $created.configurationShapeExact 'created config incomplete'
+    Reset-Case
+    $script:RecoveryCase = 'no-dvd'
+    $configured = Invoke-LocalCodingAgentVmRecoveryInspectionCore -Api (New-RecoveryFakeApi) -Elevated $true
+    Assert-Equal 'configured-before-dvd' $configured.classification 'no DVD classification'
+    Assert-Equal 0 $configured.dvdCount 'no DVD count'
+    Assert-NoRecoveryMutations 'partial inspections read-only'
+}
+Run-Test 'recovery inspection distinguishes firmware partial state' {
+    Reset-Case
+    $script:RecoveryCase = 'firmware-mismatch'
+    $receipt = Invoke-LocalCodingAgentVmRecoveryInspectionCore -Api (New-RecoveryFakeApi) -Elevated $true
+    Assert-Equal 'dvd-attached-before-or-during-firmware' $receipt.classification 'firmware classification'
+    Assert-Equal $true $receipt.dvdShapeExact 'firmware case DVD exact'
+    Assert-Equal $false $receipt.firmwareShapeExact 'firmware mismatch'
+    Assert-NoRecoveryMutations 'firmware inspection read-only'
+}
+Run-Test 'recovery inspection never opens an unexpected VHD path' {
+    Reset-Case
+    $script:RecoveryCase = 'wrong-vhd-path'
+    $receipt = Invoke-LocalCodingAgentVmRecoveryInspectionCore -Api (New-RecoveryFakeApi) -Elevated $true
+    Assert-Equal 'unverified-shape' $receipt.classification 'unexpected disk classification'
+    Assert-Equal 0 @($script:Calls | Where-Object Name -eq 'InspectVhd').Count 'unexpected VHD must not be opened'
+    Assert-NoRecoveryMutations 'unexpected VHD read-only'
+}
+Run-Test 'recovery inspection provider failures are fixed and redacted' {
+    Invoke-RecoveryFailure 'inventory-error' 'vm-recovery-inventory-query-failed'
+    Invoke-RecoveryFailure 'component-error' 'vm-recovery-component-query-failed'
+    Invoke-RecoveryFailure 'vhd-error' 'vm-recovery-vhd-query-failed'
+    Invoke-RecoveryFailure 'vhd-empty' 'vm-recovery-vhd-query-invalid'
+    Invoke-RecoveryFailure 'vhd-multiple' 'vm-recovery-vhd-query-invalid'
+    Invoke-RecoveryFailure 'ambiguous' 'vm-recovery-name-not-unique'
+    Invoke-RecoveryFailure 'inventory-drift' 'vm-recovery-observation-drift'
+}
+Run-Test 'recovery inspection requires elevation before any query' {
+    Reset-Case
+    $script:RecoveryCase = 'exact'
+    $message = $null
+    try {
+        Invoke-LocalCodingAgentVmRecoveryInspectionCore -Api (New-RecoveryFakeApi) `
+            -Elevated $false | Out-Null
+    } catch { $message = $_.Exception.Message }
+    Assert-Equal 'vm-recovery-inspection-requires-elevation' $message 'recovery elevation boundary'
+    Assert-Equal 0 $script:Calls.Count 'non-elevated recovery performs no query'
 }
 
 Run-Test 'success uses exact fixed scope and order' {

@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([switch]$Apply)
+param([switch]$Apply, [switch]$InspectExisting)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -12,6 +12,8 @@ $script:IsoLeaf = 'ubuntu-24.04.5-live-server-amd64.iso'
 $script:IsoLength = [long]4080486400
 $script:IsoSha256 = '97f3d7ffb032c3eb3b23d2c8be9cc76e60c2c1f2c0146ba5ba9fe01cafae0fd8'
 $script:Roles = @('disks', 'vm', 'media', 'state')
+$script:VmPath = $script:RuntimeRoot + '\vm'
+$script:VhdPath = $script:RuntimeRoot + '\disks\agent.vhdx'
 $script:ProjectRoot = 'F:\kakou'
 $script:PythonExe = 'C:\Users\wands\AppData\Local\Programs\Python\Python312\python.exe'
 $script:ValidatorArguments = '-B -S -W error -X utf8 -m tools.ci.local_runtime_prepare --validate-prepared-for-vm'
@@ -358,6 +360,236 @@ function Assert-RuntimeBudgetPhase {
     }
 }
 
+function Test-RecoveryFirstBootDvd {
+    param($Firmware, [string]$ExpectedPath)
+    try {
+        $bootOrder = @($Firmware.BootOrder)
+        if (@($bootOrder).Count -lt 1) { return $false }
+        $candidate = $bootOrder[0]
+        if ($null -ne $candidate.PSObject.Properties['Device']) { $candidate = $candidate.Device }
+        if ($null -eq $candidate -or $null -eq $candidate.PSObject.Properties['Path']) { return $false }
+        return Test-FixedPathEqual ([string]$candidate.Path) $ExpectedPath
+    } catch {
+        return $false
+    }
+}
+
+function New-RecoveryInspectionReceipt {
+    param(
+        [string]$Status,
+        [string]$Classification,
+        [AllowNull()][string]$VmId,
+        [string]$PowerState,
+        [int]$HardDiskCount,
+        [int]$DvdCount,
+        [int]$NetworkAdapterCount,
+        [bool]$CreationShapeExact,
+        [bool]$ConfigurationShapeExact,
+        [bool]$DvdShapeExact,
+        [bool]$FirmwareShapeExact
+    )
+    return [pscustomobject][ordered]@{
+        schema = 'coding-agent-local-vm-recovery-inspection/v1'
+        status = $Status
+        classification = $Classification
+        vmName = $script:VmName
+        vmId = $VmId
+        powerState = $PowerState
+        hardDiskCount = $HardDiskCount
+        dvdCount = $DvdCount
+        networkAdapterCount = $NetworkAdapterCount
+        creationShapeExact = $CreationShapeExact
+        configurationShapeExact = $ConfigurationShapeExact
+        dvdShapeExact = $DvdShapeExact
+        firmwareShapeExact = $FirmwareShapeExact
+        ownershipProven = $false
+        safeToRerunBootstrap = $false
+        automaticAdoptionAllowed = $false
+        mutationAttempted = $false
+        cleanupAttempted = $false
+        retryAttempted = $false
+    }
+}
+
+function Invoke-LocalCodingAgentVmRecoveryInspectionCore {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=$true)][hashtable]$Api,
+        [Parameter(Mandatory=$true)][bool]$Elevated
+    )
+
+    if (-not $Elevated) { throw 'vm-recovery-inspection-requires-elevation' }
+    $requiredOperations = @(
+        'ListVMs', 'GetHardDisks', 'InspectVhd', 'GetDvds', 'GetFirmware', 'GetNetworkAdapters')
+    foreach ($name in $requiredOperations) {
+        if (-not $Api.ContainsKey($name) -or $Api[$name] -isnot [scriptblock]) {
+            throw 'vm-recovery-inspection-api-invalid'
+        }
+    }
+
+    try { $vms = @(& $Api.ListVMs) }
+    catch { throw 'vm-recovery-inventory-query-failed' }
+    if (@($vms).Count -gt 128) { throw 'vm-recovery-inventory-bound-exceeded' }
+    $matches = @($vms | Where-Object {
+        try { [string]::Equals([string]$_.Name, $script:VmName, [StringComparison]::OrdinalIgnoreCase) }
+        catch { $false }
+    })
+    if (@($matches).Count -gt 1) { throw 'vm-recovery-name-not-unique' }
+    if (@($matches).Count -eq 0) {
+        return New-RecoveryInspectionReceipt -Status 'no-existing-vm' -Classification 'absent' `
+            -VmId $null -PowerState 'absent' -HardDiskCount 0 -DvdCount 0 -NetworkAdapterCount 0 `
+            -CreationShapeExact $false -ConfigurationShapeExact $false `
+            -DvdShapeExact $false -FirmwareShapeExact $false
+    }
+
+    $vm = $matches[0]
+    try {
+        $vmId = [guid]$vm.Id
+        if ($vmId -eq [guid]::Empty) { throw 'invalid' }
+        [int]$generation = $vm.Generation
+        [long]$memoryStartup = $vm.MemoryStartup
+        [int]$processorCount = $vm.ProcessorCount
+        [bool]$dynamicMemory = $vm.DynamicMemoryEnabled
+        [bool]$automaticCheckpoints = $vm.AutomaticCheckpointsEnabled
+        $powerState = switch ([string]$vm.State) {
+            'Off' { 'off' }
+            'Running' { 'running' }
+            default { 'other' }
+        }
+        $vmNameExact = [string]::Equals([string]$vm.Name, $script:VmName, [StringComparison]::Ordinal)
+        $vmPathExact = Test-FixedPathEqual ([string]$vm.Path) $script:VmPath
+        $snapshotPathExact = Test-FixedPathEqual ([string]$vm.SnapshotFileLocation) $script:VmPath
+        $pagingPathExact = Test-FixedPathEqual ([string]$vm.SmartPagingFilePath) $script:VmPath
+        $startActionExact = [string]$vm.AutomaticStartAction -ceq 'Nothing'
+        $stopActionExact = [string]$vm.AutomaticStopAction -ceq 'ShutDown'
+        $checkpointTypeExact = [string]$vm.CheckpointType -ceq 'Disabled'
+    } catch {
+        throw 'vm-recovery-observation-invalid'
+    }
+
+    try {
+        $hardDisks = @(& $Api.GetHardDisks $vm)
+        $dvds = @(& $Api.GetDvds $vm)
+        $networkAdapters = @(& $Api.GetNetworkAdapters $vm)
+        $firmwareItems = if ($generation -eq 2) { @(& $Api.GetFirmware $vm) } else { @() }
+    } catch {
+        throw 'vm-recovery-component-query-failed'
+    }
+    if (@($hardDisks).Count -gt 8 -or @($dvds).Count -gt 8 -or
+        @($networkAdapters).Count -gt 8 -or @($firmwareItems).Count -gt 1) {
+        throw 'vm-recovery-component-bound-exceeded'
+    }
+
+    $hardDiskShapeExact = $false
+    $vhdShapeExact = $false
+    if (@($hardDisks).Count -eq 1) {
+        try {
+            $hardDiskShapeExact = (
+                (Test-FixedPathEqual ([string]$hardDisks[0].Path) $script:VhdPath) -and
+                [string]$hardDisks[0].ControllerType -ceq 'SCSI' -and
+                [int]$hardDisks[0].ControllerNumber -eq 0 -and
+                [int]$hardDisks[0].ControllerLocation -eq 0)
+        } catch { $hardDiskShapeExact = $false }
+        if ($hardDiskShapeExact) {
+            try { $vhdItems = @(& $Api.InspectVhd $script:VhdPath) }
+            catch { throw 'vm-recovery-vhd-query-failed' }
+            if (@($vhdItems).Count -ne 1) { throw 'vm-recovery-vhd-query-invalid' }
+            if (@($vhdItems).Count -eq 1) {
+                try {
+                    $vhdShapeExact = (
+                        (Test-FixedPathEqual ([string]$vhdItems[0].Path) $script:VhdPath) -and
+                        [long]$vhdItems[0].Size -eq [long](24GB) -and
+                        [string]$vhdItems[0].VhdFormat -ceq 'VHDX' -and
+                        [string]$vhdItems[0].VhdType -ceq 'Dynamic')
+                } catch { $vhdShapeExact = $false }
+            }
+        }
+    }
+
+    $networkShapeExact = $false
+    if (@($networkAdapters).Count -eq 1) {
+        try {
+            $networkShapeExact = [string]::Equals(
+                [string]$networkAdapters[0].SwitchName, $script:SwitchName, [StringComparison]::Ordinal)
+        } catch { $networkShapeExact = $false }
+    }
+
+    $dvdShapeExact = $false
+    if (@($dvds).Count -eq 1) {
+        try {
+            $dvdShapeExact = (
+                (Test-FixedPathEqual ([string]$dvds[0].Path) ($script:RuntimeRoot + '\media\' + $script:IsoLeaf)) -and
+                [string]$dvds[0].ControllerType -ceq 'SCSI' -and
+                [int]$dvds[0].ControllerNumber -eq 0 -and
+                [int]$dvds[0].ControllerLocation -eq 1)
+        } catch { $dvdShapeExact = $false }
+    }
+
+    $firmwareShapeExact = $false
+    if (@($firmwareItems).Count -eq 1 -and $dvdShapeExact) {
+        try {
+            $firmwareShapeExact = (
+                [string]$firmwareItems[0].SecureBoot -ceq 'On' -and
+                [string]$firmwareItems[0].SecureBootTemplate -ceq 'MicrosoftUEFICertificateAuthority' -and
+                (Test-RecoveryFirstBootDvd -Firmware $firmwareItems[0] `
+                    -ExpectedPath ($script:RuntimeRoot + '\media\' + $script:IsoLeaf)))
+        } catch { $firmwareShapeExact = $false }
+    }
+
+    $creationShapeExact = (
+        $vmNameExact -and $generation -eq 2 -and $memoryStartup -eq [long](8GB) -and
+        $vmPathExact -and $hardDiskShapeExact -and $vhdShapeExact -and $networkShapeExact)
+    $configurationShapeExact = (
+        $creationShapeExact -and $processorCount -eq 4 -and -not $dynamicMemory -and
+        $startActionExact -and $stopActionExact -and -not $automaticCheckpoints -and
+        $checkpointTypeExact -and $snapshotPathExact -and $pagingPathExact)
+
+    $classification = if (-not $creationShapeExact) {
+        'unverified-shape'
+    } elseif (-not $configurationShapeExact) {
+        'created-before-or-during-configuration'
+    } elseif (@($dvds).Count -eq 0) {
+        'configured-before-dvd'
+    } elseif (-not $dvdShapeExact) {
+        'unverified-dvd-shape'
+    } elseif (-not $firmwareShapeExact) {
+        'dvd-attached-before-or-during-firmware'
+    } elseif ($powerState -ceq 'off') {
+        'configured-off-before-start-or-start-failed'
+    } elseif ($powerState -ceq 'running') {
+        'running-before-or-after-post-start-validation'
+    } else {
+        'configured-unverified-power-state'
+    }
+
+    try { $finalVms = @(& $Api.ListVMs) }
+    catch { throw 'vm-recovery-inventory-query-failed' }
+    if (@($finalVms).Count -gt 128) { throw 'vm-recovery-inventory-bound-exceeded' }
+    $finalMatches = @($finalVms | Where-Object {
+        try { [string]::Equals([string]$_.Name, $script:VmName, [StringComparison]::OrdinalIgnoreCase) }
+        catch { $false }
+    })
+    if (@($finalMatches).Count -ne 1) { throw 'vm-recovery-observation-drift' }
+    try {
+        $finalId = [guid]$finalMatches[0].Id
+        $finalPowerState = switch ([string]$finalMatches[0].State) {
+            'Off' { 'off' }
+            'Running' { 'running' }
+            default { 'other' }
+        }
+    } catch { throw 'vm-recovery-observation-invalid' }
+    if ($finalId -ne $vmId -or $finalPowerState -cne $powerState) {
+        throw 'vm-recovery-observation-drift'
+    }
+
+    return New-RecoveryInspectionReceipt -Status 'manual-disposition-required' `
+        -Classification $classification -VmId $vmId.ToString('D') -PowerState $powerState `
+        -HardDiskCount @($hardDisks).Count -DvdCount @($dvds).Count `
+        -NetworkAdapterCount @($networkAdapters).Count -CreationShapeExact $creationShapeExact `
+        -ConfigurationShapeExact $configurationShapeExact -DvdShapeExact $dvdShapeExact `
+        -FirmwareShapeExact $firmwareShapeExact
+}
+
 function Invoke-LocalCodingAgentVmBootstrapCore {
     [CmdletBinding()]
     param(
@@ -430,12 +662,12 @@ function Invoke-LocalCodingAgentVmBootstrapCore {
 
     try { $vms = @(& $Api.ListVMs) }
     catch { throw 'vm-inventory-query-failed' }
-    if ($vms.Count -gt 128) { throw 'vm-inventory-bound-exceeded' }
+    if (@($vms).Count -gt 128) { throw 'vm-inventory-bound-exceeded' }
     $matches = @($vms | Where-Object {
         try { [string]::Equals([string]$_.Name, $script:VmName, [StringComparison]::OrdinalIgnoreCase) }
         catch { $false }
     })
-    if ($matches.Count -ne 0) { throw 'vm-already-exists' }
+    if (@($matches).Count -ne 0) { throw 'vm-already-exists' }
 
     try { $switches = @(& $Api.ListSwitches) }
     catch { throw 'switch-inventory-query-failed' }
@@ -453,9 +685,9 @@ function Invoke-LocalCodingAgentVmBootstrapCore {
         Name = $script:VmName
         Generation = 2
         MemoryStartupBytes = [long](8GB)
-        NewVHDPath = $root + '\disks\agent.vhdx'
+        NewVHDPath = $script:VhdPath
         NewVHDSizeBytes = [long](24GB)
-        Path = $root + '\vm'
+        Path = $script:VmPath
         SwitchName = $script:SwitchName
     }
     try {
@@ -477,8 +709,8 @@ function Invoke-LocalCodingAgentVmBootstrapCore {
         AutomaticStopAction = 'ShutDown'
         AutomaticCheckpointsEnabled = $false
         CheckpointType = 'Disabled'
-        SnapshotFileLocation = $root + '\vm'
-        SmartPagingFilePath = $root + '\vm'
+        SnapshotFileLocation = $script:VmPath
+        SmartPagingFilePath = $script:VmPath
     }
     try { & $Api.SetVM $vm $setParameters }
     catch { throw 'vm-configure-failed-preserved-no-retry' }
@@ -580,7 +812,37 @@ function New-LocalCodingAgentVmApi {
             param($Vm)
             Hyper-V\Start-VM -VM $Vm -Passthru -ErrorAction Stop
         }
+        GetHardDisks = {
+            param($Vm)
+            @(Hyper-V\Get-VMHardDiskDrive -VM $Vm -ErrorAction Stop)
+        }
+        InspectVhd = {
+            param([string]$Path)
+            @(Hyper-V\Get-VHD -Path $Path -ErrorAction Stop)
+        }
+        GetDvds = {
+            param($Vm)
+            @(Hyper-V\Get-VMDvdDrive -VM $Vm -ErrorAction Stop)
+        }
+        GetFirmware = {
+            param($Vm)
+            @(Hyper-V\Get-VMFirmware -VM $Vm -ErrorAction Stop)
+        }
+        GetNetworkAdapters = {
+            param($Vm)
+            @(Hyper-V\Get-VMNetworkAdapter -VM $Vm -ErrorAction Stop)
+        }
     }
+}
+
+function Invoke-LocalCodingAgentVmRecoveryInspection {
+    [CmdletBinding()]
+    param()
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+        throw 'vm-recovery-inspection-windows-only'
+    }
+    Invoke-LocalCodingAgentVmRecoveryInspectionCore -Api (New-LocalCodingAgentVmApi) `
+        -Elevated (Test-LocalAdministratorToken)
 }
 
 function Invoke-LocalCodingAgentVmBootstrap {
@@ -594,19 +856,38 @@ function Invoke-LocalCodingAgentVmBootstrap {
 
 if ($MyInvocation.InvocationName -ne '.') {
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-    if (-not $Apply) {
+    if ($Apply -and $InspectExisting) {
+        [Console]::WriteLine('{"schema":"coding-agent-local-vm-bootstrap/v1","status":"argument-conflict"}')
+        exit 2
+    }
+    if (-not $Apply -and -not $InspectExisting) {
         [Console]::WriteLine('{"schema":"coding-agent-local-vm-bootstrap/v1","status":"apply-flag-required"}')
         exit 2
     }
+    $outputSchema = if ($InspectExisting) {
+        'coding-agent-local-vm-recovery-inspection/v1'
+    } else {
+        'coding-agent-local-vm-bootstrap/v1'
+    }
     try {
-        $result = Invoke-LocalCodingAgentVmBootstrap
+        $result = if ($InspectExisting) {
+            Invoke-LocalCodingAgentVmRecoveryInspection
+        } else {
+            Invoke-LocalCodingAgentVmBootstrap
+        }
         [Console]::WriteLine(($result | ConvertTo-Json -Depth 4 -Compress))
         exit 0
     } catch {
         $fixed = [string]$_.Exception.Message
-        if ($fixed -notmatch '^[a-z0-9-]+$') { $fixed = 'vm-bootstrap-unclassified-failure' }
+        if ($fixed -notmatch '^[a-z0-9-]+$') {
+            $fixed = if ($InspectExisting) {
+                'vm-recovery-inspection-unclassified-failure'
+            } else {
+                'vm-bootstrap-unclassified-failure'
+            }
+        }
         [Console]::WriteLine(([ordered]@{
-            schema='coding-agent-local-vm-bootstrap/v1'; status='failed-stopped-no-retry'; error=$fixed
+            schema=$outputSchema; status='failed-stopped-no-retry'; error=$fixed
         } | ConvertTo-Json -Compress))
         exit 1
     }
