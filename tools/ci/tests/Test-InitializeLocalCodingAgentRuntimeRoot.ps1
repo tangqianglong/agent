@@ -68,6 +68,21 @@ function New-InheritedAcl([string]$OwnerSid = $script:CallerSid) {
         )
     }
 }
+function New-InheritedPrivateAcl([string]$OwnerSid = $script:AdministratorsSid) {
+    $inheritance = [int][Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+        [int][Security.AccessControl.InheritanceFlags]::ObjectInherit
+    $rights = [int64][Security.AccessControl.FileSystemRights]::FullControl
+    return [pscustomobject]@{
+        OwnerSid = $OwnerSid
+        DaclProtected = $false
+        Rules = @(
+            (New-AclRule $script:CallerSid $rights 'Allow' $true $inheritance 0),
+            (New-AclRule $script:SystemSid $rights 'Allow' $true $inheritance 0),
+            (New-AclRule $script:AdministratorsSid $rights 'Allow' $true $inheritance 0)
+        )
+    }
+}
+
 function New-PrivateAcl([string]$OwnerSid = $script:CallerSid) {
     $inheritance = [int][Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
         [int][Security.AccessControl.InheritanceFlags]::ObjectInherit
@@ -98,6 +113,18 @@ function Add-PrivateLayout {
     foreach ($role in $script:Roles) {
         $path = $script:Root + '\' + $role
         $children += Add-DirectoryState $path (New-PrivateAcl)
+    }
+    $script:Children[$script:Root] = $children
+}
+function Add-KnownPartialPrivateLayout([int]$RoleCount) {
+    if ($RoleCount -lt 0 -or $RoleCount -gt $script:Roles.Count) { throw 'invalid fixture role count' }
+    [void](Add-DirectoryState $script:Root (New-PrivateAcl))
+    $children = @()
+    for ($index = 0; $index -lt $RoleCount; $index++) {
+        $role = $script:Roles[$index]
+        $path = $script:Root + '\' + $role
+        $acl = if ($index -eq ($RoleCount - 1)) { New-InheritedPrivateAcl } else { New-PrivateAcl }
+        $children += Add-DirectoryState $path $acl
     }
     $script:Children[$script:Root] = $children
 }
@@ -153,7 +180,15 @@ function New-FakeApi {
                 throw 'fixture private create failure'
             }
             if ($script:Items.ContainsKey($LiteralPath)) { throw 'fixture collision' }
-            $item = Add-DirectoryState $LiteralPath (New-InheritedAcl)
+            $initialOwner = if ($LiteralPath -ceq $script:Root) {
+                $script:CallerSid
+            } else {
+                # An elevated Windows process can create a child owned by Administrators even
+                # when the protected parent grants the caller full control. Production must
+                # normalize this transient owner rather than reject its own secure child.
+                $script:AdministratorsSid
+            }
+            $item = Add-DirectoryState $LiteralPath (New-InheritedAcl $initialOwner)
             if ($LiteralPath -cne $script:Root) {
                 $script:Children[$script:Root] = @($script:Children[$script:Root]) + $item
             }
@@ -186,13 +221,23 @@ function New-FakeApi {
         }
     }
 }
-function Invoke-Core([bool]$Elevated, [bool]$RecoveryAuthorized) {
+function Invoke-Core(
+    [bool]$Elevated,
+    [bool]$RecoveryAuthorized,
+    [bool]$PartialRecoveryAuthorized = $false
+) {
     return Invoke-LocalCodingAgentRuntimeRootCore -Api (New-FakeApi) `
-        -Elevated $Elevated -RecoveryAuthorized $RecoveryAuthorized
+        -Elevated $Elevated -RecoveryAuthorized $RecoveryAuthorized `
+        -PartialRecoveryAuthorized $PartialRecoveryAuthorized
 }
-function Invoke-ExpectedFailure([string]$Expected, [bool]$Elevated = $true, [bool]$RecoveryAuthorized = $false) {
+function Invoke-ExpectedFailure(
+    [string]$Expected,
+    [bool]$Elevated = $true,
+    [bool]$RecoveryAuthorized = $false,
+    [bool]$PartialRecoveryAuthorized = $false
+) {
     $message = $null
-    try { Invoke-Core $Elevated $RecoveryAuthorized | Out-Null }
+    try { Invoke-Core $Elevated $RecoveryAuthorized $PartialRecoveryAuthorized | Out-Null }
     catch { $message = [string]$_.Exception.Message }
     Assert-Equal $Expected $message 'fixed failure'
     Assert-False ($message -match 'fixture') 'provider detail leaked'
@@ -248,7 +293,8 @@ Run-Test 'absent root creates exact private skeleton' {
     Assert-Equal 'coding-agent-local-runtime-root/v1' $receipt.schema 'schema'
     Assert-Equal 'initialized' $receipt.status 'status'
     Assert-True $receipt.createdRoot 'created root receipt'
-    Assert-False $receipt.recoveredKnownEmptyRoot 'not recovery'
+    Assert-False $receipt.recoveredKnownEmptyRoot 'not empty-root recovery'
+    Assert-False $receipt.recoveredKnownPartialLayout 'not partial-layout recovery'
     Assert-True $receipt.daclProtected 'protected receipt'
     Assert-Equal 3 $receipt.trustedPrincipalCount 'trusted count'
     Assert-False $receipt.cleanupAttempted 'no cleanup'
@@ -257,6 +303,16 @@ Run-Test 'absent root creates exact private skeleton' {
     Assert-Equal 5 @($script:Calls | Where-Object Name -eq 'NewDirectory').Count 'directory creates'
     Assert-Equal 5 @($script:Calls | Where-Object Name -eq 'SetPrivateAcl').Count 'ACL writes'
     Assert-Equal 0 @($receipt | ConvertTo-Json -Depth 4 | Select-String 'S-1-5-').Count 'receipt hides SIDs'
+}
+Run-Test 'elevated role creation normalizes the transient Administrators owner' {
+    Reset-Case
+    $receipt = Invoke-Core $true $false
+    Assert-Equal 'initialized' $receipt.status 'status'
+    foreach ($role in $script:Roles) {
+        $path = $script:Root + '\' + $role
+        Assert-Equal $script:CallerSid $script:Acls[$path].OwnerSid "normalized owner $role"
+        Assert-True $script:Acls[$path].DaclProtected "protected role $role"
+    }
 }
 Run-Test 'explicit recovery switch does not change absent-root semantics' {
     Reset-Case
@@ -289,6 +345,60 @@ Run-Test 'exact initialized layout is read-only idempotent validation' {
     Assert-False $receipt.createdRoot 'created root'
     Assert-False $receipt.recoveredKnownEmptyRoot 'recovered root'
     Assert-NoMutations 'idempotent validation'
+}
+Run-Test 'protected partial prefix requires an explicit partial-recovery flag' {
+    Reset-Case
+    Add-KnownPartialPrivateLayout 1
+    Invoke-ExpectedFailure 'runtime-existing-private-layout-invalid'
+    Assert-NoMutations 'partial recovery flag boundary'
+}
+Run-Test 'explicit partial recovery normalizes the inherited role and completes the skeleton' {
+    Reset-Case
+    Add-KnownPartialPrivateLayout 1
+    $receipt = Invoke-Core $true $false $true
+    Assert-Equal 'initialized' $receipt.status 'status'
+    Assert-False $receipt.createdRoot 'existing root'
+    Assert-False $receipt.recoveredKnownEmptyRoot 'not empty-root recovery'
+    Assert-True $receipt.recoveredKnownPartialLayout 'partial recovery receipt'
+    Assert-Equal 3 @($script:Calls | Where-Object Name -eq 'NewDirectory').Count 'remaining role creates'
+    Assert-Equal 4 @($script:Calls | Where-Object Name -eq 'SetPrivateAcl').Count 'one normalization plus three new ACLs'
+    foreach ($role in $script:Roles) {
+        $path = $script:Root + '\' + $role
+        Assert-PrivateAclFacts $script:Acls[$path] $script:CallerSid
+        Assert-Equal 0 @($script:Children[$path]).Count "empty recovered role $role"
+    }
+}
+Run-Test 'partial recovery resumes after multiple already-private prefix roles' {
+    Reset-Case
+    Add-KnownPartialPrivateLayout 3
+    $receipt = Invoke-Core $true $false $true
+    Assert-True $receipt.recoveredKnownPartialLayout 'partial recovery receipt'
+    Assert-Equal 1 @($script:Calls | Where-Object Name -eq 'NewDirectory').Count 'only final role created'
+    Assert-Equal 2 @($script:Calls | Where-Object Name -eq 'SetPrivateAcl').Count 'last inherited role and final role normalized'
+}
+Run-Test 'partial recovery rejects a non-prefix namespace without mutation' {
+    Reset-Case
+    [void](Add-DirectoryState $script:Root (New-PrivateAcl))
+    $unexpected = Add-DirectoryState ($script:Root + '\vm') (New-InheritedPrivateAcl)
+    $script:Children[$script:Root] = @($unexpected)
+    Invoke-ExpectedFailure 'runtime-known-partial-layout-contract-invalid' $true $false $true
+    Assert-NoMutations 'non-prefix partial layout'
+}
+Run-Test 'partial recovery rejects content inside an existing role without mutation' {
+    Reset-Case
+    Add-KnownPartialPrivateLayout 1
+    $script:Children[$script:Root + '\disks'] = @(
+        New-FileItem ($script:Root + '\disks\unexpected.vhdx'))
+    Invoke-ExpectedFailure 'runtime-known-partial-layout-contract-invalid' $true $false $true
+    Assert-NoMutations 'nonempty partial role'
+}
+Run-Test 'partial recovery rejects an untrusted inherited ACL without mutation' {
+    Reset-Case
+    Add-KnownPartialPrivateLayout 1
+    $script:Acls[$script:Root + '\disks'].Rules +=
+        New-AclRule 'S-1-5-32-545' 1179817 'Allow' $true 0 0
+    Invoke-ExpectedFailure 'runtime-known-partial-layout-contract-invalid' $true $false $true
+    Assert-NoMutations 'foreign inherited partial ACL'
 }
 Run-Test 'non-elevated fails before identity or filesystem calls' {
     Reset-Case

@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [switch]$Apply,
-    [switch]$RecoverKnownEmptyRoot
+    [switch]$RecoverKnownEmptyRoot,
+    [switch]$RecoverKnownPartialLayout
 )
 
 Set-StrictMode -Version Latest
@@ -81,6 +82,16 @@ function Get-ExpectedPrivateRuleKeys {
         Sort-Object -CaseSensitive
 }
 
+function Get-ExpectedInheritedPrivateRuleKeys {
+    param([string]$CallerSid)
+    $rights = [int64][Security.AccessControl.FileSystemRights]::FullControl
+    $inheritance = [int][Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+        [int][Security.AccessControl.InheritanceFlags]::ObjectInherit
+    return @($CallerSid, $script:SystemSid, $script:AdministratorsSid) |
+        ForEach-Object { '{0}|{1}|Allow|True|{2}|0' -f $_, $rights, $inheritance } |
+        Sort-Object -CaseSensitive
+}
+
 function Assert-PrivateAclFacts {
     param($AclFacts, [string]$CallerSid)
     try {
@@ -104,6 +115,34 @@ function Assert-PrivateAclFacts {
         }
     } catch {
         throw 'runtime-private-acl-invalid'
+    }
+}
+
+function Assert-InheritedPrivateAclFacts {
+    param($AclFacts, [string]$CallerSid)
+    try {
+        $ownerSid = [string]$AclFacts.OwnerSid
+        if ($null -eq $AclFacts -or
+            ($ownerSid -cne $CallerSid -and $ownerSid -cne $script:AdministratorsSid) -or
+            [bool]$AclFacts.DaclProtected) {
+            throw 'invalid'
+        }
+        $actual = @($AclFacts.Rules | ForEach-Object {
+            '{0}|{1}|{2}|{3}|{4}|{5}' -f
+                [string]$_.Sid,
+                [int64]$_.Rights,
+                [string]$_.AccessType,
+                [bool]$_.IsInherited,
+                [int]$_.InheritanceFlags,
+                [int]$_.PropagationFlags
+        } | Sort-Object -CaseSensitive)
+        $expected = @(Get-ExpectedInheritedPrivateRuleKeys $CallerSid)
+        if ($actual.Count -ne $expected.Count -or
+            ($actual -join "`n") -cne ($expected -join "`n")) {
+            throw 'invalid'
+        }
+    } catch {
+        throw 'runtime-inherited-private-acl-invalid'
     }
 }
 
@@ -160,6 +199,59 @@ function Assert-NewlyCreatedEmptyDirectory {
     Assert-EmptyDirectory $Api $Path 'runtime-created-directory-not-empty-preserved-no-retry'
 }
 
+function Assert-NewlyCreatedEmptyRoleDirectory {
+    param([hashtable]$Api, [string]$Path)
+    $item = Get-RuntimeItem $Api $Path 'runtime-created-directory-query-failed-preserved-no-retry'
+    Assert-FixedDirectoryItem $item $Path
+    # A child created by an elevated Windows process can transiently be owned by
+    # Administrators even under the already-verified private parent. Do not adopt
+    # any pre-existing path: the caller checked the exact namespace immediately
+    # before NewDirectory. Require the new child to remain empty, then install and
+    # verify the fixed caller/System/Administrators ACL before proceeding.
+    Assert-EmptyDirectory $Api $Path 'runtime-created-directory-not-empty-preserved-no-retry'
+}
+
+function Assert-KnownPartialPrivateLayoutContract {
+    param([hashtable]$Api, $RootItem, $RootAclFacts, [string]$CallerSid)
+    try {
+        Assert-FixedDirectoryItem $RootItem $script:RuntimeRoot
+        Assert-PrivateAclFacts $RootAclFacts $CallerSid
+        $children = @(Get-RuntimeChildren $Api $script:RuntimeRoot 'invalid')
+        $actualPaths = @($children | ForEach-Object { [string]$_.FullName } | Sort-Object -CaseSensitive)
+        $existingRoleCount = -1
+        for ($count = 0; $count -le $script:Roles.Count; $count++) {
+            $expectedPaths = @($script:Roles | Select-Object -First $count |
+                ForEach-Object { $script:RuntimeRoot + '\' + $_ } | Sort-Object -CaseSensitive)
+            if (($actualPaths -join "`n") -ceq ($expectedPaths -join "`n")) {
+                $existingRoleCount = $count
+                break
+            }
+        }
+        if ($existingRoleCount -lt 0) { throw 'invalid' }
+
+        $needsAcl = New-Object 'Collections.Generic.List[string]'
+        for ($index = 0; $index -lt $existingRoleCount; $index++) {
+            $path = $script:RuntimeRoot + '\' + $script:Roles[$index]
+            $item = Get-RuntimeItem $Api $path 'invalid'
+            Assert-FixedDirectoryItem $item $path
+            Assert-EmptyDirectory $Api $path 'invalid'
+            $facts = Get-RuntimeAclFacts $Api $path 'invalid'
+            try {
+                Assert-PrivateAclFacts $facts $CallerSid
+            } catch {
+                Assert-InheritedPrivateAclFacts $facts $CallerSid
+                $needsAcl.Add($path)
+            }
+        }
+        return [pscustomobject][ordered]@{
+            existingRoleCount = $existingRoleCount
+            needsAcl = @($needsAcl)
+        }
+    } catch {
+        throw 'runtime-known-partial-layout-contract-invalid'
+    }
+}
+
 function Set-AndVerifyPrivateAcl {
     param([hashtable]$Api, [string]$Path, [string]$CallerSid)
     try { & $Api.SetPrivateAcl $Path $CallerSid }
@@ -196,7 +288,12 @@ function Assert-ExactPrivateLayout {
 }
 
 function New-RuntimeRootReceipt {
-    param([string]$Status, [bool]$CreatedRoot, [bool]$RecoveredKnownEmptyRoot)
+    param(
+        [string]$Status,
+        [bool]$CreatedRoot,
+        [bool]$RecoveredKnownEmptyRoot,
+        [bool]$RecoveredKnownPartialLayout
+    )
     return [pscustomobject][ordered]@{
         schema = 'coding-agent-local-runtime-root/v1'
         status = $Status
@@ -204,6 +301,7 @@ function New-RuntimeRootReceipt {
         roles = @($script:Roles)
         createdRoot = $CreatedRoot
         recoveredKnownEmptyRoot = $RecoveredKnownEmptyRoot
+        recoveredKnownPartialLayout = $RecoveredKnownPartialLayout
         daclProtected = $true
         trustedPrincipalCount = 3
         cleanupAttempted = $false
@@ -226,7 +324,8 @@ function Invoke-LocalCodingAgentRuntimeRootCore {
     param(
         [Parameter(Mandatory=$true)][hashtable]$Api,
         [Parameter(Mandatory=$true)][bool]$Elevated,
-        [Parameter(Mandatory=$true)][bool]$RecoveryAuthorized
+        [Parameter(Mandatory=$true)][bool]$RecoveryAuthorized,
+        [bool]$PartialRecoveryAuthorized = $false
     )
 
     if (-not $Elevated) { throw 'runtime-root-requires-elevation' }
@@ -238,6 +337,9 @@ function Invoke-LocalCodingAgentRuntimeRootCore {
     $rootItem = Get-RuntimeItem $Api $script:RuntimeRoot 'runtime-root-query-failed'
     $createdRoot = $false
     $recovered = $false
+    $recoveredPartial = $false
+    $existingRoleCount = 0
+    $partialNeedsAcl = @()
 
     if ($null -eq $rootItem) {
         try { & $Api.NewDirectory $script:RuntimeRoot }
@@ -248,19 +350,35 @@ function Invoke-LocalCodingAgentRuntimeRootCore {
         Assert-FixedDirectoryItem $rootItem $script:RuntimeRoot
         $rootAcl = Get-RuntimeAclFacts $Api $script:RuntimeRoot 'runtime-root-query-failed'
         if ([bool]$rootAcl.DaclProtected) {
-            Assert-ExactPrivateLayout $Api $callerSid 'runtime-existing-private-layout-invalid'
-            return New-RuntimeRootReceipt 'already-initialized' $false $false
+            try {
+                Assert-ExactPrivateLayout $Api $callerSid 'runtime-existing-private-layout-invalid'
+                return New-RuntimeRootReceipt 'already-initialized' $false $false $false
+            } catch {
+                if (-not $PartialRecoveryAuthorized) { throw 'runtime-existing-private-layout-invalid' }
+            }
+            $partial = Assert-KnownPartialPrivateLayoutContract $Api $rootItem $rootAcl $callerSid
+            $existingRoleCount = [int]$partial.existingRoleCount
+            $partialNeedsAcl = @($partial.needsAcl)
+            $recoveredPartial = $true
+        } else {
+            if (-not $RecoveryAuthorized) { throw 'runtime-known-empty-root-recovery-flag-required' }
+            Assert-KnownEmptyRootRecoveryContract $Api $rootItem $rootAcl $callerSid
+            $recovered = $true
         }
-        if (-not $RecoveryAuthorized) { throw 'runtime-known-empty-root-recovery-flag-required' }
-        Assert-KnownEmptyRootRecoveryContract $Api $rootItem $rootAcl $callerSid
-        $recovered = $true
     }
 
-    Set-AndVerifyPrivateAcl $Api $script:RuntimeRoot $callerSid
+    if (-not $recoveredPartial) {
+        Set-AndVerifyPrivateAcl $Api $script:RuntimeRoot $callerSid
+    } else {
+        foreach ($path in $partialNeedsAcl) {
+            Set-AndVerifyPrivateAcl $Api $path $callerSid
+        }
+    }
 
-    foreach ($role in $script:Roles) {
+    for ($roleIndex = $existingRoleCount; $roleIndex -lt $script:Roles.Count; $roleIndex++) {
+        $role = $script:Roles[$roleIndex]
         $path = $script:RuntimeRoot + '\' + $role
-        $knownPaths = @($script:Roles | Select-Object -First ([array]::IndexOf($script:Roles, $role)) |
+        $knownPaths = @($script:Roles | Select-Object -First $roleIndex |
             ForEach-Object { $script:RuntimeRoot + '\' + $_ } | Sort-Object -CaseSensitive)
         $currentPaths = @(Get-RuntimeChildren $Api $script:RuntimeRoot 'runtime-root-layout-query-failed-preserved-no-retry' |
             ForEach-Object { [string]$_.FullName } | Sort-Object -CaseSensitive)
@@ -269,12 +387,12 @@ function Invoke-LocalCodingAgentRuntimeRootCore {
         }
         try { & $Api.NewDirectory $path }
         catch { throw 'runtime-role-create-failed-preserved-no-retry' }
-        Assert-NewlyCreatedEmptyDirectory $Api $path $callerSid
+        Assert-NewlyCreatedEmptyRoleDirectory $Api $path
         Set-AndVerifyPrivateAcl $Api $path $callerSid
     }
 
     Assert-ExactPrivateLayout $Api $callerSid 'runtime-final-layout-invalid-preserved-no-retry'
-    return New-RuntimeRootReceipt 'initialized' $createdRoot $recovered
+    return New-RuntimeRootReceipt 'initialized' $createdRoot $recovered $recoveredPartial
 }
 
 function Test-LocalAdministratorToken {
@@ -342,12 +460,16 @@ function New-LocalCodingAgentRuntimeRootApi {
 
 function Invoke-LocalCodingAgentRuntimeRootInitialization {
     [CmdletBinding()]
-    param([bool]$RecoveryAuthorized)
+    param(
+        [bool]$RecoveryAuthorized,
+        [bool]$PartialRecoveryAuthorized
+    )
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
         throw 'runtime-root-windows-only'
     }
     Invoke-LocalCodingAgentRuntimeRootCore -Api (New-LocalCodingAgentRuntimeRootApi) `
-        -Elevated (Test-LocalAdministratorToken) -RecoveryAuthorized $RecoveryAuthorized
+        -Elevated (Test-LocalAdministratorToken) -RecoveryAuthorized $RecoveryAuthorized `
+        -PartialRecoveryAuthorized $PartialRecoveryAuthorized
 }
 
 if ($MyInvocation.InvocationName -ne '.') {
@@ -357,7 +479,9 @@ if ($MyInvocation.InvocationName -ne '.') {
         exit 2
     }
     try {
-        $result = Invoke-LocalCodingAgentRuntimeRootInitialization -RecoveryAuthorized ([bool]$RecoverKnownEmptyRoot)
+        $result = Invoke-LocalCodingAgentRuntimeRootInitialization `
+            -RecoveryAuthorized ([bool]$RecoverKnownEmptyRoot) `
+            -PartialRecoveryAuthorized ([bool]$RecoverKnownPartialLayout)
         [Console]::WriteLine(($result | ConvertTo-Json -Depth 4 -Compress))
         exit 0
     } catch {
