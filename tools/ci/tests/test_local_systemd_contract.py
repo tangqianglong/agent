@@ -37,7 +37,20 @@ class LocalSystemdContractTests(unittest.TestCase):
     def setUpClass(cls):
         from tools.ci import validate_local_systemd_contract as policy
         cls.policy = policy
+        cls.api = (ASSETS / "coding-agent-api.service").read_bytes()
         cls.worker = (ASSETS / "coding-agent-worker.service").read_bytes()
+        cls.guest_verifier = (ROOT / policy.GUEST_VERIFIER_RELATIVE).read_bytes()
+        cls.shell_lint = (ROOT / "tools/ci/lint_shell_scripts.sh").read_bytes()
+        cls.readme = (ASSETS / "README.md").read_bytes()
+
+    def validate_guest_verifier(self, verifier=None, api=None, worker=None, shell_lint=None, readme=None):
+        self.policy.validate_guest_verifier(
+            self.guest_verifier if verifier is None else verifier,
+            self.api if api is None else api,
+            self.worker if worker is None else worker,
+            self.shell_lint if shell_lint is None else shell_lint,
+            self.readme if readme is None else readme,
+        )
 
     def test_repository_contract(self):
         self.policy.validate_repository(ROOT)
@@ -47,6 +60,42 @@ class LocalSystemdContractTests(unittest.TestCase):
 
     def test_worker_contract(self):
         self.policy.validate_unit(self.worker, "worker")
+
+    def test_guest_verifier_contract(self):
+        self.validate_guest_verifier()
+
+    def test_guest_verifier_rejects_stale_unit_hash(self):
+        changed = self.worker.replace(b"MemoryMax=2G", b"MemoryMax=3G")
+        self.assertNotEqual(changed, self.worker)
+        with self.assertRaises(self.policy.ContractError):
+            self.validate_guest_verifier(worker=changed)
+
+    def test_guest_verifier_rejects_weaker_or_incomplete_checks(self):
+        mutations = (
+            (b'EXPECTED_SDK_VERSION="10.0.400"', b'EXPECTED_SDK_VERSION="10.0.500"'),
+            (b'EXPECTED_RUNTIME_VERSION="10.0.11"', b'EXPECTED_RUNTIME_VERSION="10.0.12"'),
+            (b'MINIMUM_SYSTEMD_MAJOR="255"', b'MINIMUM_SYSTEMD_MAJOR="254"'),
+            (b'/usr/bin/systemd-analyze --recursive-errors=yes verify "${api_unit}" "${worker_unit}"',
+             b'/usr/bin/true "${api_unit}" "${worker_unit}"'),
+            (b'worker_sha_after="$(sha256_file "${worker_unit}")"', b'worker_sha_after="${worker_sha_before}"'),
+            (b'unit content changed during verification', b'unit drift ignored'),
+            (b'"verifyExitCode":0', b'"verifyExitCode":1'),
+        )
+        for before, after in mutations:
+            with self.subTest(before=before):
+                self.assertEqual(1, self.guest_verifier.count(before))
+                with self.assertRaises(self.policy.ContractError):
+                    self.validate_guest_verifier(verifier=self.guest_verifier.replace(before, after))
+
+    def test_guest_verifier_requires_quality_gate_and_documented_entrypoint(self):
+        lint_entry = b'  "tools/ci/verify_local_systemd_guest.sh"\n'
+        self.assertEqual(1, self.shell_lint.count(lint_entry))
+        with self.assertRaises(self.policy.ContractError):
+            self.validate_guest_verifier(shell_lint=self.shell_lint.replace(lint_entry, b""))
+        command = b"bash tools/ci/verify_local_systemd_guest.sh /absolute/root-owned/unit-staging\n"
+        self.assertEqual(1, self.readme.count(command))
+        with self.assertRaises(self.policy.ContractError):
+            self.validate_guest_verifier(readme=self.readme.replace(command, b""))
 
     def test_wrong_role_rejected(self):
         with self.assertRaises(self.policy.ContractError):

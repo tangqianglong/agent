@@ -8,7 +8,9 @@ credentials, cgroups, network isolation, or live production acceptance.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
 import shlex
 import stat
 import sys
@@ -16,6 +18,9 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 MAX_UNIT_BYTES = 32768
+MAX_GUEST_VERIFIER_BYTES = 32768
+GUEST_VERIFIER_RELATIVE = Path("tools/ci/verify_local_systemd_guest.sh")
+EXPECTED_GUEST_VERIFIER_SHA256 = "068c9c6079b8008e5cb7587f1bd2c43240660f3c47b8b20fec2fb25ceff8a94e"
 ROLES = ("api", "worker")
 REPEATED = {("Service", name) for name in ("Environment", "LoadCredential", "ExecStartPre")}
 
@@ -168,15 +173,79 @@ def validate_unit(raw: bytes, role: str) -> None:
         raise ContractError("Unreviewed unit directive; no fallback, hook or privilege override permitted")
 
 
-def read_unit(path: Path) -> bytes:
-    # Inspect only these explicit repository inputs; do not follow unit symlinks.
+def read_bounded_regular(path: Path, maximum_bytes: int, description: str) -> bytes:
+    # Inspect only explicit repository inputs; never follow source symlinks/reparse points.
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
             or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-            or info.st_size > MAX_UNIT_BYTES):
-        raise ContractError("Unsafe service source file")
+            or info.st_size > maximum_bytes):
+        raise ContractError(f"Unsafe {description} source file")
     with path.open("rb") as stream:
-        return stream.read(MAX_UNIT_BYTES + 1)
+        return stream.read(maximum_bytes + 1)
+
+
+def read_unit(path: Path) -> bytes:
+    return read_bounded_regular(path, MAX_UNIT_BYTES, "service")
+
+
+def validate_guest_verifier(
+        raw: bytes, api_unit: bytes, worker_unit: bytes, shell_lint: bytes, readme: bytes) -> None:
+    if (not raw or len(raw) > MAX_GUEST_VERIFIER_BYTES or raw.startswith(b"\xef\xbb\xbf")
+            or not raw.endswith(b"\n") or b"\r" in raw or b"\x00" in raw):
+        raise ContractError("Guest verifier must be bounded UTF-8/LF/no-BOM text")
+    if hashlib.sha256(raw).hexdigest() != EXPECTED_GUEST_VERIFIER_SHA256:
+        raise ContractError("Guest verifier source differs from the reviewed SHA-256")
+    try:
+        text = raw.decode("utf-8", errors="strict")
+        lint_text = shell_lint.decode("utf-8", errors="strict")
+        readme_text = readme.decode("utf-8", errors="strict")
+    except UnicodeError as error:
+        raise ContractError("Invalid guest verifier support encoding") from error
+
+    def constant(name: str) -> str:
+        values = re.findall(rf'^readonly {re.escape(name)}="([^"\r\n]+)"$', text, re.MULTILINE)
+        if len(values) != 1:
+            raise ContractError(f"Guest verifier {name} must be defined exactly once")
+        return values[0]
+
+    expected = {
+        "EXPECTED_SDK_VERSION": "10.0.400",
+        "EXPECTED_RUNTIME_VERSION": "10.0.11",
+        "MINIMUM_SYSTEMD_MAJOR": "255",
+        "EXPECTED_API_SHA256": hashlib.sha256(api_unit).hexdigest(),
+        "EXPECTED_WORKER_SHA256": hashlib.sha256(worker_unit).hexdigest(),
+    }
+    for name, value in expected.items():
+        if constant(name) != value:
+            raise ContractError(f"Guest verifier {name} drifted from the reviewed source")
+
+    required_fragments = (
+        "#!/usr/bin/env bash\nset -Eeuo pipefail\n",
+        "staging directory must contain only the two reviewed service units",
+        "api_sha_before=\"$(sha256_file \"${api_unit}\")\"",
+        "worker_sha_before=\"$(sha256_file \"${worker_unit}\")\"",
+        "/usr/bin/dotnet --info",
+        "/usr/bin/systemd-analyze --version",
+        "/usr/bin/systemd-analyze --recursive-errors=yes verify \"${api_unit}\" \"${worker_unit}\"",
+        "api_sha_after=\"$(sha256_file \"${api_unit}\")\"",
+        "worker_sha_after=\"$(sha256_file \"${worker_unit}\")\"",
+        "unit content changed during verification",
+        '"schema":"coding-agent-local-systemd-guest-verification/v1"',
+        '"verifyExitCode":0',
+    )
+    for fragment in required_fragments:
+        if text.count(fragment) != 1:
+            raise ContractError("Guest verifier lost a required fail-closed verification step")
+    for forbidden in ("curl ", "wget ", "apt-get ", "systemctl ", "sudo ", "Start-VM", "New-VM"):
+        if forbidden in text:
+            raise ContractError("Guest verifier must remain read-only and offline")
+
+    lint_entry = '  "tools/ci/verify_local_systemd_guest.sh"\n'
+    if lint_text.count(lint_entry) != 1:
+        raise ContractError("Guest verifier must remain in the mandatory shell quality gate")
+    readme_command = "bash tools/ci/verify_local_systemd_guest.sh /absolute/root-owned/unit-staging\n"
+    if readme_text.count(readme_command) != 1:
+        raise ContractError("Guest verification command must remain documented exactly once")
 
 
 def validate_repository(root: Path) -> None:
@@ -189,8 +258,16 @@ def validate_repository(root: Path) -> None:
     expected_names = {"README.md", *(f"coding-agent-{role}.service" for role in ROLES)}
     if {p.name for p in assets.iterdir()} != expected_names:
         raise ContractError("Unexpected local deployment asset or missing README/unit")
-    for role in ROLES:
-        validate_unit(read_unit(assets / f"coding-agent-{role}.service"), role)
+    units = {role: read_unit(assets / f"coding-agent-{role}.service") for role in ROLES}
+    for role, raw in units.items():
+        validate_unit(raw, role)
+    validate_guest_verifier(
+        read_bounded_regular(root / GUEST_VERIFIER_RELATIVE, MAX_GUEST_VERIFIER_BYTES, "guest verifier"),
+        units["api"],
+        units["worker"],
+        read_bounded_regular(root / "tools/ci/lint_shell_scripts.sh", MAX_GUEST_VERIFIER_BYTES, "shell lint"),
+        read_bounded_regular(assets / "README.md", MAX_GUEST_VERIFIER_BYTES, "local systemd README"),
+    )
     project = ET.parse(root / "src/CodingAgent.Api/CodingAgent.Api.csproj").getroot()
     if project.findtext("PropertyGroup/TargetFramework") != "net10.0":
         raise ContractError("Review service runtime requirements for the actual entrypoint")

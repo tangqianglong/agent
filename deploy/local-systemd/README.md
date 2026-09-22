@@ -137,10 +137,26 @@ changes. It intentionally is **not** a full systemd parser. It does not read sec
 contact services, inspect the host service database or execute commands from units.
 It is a local additional check, not a replacement for any mandatory CI/Gate.
 
-After the approved Linux environment and actual package are available, the next
-read-only syntax step is `systemd-analyze verify` on these two exact unit files.
-Capture the systemd/runtime versions and hashes; reject unknown directives and
-inspect effective units/drop-ins. Then, only in the approved test window, exercise
+After the approved Linux environment is available, stage only these two unit files
+in a dedicated root-owned, non-group/world-writable directory. Transfer the reviewed
+`tools/ci/verify_local_systemd_guest.sh` separately and run its single read-only,
+offline entrypoint (the verifier is not installed and must not share the unit directory):
+
+```bash
+bash tools/ci/verify_local_systemd_guest.sh /absolute/root-owned/unit-staging
+```
+
+The verifier requires Ubuntu 24.04 x86_64, active SDK 10.0.400, .NET/ASP.NET
+runtimes 10.0.11 and systemd 255+, binds both staged unit SHA-256 values to this
+repository revision, runs actual `dotnet --info` and `systemd-analyze --recursive-errors=yes verify`, rejects
+any verifier diagnostics, and rehashes both units afterward to detect observation
+drift. Its bounded JSON success receipt records versions, hashes and exit status; it
+does not install, enable, start, stop or query an Agent service, access credentials,
+use the network or write an evidence file. The script's static contract and inclusion
+in the mandatory ShellCheck gate are checked by the Windows source tests, but only a
+real guest execution supplies Linux/systemd evidence. Inspect effective installed
+units/drop-ins later when installation is separately approved. Then, only in the
+approved test window, exercise
 missing namespace/credential failure, namespace inode separation, real UID/ACL and
 socket isolation, cgroup enforcement, live readiness, termination/restart and the
 controlled .NET task. These commands/tests have **not** run on Windows. Do not use
