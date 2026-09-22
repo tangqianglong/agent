@@ -203,6 +203,9 @@ function New-RecoveryFakeApi {
             $state = if ($script:RecoveryCase -eq 'running') { 'Running' } `
                 elseif ($script:RecoveryCase -eq 'other-power') { 'Saved' } else { 'Off' }
             $vm = New-RecoveryVm $state
+            if ($script:RecoveryCase -eq 'configuration-drift' -and $listCall -gt 1) {
+                $vm.ProcessorCount = 2
+            }
             if ($script:RecoveryCase -eq 'ambiguous') { return @($vm, (New-RecoveryVm $state)) }
             @($vm)
         }
@@ -250,7 +253,13 @@ function New-RecoveryFakeApi {
         GetNetworkAdapters = {
             param($Vm)
             Add-Call 'GetNetworkAdapters'
-            @([pscustomobject]@{SwitchName='Default Switch'})
+            $adapterCall = @($script:Calls | Where-Object Name -eq 'GetNetworkAdapters').Count
+            $switchName = if ($script:RecoveryCase -eq 'component-drift' -and $adapterCall -gt 1) {
+                'Unexpected Switch'
+            } else {
+                'Default Switch'
+            }
+            @([pscustomobject]@{SwitchName=$switchName})
         }
     }
 }
@@ -428,6 +437,10 @@ Run-Test 'recovery inspection never opens an unexpected VHD path' {
     Assert-Equal 'unverified-shape' $receipt.classification 'unexpected disk classification'
     Assert-Equal 0 @($script:Calls | Where-Object Name -eq 'InspectVhd').Count 'unexpected VHD must not be opened'
     Assert-NoRecoveryMutations 'unexpected VHD read-only'
+}
+Run-Test 'recovery inspection rejects configuration and component drift with stable VM identity' {
+    Invoke-RecoveryFailure 'configuration-drift' 'vm-recovery-observation-drift'
+    Invoke-RecoveryFailure 'component-drift' 'vm-recovery-observation-drift'
 }
 Run-Test 'recovery inspection provider failures are fixed and redacted' {
     Invoke-RecoveryFailure 'inventory-error' 'vm-recovery-inventory-query-failed'
