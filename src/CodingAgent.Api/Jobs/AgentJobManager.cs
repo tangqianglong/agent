@@ -472,6 +472,8 @@ public sealed class AgentJobManager : BackgroundService
         }
 
         CompleteDrainingMetric();
+        foreach (var state in _jobs.Values)
+            state.DisposeLeaseDeadline(force: true);
         _drainDeadlineRegistration.Dispose();
         _finalizationDeadlineRegistration.Dispose();
         base.Dispose();
@@ -1148,7 +1150,7 @@ public sealed class AgentJobManager : BackgroundService
                     if (!ownedCachedState.Job.IsTerminal)
                         ownedCachedState.Job.CurrentMessage = "已请求取消；正在与持久化状态收敛。";
                 }
-                if (ownedCachedState.Lease is not null) ownedCachedState.Cancellation.Cancel();
+                if (ownedCachedState.Lease is not null) SignalUserCancellation(ownedCachedState);
             }
 
             var durableSnapshot = await ReloadAfterCancellationConflictAsync(
@@ -1195,7 +1197,7 @@ public sealed class AgentJobManager : BackgroundService
         {
             if (!state.Job.IsTerminal)
             {
-                state.Cancellation.Cancel();
+                SignalUserCancellation(state);
                 if (state.Job.Status == AgentJobStatus.Queued)
                 {
                     state.Job.Status = AgentJobStatus.Cancelled;
@@ -1242,6 +1244,7 @@ public sealed class AgentJobManager : BackgroundService
                 state.LocalQueuedCancellationPersistencePending = 0;
             }
             ReleaseAdmissionSlot(state);
+            await state.DisposeLeaseDeadlineAsync();
         }
 
         return new AgentJobCancellationSubmissionResult(
@@ -1606,7 +1609,7 @@ public sealed class AgentJobManager : BackgroundService
                         storeResult.Disposition);
                 }
 
-                executionState = CreateManagedJob(lease);
+                executionState = CreateManagedJob(lease, claimStarted);
                 executionState.FreshDecisionIntent = true;
                 _jobs.AddOrUpdate(
                     jobId,
@@ -1716,7 +1719,7 @@ public sealed class AgentJobManager : BackgroundService
                 throw new InvalidOperationException("另一个 Worker 正在处理该审批操作，请稍后重试。");
             }
 
-            var claimed = CreateManagedJob(lease);
+            var claimed = CreateManagedJob(lease, claimStarted);
             claimed.FreshDecisionIntent = candidate is not null;
             _jobs.AddOrUpdate(jobId, claimed, (_, current) => current.Lease is null ? claimed : current);
             await ProcessDecisionAsync(claimed, cancellationToken, throwOnFailure: true);
@@ -2029,6 +2032,7 @@ public sealed class AgentJobManager : BackgroundService
             heartbeatStop.Cancel();
             try { await heartbeat; }
             catch (OperationCanceledException) when (heartbeatStop.IsCancellationRequested) { }
+            await state.DisposeLeaseDeadlineAsync();
         }
     }
 
@@ -3905,9 +3909,10 @@ public sealed class AgentJobManager : BackgroundService
                 break;
 
             AgentJobLease? lease;
+            long claimStarted;
             try
             {
-                var claimStarted = _timeProvider.GetTimestamp();
+                claimStarted = _timeProvider.GetTimestamp();
                 lease = await _store.TryClaimNextAsync(workerName, _leaseDuration, stoppingToken);
                 lease = AdmitLeaseClaimResponse(lease, claimStarted);
                 claimBackoff.Reset();
@@ -3933,7 +3938,7 @@ public sealed class AgentJobManager : BackgroundService
                 continue;
             }
 
-            var state = CreateManagedJob(lease);
+            var state = CreateManagedJob(lease, claimStarted);
             _jobs[state.Job.JobId] = state;
             await ExecuteManagedJobAsync(state, workerName, _executionCancellation.Token);
             if (state.Job.Status == AgentJobStatus.Running && state.Lease is null)
@@ -3956,9 +3961,10 @@ public sealed class AgentJobManager : BackgroundService
                 break;
 
             AgentJobLease? lease;
+            long claimStarted;
             try
             {
-                var claimStarted = _timeProvider.GetTimestamp();
+                claimStarted = _timeProvider.GetTimestamp();
                 lease = await _store.TryClaimNextDecisionAsync(leaseOwner, _leaseDuration, stoppingToken);
                 lease = AdmitLeaseClaimResponse(lease, claimStarted);
                 claimBackoff.Reset();
@@ -3984,7 +3990,7 @@ public sealed class AgentJobManager : BackgroundService
                 continue;
             }
 
-            var state = CreateManagedJob(lease);
+            var state = CreateManagedJob(lease, claimStarted);
             _jobs.AddOrUpdate(
                 state.Job.JobId,
                 state,
@@ -4226,6 +4232,7 @@ public sealed class AgentJobManager : BackgroundService
         if (state.Lease is null)
         {
             ReleaseAdmissionSlot(state);
+            await state.DisposeLeaseDeadlineAsync();
             return;
         }
 
@@ -4242,20 +4249,34 @@ public sealed class AgentJobManager : BackgroundService
             state.Job.RetryAfterSeconds = null;
             state.Job.CurrentMessage = "Worker 正在排空；任务在执行开始前已释放租约并返回队列。";
         }
-        await AppendProgressAsync(state, new AgentRunProgress
+        try
         {
-            Status = AgentRunStatus.Pending,
-            EventType = "job.claim-released",
-            Message = state.Job.CurrentMessage
-        }, CancellationToken.None);
+            await AppendProgressAsync(state, new AgentRunProgress
+            {
+                Status = AgentRunStatus.Pending,
+                EventType = "job.claim-released",
+                Message = state.Job.CurrentMessage
+            }, CancellationToken.None);
+        }
+        finally
+        {
+            await state.DisposeLeaseDeadlineAsync();
+        }
     }
 
     private async Task ReleaseUnstartedDecisionClaimAsync(ManagedJob state)
     {
-        await PersistAsync(state, CancellationToken.None, forceReleaseLease: true);
-        _logger.LogInformation(
-            "Worker is draining; approval decision lease for job {JobId} was released before side effects began",
-            state.Job.JobId);
+        try
+        {
+            await PersistAsync(state, CancellationToken.None, forceReleaseLease: true);
+            _logger.LogInformation(
+                "Worker is draining; approval decision lease for job {JobId} was released before side effects began",
+                state.Job.JobId);
+        }
+        finally
+        {
+            await state.DisposeLeaseDeadlineAsync();
+        }
     }
 
     private AgentJobLease? AdmitLeaseClaimResponse(AgentJobLease? lease, long claimStarted)
@@ -4270,17 +4291,33 @@ public sealed class AgentJobManager : BackgroundService
         return elapsed >= TimeSpan.Zero && elapsed < _leaseDuration ? lease : null;
     }
 
-    private ManagedJob CreateManagedJob(AgentJobLease lease)
+    private ManagedJob CreateManagedJob(AgentJobLease lease, long leaseStarted)
     {
         var snapshot = lease.Snapshot;
         TrimEvents(snapshot.Events);
+        var leaseState = new LeaseState(
+            lease.LeaseOwner,
+            lease.FencingToken,
+            leaseStarted,
+            _leaseDuration,
+            _timeProvider);
         var state = new ManagedJob(snapshot.Job, snapshot.Events, snapshot.Idempotency, snapshot.Owner, snapshot.DecisionIdempotency)
         {
-            Lease = new LeaseState(lease.LeaseOwner, lease.FencingToken),
+            Lease = leaseState,
+            LeaseDeadline = leaseState,
             RequiresFencedPersistence = true,
             SlotHeld = 0
         };
         state.Job.CancellationRequested = lease.CancellationRequested;
+        var deadlineActive = leaseState.StartDeadline(
+            static callbackState =>
+            {
+                var deadline = (LeaseDeadlineCallbackState)callbackState!;
+                deadline.Manager.OnLeaseDeadlineTimer(deadline.State, deadline.Lease);
+            },
+            new LeaseDeadlineCallbackState(this, state, leaseState));
+        if (!deadlineActive)
+            ExpireLeaseOwnership(state, leaseState);
         return state;
     }
 
@@ -4334,12 +4371,15 @@ public sealed class AgentJobManager : BackgroundService
         if (!shouldRun)
         {
             if (releaseUnstartedAdmission)
+            {
                 ReleaseAdmissionSlot(state);
+                await state.DisposeLeaseDeadlineAsync();
+            }
             return;
         }
 
         if (cancellationRequestedAtStart)
-            state.Cancellation.Cancel();
+            SignalUserCancellation(state);
 
         using var heartbeatStop = CancellationTokenSource.CreateLinkedTokenSource(executionToken);
         var heartbeat = state.Lease is null
@@ -4841,6 +4881,7 @@ public sealed class AgentJobManager : BackgroundService
             try { await heartbeat; }
             catch (OperationCanceledException) when (heartbeatStop.IsCancellationRequested) { }
             CompleteJobRunAndReleaseAdmission(state, runStarted, activity);
+            await state.DisposeLeaseDeadlineAsync();
         }
     }
 
@@ -6311,6 +6352,74 @@ public sealed class AgentJobManager : BackgroundService
         target.CompletedAt = source.CompletedAt;
     }
 
+    private void OnLeaseDeadlineTimer(ManagedJob state, LeaseState lease)
+    {
+        if (lease.TryExpireDeadlineFromTimer())
+            ExpireLeaseOwnership(state, lease);
+    }
+
+    private bool EnsureLeaseDeadlineActive(ManagedJob state, LeaseState lease)
+    {
+        if (lease.EnsureDeadlineActive(out var deadlineExpired))
+            return true;
+        if (deadlineExpired)
+            ExpireLeaseOwnership(state, lease);
+        return false;
+    }
+
+    private void ExpireLeaseOwnership(ManagedJob state, LeaseState lease)
+    {
+        if (!state.TryClearLease(lease))
+            return;
+
+        Interlocked.Exchange(ref state.LeaseLost, 1);
+        lease.BeginCancellationSettlement();
+        var revocation = TryCancelExecutionSourceAsync(state.LeaseRevocation);
+        var cancellation = TryCancelExecutionSourceAsync(state.Cancellation);
+        var settlement = Task.WhenAll(revocation, cancellation);
+        _ = settlement.ContinueWith(
+            static (task, callbackState) =>
+            {
+                var notification = (LeaseDeadlineSettlement)callbackState!;
+                notification.Lease.CompleteCancellationSettlement();
+                if (task.Exception is not null)
+                {
+                    notification.Manager.QueueLeaseHeartbeatFailure(
+                        notification.JobId,
+                        task.Exception.Flatten(),
+                        LeaseFailureKind.DeadlineCancellation);
+                }
+            },
+            new LeaseDeadlineSettlement(this, state.Job.JobId, lease),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        ThreadPool.UnsafeQueueUserWorkItem(
+            static notificationState =>
+            {
+                var notification = (LeaseDeadlineLossNotification)notificationState!;
+                AgentDiagnostics.TryRecordLeaseLoss();
+                TryLog(() => notification.Manager._logger.LogWarning(
+                    "Durable lease deadline expired for agent job {JobId} at fencing token {FencingToken}; execution was revoked locally",
+                    notification.JobId,
+                    notification.FencingToken));
+            },
+            new LeaseDeadlineLossNotification(this, state.Job.JobId, lease.FencingToken),
+            preferLocal: false);
+    }
+
+    private static Task TryCancelExecutionSourceAsync(CancellationTokenSource source)
+    {
+        try
+        {
+            return source.CancelAsync();
+        }
+        catch (Exception exception)
+        {
+            return Task.FromException(exception);
+        }
+    }
     private async Task RunLeaseHeartbeatAsync(
         ManagedJob state,
         CancellationToken cancellationToken,
@@ -6320,6 +6429,7 @@ public sealed class AgentJobManager : BackgroundService
         while (!cancellationToken.IsCancellationRequested)
         {
             await Task.Delay(_leaseHeartbeat, cancellationToken);
+            var renewalStarted = _timeProvider.GetTimestamp();
             AgentJobLeaseRenewalStatus renewal;
             Exception? renewalFailure = null;
             AggregateException? cancellationFailure = null;
@@ -6342,17 +6452,24 @@ public sealed class AgentJobManager : BackgroundService
                 renewal = AgentJobLeaseRenewalStatus.Lost;
             }
 
-            if (renewal == AgentJobLeaseRenewalStatus.Renewed) continue;
             try
             {
                 var currentLease = state.Lease;
-                if (currentLease is null ||
-                    currentLease.FencingToken != lease.FencingToken ||
-                    !string.Equals(currentLease.LeaseOwner, lease.LeaseOwner, StringComparison.Ordinal))
+                if (!ReferenceEquals(currentLease, lease))
                     return;
 
-                if (renewal == AgentJobLeaseRenewalStatus.CancellationRequested)
+                if (renewal is AgentJobLeaseRenewalStatus.Renewed or AgentJobLeaseRenewalStatus.CancellationRequested)
                 {
+                    if (!lease.TryRenewDeadline(renewalStarted, out var deadlineExpired))
+                    {
+                        if (deadlineExpired)
+                            ExpireLeaseOwnership(state, lease);
+                        return;
+                    }
+
+                    if (renewal == AgentJobLeaseRenewalStatus.Renewed)
+                        continue;
+
                     lock (state.SyncRoot) state.Job.CancellationRequested = true;
                     cancellationFailure = TryCancelManagedExecution(state);
                     if (deferCancellationUntilSourceIntegration)
@@ -6396,6 +6513,13 @@ public sealed class AgentJobManager : BackgroundService
             : new AggregateException(revocationFailure, cancellationFailure);
     }
 
+    private void SignalUserCancellation(ManagedJob state)
+    {
+        var failure = TryCancelExecutionSource(state.Cancellation);
+        if (failure is not null)
+            QueueLeaseHeartbeatFailure(state.Job.JobId, failure, LeaseFailureKind.UserCancellation);
+    }
+
     private static AggregateException? TryCancelExecutionSource(CancellationTokenSource source)
     {
         try
@@ -6412,7 +6536,7 @@ public sealed class AgentJobManager : BackgroundService
         }
     }
 
-    private enum LeaseFailureKind { Renewal, HeartbeatCancellation, RevocationCancellation }
+    private enum LeaseFailureKind { Renewal, HeartbeatCancellation, RevocationCancellation, UserCancellation, DeadlineCancellation }
 
     private void QueueLeaseHeartbeatFailure(
         Guid jobId, Exception exception, LeaseFailureKind kind = LeaseFailureKind.Renewal)
@@ -6431,6 +6555,12 @@ public sealed class AgentJobManager : BackgroundService
                     else if (state.Kind == LeaseFailureKind.HeartbeatCancellation)
                         state.Owner._logger.LogError(
                             state.Exception, "Lease heartbeat cancellation callbacks failed for agent job {JobId}", state.JobId);
+                    else if (state.Kind == LeaseFailureKind.UserCancellation)
+                        state.Owner._logger.LogError(
+                            state.Exception, "User cancellation callbacks failed for agent job {JobId}", state.JobId);
+                    else if (state.Kind == LeaseFailureKind.DeadlineCancellation)
+                        state.Owner._logger.LogError(
+                            state.Exception, "Lease deadline cancellation callbacks failed for agent job {JobId}", state.JobId);
                     else
                         state.Owner._logger.LogError(
                             state.Exception, "Lease heartbeat failed for agent job {JobId}", state.JobId);
@@ -6619,6 +6749,9 @@ public sealed class AgentJobManager : BackgroundService
                 return;
             }
 
+            if (!EnsureLeaseDeadlineActive(state, lease))
+                throw new AgentJobLeaseLostException(snapshot.Job.JobId, lease.FencingToken);
+
             var releaseLease = forceReleaseLease || !IsLeaseExecutionStatus(snapshot.Job.Status);
             var saved = await _store.SaveLeasedAsync(
                 snapshot,
@@ -6800,7 +6933,7 @@ public sealed class AgentJobManager : BackgroundService
             if (sameGeneration)
             {
                 if (refreshed.Job.CancellationRequested)
-                    current.Cancellation.Cancel();
+                    SignalUserCancellation(current);
                 cached = current;
                 break;
             }
@@ -6981,6 +7114,7 @@ public sealed class AgentJobManager : BackgroundService
         public int SlotHeld;
         public int LocalQueuedCancellationPersistencePending;
         private LeaseState? _lease;
+        private LeaseState? _leaseDeadline;
         private DurableLlmRunBudget? _durableLlmRunBudget;
         public int LeaseLost;
         public bool RequiresFencedPersistence;
@@ -6995,6 +7129,15 @@ public sealed class AgentJobManager : BackgroundService
         }
         public bool TryClearLease(LeaseState expected) =>
             ReferenceEquals(Interlocked.CompareExchange(ref _lease, null, expected), expected);
+        public LeaseState? LeaseDeadline
+        {
+            get => Volatile.Read(ref _leaseDeadline);
+            set => Volatile.Write(ref _leaseDeadline, value);
+        }
+        public void DisposeLeaseDeadline(bool force = false) =>
+            Volatile.Read(ref _leaseDeadline)?.RequestDispose(force);
+        public Task DisposeLeaseDeadlineAsync(bool force = false) =>
+            Volatile.Read(ref _leaseDeadline)?.RequestDisposeAsync(force) ?? Task.CompletedTask;
         public DurableLlmRunBudget? DurableLlmRunBudget
         {
             get => Volatile.Read(ref _durableLlmRunBudget);
@@ -7105,7 +7248,216 @@ public sealed class AgentJobManager : BackgroundService
         string ReasonCode,
         string Actor);
 
-    private sealed record LeaseState(string LeaseOwner, long FencingToken);
+    private sealed record LeaseDeadlineCallbackState(
+        AgentJobManager Manager,
+        ManagedJob State,
+        LeaseState Lease);
+
+    private sealed record LeaseDeadlineSettlement(
+        AgentJobManager Manager,
+        Guid JobId,
+        LeaseState Lease);
+
+    private sealed record LeaseDeadlineLossNotification(
+        AgentJobManager Manager,
+        Guid JobId,
+        long FencingToken);
+
+    private sealed class LeaseState(
+        string leaseOwner,
+        long fencingToken,
+        long deadlineStarted,
+        TimeSpan leaseDuration,
+        TimeProvider timeProvider)
+    {
+        private readonly object _syncRoot = new();
+        private readonly TimeSpan _leaseDuration = leaseDuration;
+        private readonly TimeProvider _timeProvider = timeProvider;
+        private long _deadlineStarted = deadlineStarted;
+        private ITimer? _timer;
+        private bool _expired;
+        private bool _disposed;
+        private bool _cancellationPending;
+        private bool _disposeRequested;
+        private readonly TaskCompletionSource _disposeCompletion =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public string LeaseOwner { get; } = leaseOwner;
+        public long FencingToken { get; } = fencingToken;
+
+        public bool StartDeadline(TimerCallback callback, object state)
+        {
+            lock (_syncRoot)
+            {
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                if (_timer is not null)
+                    throw new InvalidOperationException("The durable lease deadline timer is already initialized.");
+
+                var active = TryGetRemainingUnsafe(_deadlineStarted, out var remaining);
+                if (!active)
+                    _expired = true;
+                _timer = _timeProvider.CreateTimer(
+                    callback,
+                    state,
+                    active ? remaining : Timeout.InfiniteTimeSpan,
+                    Timeout.InfiniteTimeSpan);
+                return active;
+            }
+        }
+
+        public bool EnsureDeadlineActive(out bool deadlineExpired)
+        {
+            lock (_syncRoot)
+            {
+                if (_disposed || _expired)
+                {
+                    deadlineExpired = true;
+                    return false;
+                }
+
+                if (TryGetRemainingUnsafe(_deadlineStarted, out _))
+                {
+                    deadlineExpired = false;
+                    return true;
+                }
+
+                _expired = true;
+                deadlineExpired = true;
+                return false;
+            }
+        }
+
+        public bool TryRenewDeadline(long renewalStarted, out bool deadlineExpired)
+        {
+            lock (_syncRoot)
+            {
+                if (_disposed || _expired ||
+                    !TryGetRemainingUnsafe(_deadlineStarted, out _) ||
+                    !TryGetRemainingUnsafe(renewalStarted, out var remaining))
+                {
+                    _expired = true;
+                    deadlineExpired = true;
+                    return false;
+                }
+
+                _deadlineStarted = renewalStarted;
+                if (_timer is null || !_timer.Change(remaining, Timeout.InfiniteTimeSpan))
+                {
+                    _expired = true;
+                    deadlineExpired = true;
+                    return false;
+                }
+
+                deadlineExpired = false;
+                return true;
+            }
+        }
+
+        public bool TryExpireDeadlineFromTimer()
+        {
+            lock (_syncRoot)
+            {
+                if (_disposed || _expired)
+                    return false;
+
+                if (TryGetRemainingUnsafe(_deadlineStarted, out var remaining))
+                {
+                    if (_timer is not null && _timer.Change(remaining, Timeout.InfiniteTimeSpan))
+                        return false;
+                }
+
+                _expired = true;
+                return true;
+            }
+        }
+
+        public void BeginCancellationSettlement()
+        {
+            lock (_syncRoot)
+            {
+                if (!_disposed)
+                    _cancellationPending = true;
+            }
+        }
+
+        public void CompleteCancellationSettlement()
+        {
+            ITimer? timer = null;
+            var detached = false;
+            lock (_syncRoot)
+            {
+                _cancellationPending = false;
+                if (_disposeRequested && !_disposed)
+                {
+                    timer = DetachTimerUnsafe();
+                    detached = true;
+                }
+            }
+            if (detached)
+                DisposeDetachedTimer(timer);
+        }
+
+        public void RequestDispose(bool force) => RequestDisposeCore(force);
+
+        public Task RequestDisposeAsync(bool force)
+        {
+            RequestDisposeCore(force);
+            return _disposeCompletion.Task;
+        }
+
+        private void RequestDisposeCore(bool force)
+        {
+            ITimer? timer = null;
+            var detached = false;
+            lock (_syncRoot)
+            {
+                if (_disposed)
+                    return;
+
+                _disposeRequested = true;
+                if (force || !_cancellationPending)
+                {
+                    timer = DetachTimerUnsafe();
+                    detached = true;
+                }
+            }
+            if (detached)
+                DisposeDetachedTimer(timer);
+        }
+
+        private void DisposeDetachedTimer(ITimer? timer)
+        {
+            try
+            {
+                timer?.Dispose();
+            }
+            finally
+            {
+                _disposeCompletion.TrySetResult();
+            }
+        }
+
+        private bool TryGetRemainingUnsafe(long started, out TimeSpan remaining)
+        {
+            var elapsed = _timeProvider.GetElapsedTime(started);
+            if (elapsed < TimeSpan.Zero || elapsed >= _leaseDuration)
+            {
+                remaining = TimeSpan.Zero;
+                return false;
+            }
+
+            remaining = _leaseDuration - elapsed;
+            return true;
+        }
+
+        private ITimer? DetachTimerUnsafe()
+        {
+            _disposed = true;
+            var timer = _timer;
+            _timer = null;
+            return timer;
+        }
+    }
 
     /// <summary>
     /// Process-local FIFO whose entries can be removed when a queued job is cancelled. Admission
