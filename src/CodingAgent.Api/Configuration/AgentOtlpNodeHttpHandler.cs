@@ -310,7 +310,7 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
         private readonly TimeSpan _requestTimeout;
         private readonly SemaphoreSlim _writeGate = new(1, 1);
         private readonly SemaphoreSlim _slots = new(8, 8);
-        private readonly ConcurrentDictionary<long, TaskCompletionSource<JsonElement>> _pending = new();
+        private readonly ConcurrentDictionary<long, AgentOtlpPendingResponse> _pending = new();
         private readonly TaskCompletionSource _ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly CancellationTokenSource _lifetime = new();
         private readonly TaskCompletionSource _drained = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -443,21 +443,24 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
             await _slots.WaitAsync(linked.Token).ConfigureAwait(false);
             long id = 0;
             byte[]? body = null;
+            AgentOtlpPendingResponse? completion = null;
+            var registered = false;
             try
             {
                 body = await ReadRequestBodyAsync(request.Content, linked.Token).ConfigureAwait(false);
                 var headers = SerializeHeaders(request);
                 id = _requestIds.Next();
-                var completion = new TaskCompletionSource<JsonElement>(TaskCreationOptions.RunContinuationsAsynchronously);
+                completion = new AgentOtlpPendingResponse();
                 if (!_pending.TryAdd(id, completion))
                     throw new HttpRequestException("OTLP helper request identity collision.");
+                registered = true;
 
                 await WriteBytesAsync(
                     () => CreateRequestFrame(id, uri, request.Method, request.Version, headers, body),
                     appendNewline: true,
                     linked.Token).ConfigureAwait(false);
 
-                JsonElement frame;
+                AgentOtlpSensitiveJsonFrame frame;
                 try
                 {
                     frame = await completion.Task.WaitAsync(linked.Token).ConfigureAwait(false);
@@ -473,7 +476,9 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
                             await WriteJsonAsync(
                                 new { kind = "cancel", id },
                                 cancellationControl.Token).ConfigureAwait(false);
-                            await completion.Task.WaitAsync(cancellationControl.Token).ConfigureAwait(false);
+                            using var cancelledFrame = await completion.Task
+                                .WaitAsync(cancellationControl.Token)
+                                .ConfigureAwait(false);
                         }
                         catch
                         {
@@ -485,27 +490,32 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
                     throw;
                 }
 
-                try
+                using (frame)
                 {
-                    return CreateResponse(frame, request);
-                }
-                catch (Exception error) when (
-                    error is JsonException or InvalidOperationException or KeyNotFoundException or
-                    FormatException or WorkerProtocolException)
-                {
-                    BreakWorker();
-                    var message = error is WorkerProtocolException
-                        ? error.Message
-                        : "OTLP helper returned an invalid response frame.";
-                    throw new HttpRequestException(message, error);
+                    try
+                    {
+                        return CreateResponse(frame.RootElement, request);
+                    }
+                    catch (Exception error) when (
+                        error is JsonException or InvalidOperationException or KeyNotFoundException or
+                        FormatException or WorkerProtocolException)
+                    {
+                        BreakWorker();
+                        var message = error is WorkerProtocolException
+                            ? error.Message
+                            : "OTLP helper returned an invalid response frame.";
+                        throw new HttpRequestException(message, error);
+                    }
                 }
             }
             finally
             {
                 if (body is not null)
                     CryptographicOperations.ZeroMemory(body);
-                if (id != 0)
-                    _pending.TryRemove(id, out _);
+                if (registered && id != 0 && _pending.TryRemove(id, out var pending))
+                    pending.Dispose();
+                else
+                    completion?.Dispose();
                 _slots.Release();
             }
         }
@@ -672,12 +682,12 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
                                 continue;
                             }
 
-                            var frameBytes = line.ToArray();
+                            AgentOtlpSensitiveJsonFrame? ownedFrame = null;
                             try
                             {
+                                ownedFrame = AgentOtlpSensitiveJsonFrame.Parse(line.ToArray());
                                 ClearSensitiveFrameBuffer(line);
-                                using var document = JsonDocument.Parse(frameBytes);
-                                var frame = document.RootElement;
+                                var frame = ownedFrame.RootElement;
                                 var names = frame.EnumerateObject().Select(property => property.Name).ToArray();
                                 if (names.Length != names.Distinct(StringComparer.Ordinal).Count())
                                     throw new JsonException();
@@ -690,8 +700,9 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
                                 else if (kind == "response" &&
                                          _pending.TryGetValue(frame.GetProperty("id").GetInt64(), out var waiting))
                                 {
-                                    if (!waiting.TrySetResult(frame.Clone()))
+                                    if (!waiting.TrySetResult(ownedFrame))
                                         throw new JsonException();
+                                    ownedFrame = null;
                                 }
                                 else
                                 {
@@ -700,7 +711,7 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
                             }
                             finally
                             {
-                                CryptographicOperations.ZeroMemory(frameBytes);
+                                ownedFrame?.Dispose();
                             }
                         }
                     }
@@ -995,6 +1006,94 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
         {
             throw new InvalidOperationException("The configured OTLP helper scratch directory is invalid.");
         }
+    }
+}
+
+internal sealed class AgentOtlpSensitiveJsonFrame : IDisposable
+{
+    private byte[]? _buffer;
+    private JsonDocument? _document;
+
+    private AgentOtlpSensitiveJsonFrame(byte[] buffer, JsonDocument document)
+    {
+        _buffer = buffer;
+        _document = document;
+    }
+
+    internal JsonElement RootElement =>
+        Volatile.Read(ref _document)?.RootElement ??
+        throw new ObjectDisposedException(nameof(AgentOtlpSensitiveJsonFrame));
+
+    internal static AgentOtlpSensitiveJsonFrame Parse(byte[] buffer)
+    {
+        ArgumentNullException.ThrowIfNull(buffer);
+        JsonDocument? document = null;
+        try
+        {
+            document = JsonDocument.Parse(buffer.AsMemory());
+            return new AgentOtlpSensitiveJsonFrame(buffer, document);
+        }
+        catch
+        {
+            document?.Dispose();
+            CryptographicOperations.ZeroMemory(buffer);
+            throw;
+        }
+    }
+
+    public void Dispose()
+    {
+        var document = Interlocked.Exchange(ref _document, null);
+        try
+        {
+            document?.Dispose();
+        }
+        finally
+        {
+            if (Interlocked.Exchange(ref _buffer, null) is { } buffer)
+                CryptographicOperations.ZeroMemory(buffer);
+        }
+    }
+}
+
+internal sealed class AgentOtlpPendingResponse : IDisposable
+{
+    private readonly TaskCompletionSource<AgentOtlpSensitiveJsonFrame> _completion =
+        new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private int _closed;
+
+    internal Task<AgentOtlpSensitiveJsonFrame> Task => _completion.Task;
+
+    internal bool TrySetResult(AgentOtlpSensitiveJsonFrame frame)
+    {
+        ArgumentNullException.ThrowIfNull(frame);
+        if (Volatile.Read(ref _closed) != 0)
+        {
+            frame.Dispose();
+            return false;
+        }
+
+        if (!_completion.TrySetResult(frame))
+        {
+            frame.Dispose();
+            return false;
+        }
+
+        if (Volatile.Read(ref _closed) != 0)
+            frame.Dispose();
+        return true;
+    }
+
+    internal bool TrySetException(Exception exception)
+    {
+        ArgumentNullException.ThrowIfNull(exception);
+        return Volatile.Read(ref _closed) == 0 && _completion.TrySetException(exception);
+    }
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _closed, 1) == 0 && _completion.Task.IsCompletedSuccessfully)
+            _completion.Task.Result.Dispose();
     }
 }
 

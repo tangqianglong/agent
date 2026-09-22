@@ -280,6 +280,62 @@ public sealed class OtlpNodeHttpHandlerSecurityTests
     }
 
     [Fact]
+    public void SensitiveResponseFrameClearsOriginalJsonBufferOnDispose()
+    {
+        var frameBytes = Encoding.UTF8.GetBytes(
+            """{"kind":"response","id":17,"error":null,"diagnostic":null,"status":200,"protocol":"h2","headers":{},"trailers":{},"body":"T1RMUC1TRUNSRVQtRlJBTUUtOEMyQQ=="}""");
+        AgentOtlpSensitiveJsonFrame? frame = null;
+        try
+        {
+            frame = AgentOtlpSensitiveJsonFrame.Parse(frameBytes);
+            Assert.Equal("response", frame.RootElement.GetProperty("kind").GetString());
+            Assert.Equal("T1RMUC1TRUNSRVQtRlJBTUUtOEMyQQ==", frame.RootElement.GetProperty("body").GetString());
+
+            frame.Dispose();
+            frame.Dispose();
+
+            Assert.True(
+                frameBytes.AsSpan().IndexOfAnyExcept((byte)0) < 0,
+                "Disposing the parsed response frame must clear its original JSON storage.");
+
+            var source = File.ReadAllText(RepositoryTestPaths.GetRepositoryFile(
+                "src", "CodingAgent.Api", "Configuration", "AgentOtlpNodeHttpHandler.cs"));
+            Assert.DoesNotContain("TaskCompletionSource<JsonElement>", source, StringComparison.Ordinal);
+            Assert.DoesNotContain("frame.Clone()", source, StringComparison.Ordinal);
+            Assert.Contains("AgentOtlpSensitiveJsonFrame.Parse(line.ToArray())", source, StringComparison.Ordinal);
+        }
+        finally
+        {
+            frame?.Dispose();
+            ZeroTestMaterial(frameBytes);
+        }
+    }
+
+    [Fact]
+    public void ClosedPendingResponseRejectsAndClearsLateFrame()
+    {
+        var frameBytes = Encoding.UTF8.GetBytes(
+            """{"kind":"response","id":23,"error":null,"diagnostic":null,"status":200,"protocol":"h2","headers":{},"trailers":{},"body":"T1RMUC1MQVRFLVJFU1BPTlNFLUZSQU1FLTlENkY="}""");
+        AgentOtlpSensitiveJsonFrame? frame = null;
+        using var pending = new AgentOtlpPendingResponse();
+        try
+        {
+            frame = AgentOtlpSensitiveJsonFrame.Parse(frameBytes);
+            pending.Dispose();
+
+            Assert.False(pending.TrySetResult(frame));
+            Assert.True(
+                frameBytes.AsSpan().IndexOfAnyExcept((byte)0) < 0,
+                "A response that races with pending-request closure must be cleared immediately.");
+        }
+        finally
+        {
+            frame?.Dispose();
+            ZeroTestMaterial(frameBytes);
+        }
+    }
+
+    [Fact]
     public void SensitiveFrameBufferClearZeroesBackingStorage()
     {
         var secret = Encoding.ASCII.GetBytes("OTLP-SENSITIVE-FRAME-7B4E");
