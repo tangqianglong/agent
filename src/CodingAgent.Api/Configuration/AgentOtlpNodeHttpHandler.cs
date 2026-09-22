@@ -530,14 +530,11 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
             if (status is < 100 or > 599 || frame.GetProperty("protocol").GetString() != expectedProtocol)
                 throw new WorkerProtocolException("OTLP helper returned invalid response metadata.");
             var responseBody = frame.GetProperty("body").GetBytesFromBase64();
-            if (responseBody.Length > MaximumResponseBytes)
-                throw new WorkerProtocolException("OTLP helper response exceeded the configured bound.");
-
             var response = new HttpResponseMessage((HttpStatusCode)status)
             {
                 Version = request.Version,
                 RequestMessage = request,
-                Content = new ByteArrayContent(responseBody)
+                Content = CreateResponseContent(responseBody)
             };
             try
             {
@@ -851,6 +848,26 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
         });
     }
 
+    internal static HttpContent CreateResponseContent(byte[] responseBody)
+    {
+        ArgumentNullException.ThrowIfNull(responseBody);
+        if (responseBody.Length > MaximumResponseBytes)
+        {
+            CryptographicOperations.ZeroMemory(responseBody);
+            throw new WorkerProtocolException("OTLP helper response exceeded the configured bound.");
+        }
+
+        try
+        {
+            return new AgentOtlpSensitiveByteArrayContent(responseBody);
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(responseBody);
+            throw;
+        }
+    }
+
     private static string NormalizeWorkerDiagnostic(JsonElement frame)
     {
         if (!frame.TryGetProperty("diagnostic", out var diagnostic) ||
@@ -977,6 +994,30 @@ internal sealed class AgentOtlpNodeHttpHandler : HttpMessageHandler
             exception is ArgumentException or IOException or NotSupportedException or UnauthorizedAccessException)
         {
             throw new InvalidOperationException("The configured OTLP helper scratch directory is invalid.");
+        }
+    }
+}
+
+internal sealed class AgentOtlpSensitiveByteArrayContent : ByteArrayContent
+{
+    private byte[]? _content;
+
+    internal AgentOtlpSensitiveByteArrayContent(byte[] content)
+        : base(content ?? throw new ArgumentNullException(nameof(content)))
+    {
+        _content = content;
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        try
+        {
+            base.Dispose(disposing);
+        }
+        finally
+        {
+            if (disposing && Interlocked.Exchange(ref _content, null) is { } content)
+                CryptographicOperations.ZeroMemory(content);
         }
     }
 }

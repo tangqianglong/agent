@@ -230,6 +230,56 @@ public sealed class OtlpNodeHttpHandlerSecurityTests
     }
 
     [Fact]
+    public async Task ResponseContentClearsDecodedBodyOnDispose()
+    {
+        var body = Encoding.ASCII.GetBytes("OTLP-SENSITIVE-RESPONSE-5F62");
+        var expectedLength = body.Length;
+        HttpContent? content = null;
+        try
+        {
+            content = AgentOtlpNodeHttpHandler.CreateResponseContent(body);
+            Assert.Equal("OTLP-SENSITIVE-RESPONSE-5F62", await content.ReadAsStringAsync());
+
+            content.Dispose();
+            content.Dispose();
+
+            Assert.Equal(expectedLength, body.Length);
+            Assert.All(body, value => Assert.Equal(0, value));
+
+            var source = File.ReadAllText(RepositoryTestPaths.GetRepositoryFile(
+                "src", "CodingAgent.Api", "Configuration", "AgentOtlpNodeHttpHandler.cs"));
+            Assert.Contains("Content = CreateResponseContent(responseBody)", source, StringComparison.Ordinal);
+            Assert.DoesNotContain("Content = new ByteArrayContent(responseBody)", source, StringComparison.Ordinal);
+        }
+        finally
+        {
+            content?.Dispose();
+            ZeroTestMaterial(body);
+        }
+    }
+
+    [Fact]
+    public void OversizedResponseBodyIsClearedBeforeRejection()
+    {
+        var body = GC.AllocateUninitializedArray<byte>((1024 * 1024) + 1);
+        body.AsSpan().Fill(0xa5);
+        try
+        {
+            var exception = Assert.ThrowsAny<Exception>(
+                () => AgentOtlpNodeHttpHandler.CreateResponseContent(body));
+
+            Assert.Equal("OTLP helper response exceeded the configured bound.", exception.Message);
+            Assert.True(
+                body.AsSpan().IndexOfAnyExcept((byte)0) < 0,
+                "The rejected OTLP response buffer must be fully cleared.");
+        }
+        finally
+        {
+            ZeroTestMaterial(body);
+        }
+    }
+
+    [Fact]
     public void SensitiveFrameBufferClearZeroesBackingStorage()
     {
         var secret = Encoding.ASCII.GetBytes("OTLP-SENSITIVE-FRAME-7B4E");
