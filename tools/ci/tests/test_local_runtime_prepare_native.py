@@ -138,12 +138,19 @@ class InventoryTests(unittest.TestCase):
         self.assertEqual(8192, self.api.usage(123, directory=False))
         self.assertEqual(2, self.clears)
 
-    def test_directory_without_streams_requires_documented_success_eof(self):
-        self.responses = [(1, 1, 0, self.standard(Directory=1, Size=0, Allocated=8192)), (7, 1, 38, b"")]
-        self.assertEqual(8192, self.api.usage(123, directory=True))
+    def test_no_streams_eof_is_accepted_only_for_directories(self):
+        for ok in (0, 1):
+            with self.subTest(ok=ok):
+                self.setUp()
+                self.responses = [
+                    (1, 1, 0, self.standard(Directory=1, Size=0, Allocated=8192)),
+                    (7, ok, 38, b""),
+                ]
+                self.assertEqual(8192, self.api.usage(123, directory=True))
         self.setUp()
-        self.responses = [(1, 1, 0, self.standard(Directory=1)), (7, 0, 38, b"")]
-        with self.assertRaises(m.PreparationError): self.api.usage(123, directory=True)
+        self.responses = [(1, 1, 0, self.standard()), (7, 0, 38, b"")]
+        with self.assertRaisesRegex(m.PreparationError, "missing its unnamed data stream"):
+            self.api.usage(123, directory=False)
 
     def test_stale_eof_is_cleared_before_stream_query(self):
         def query(handle, kind, buffer, size):

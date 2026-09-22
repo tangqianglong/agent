@@ -392,11 +392,14 @@ class _Inventory:
         self.clear()  # EOF below must belong to this call, not a stale last error.
         ok = self.query(handle, 7, buffer, len(buffer))
         code = self.error()
-        if not ok:
-            raise PreparationError(f"stream inventory failed (winerror={code}); no retry")
-        if code == 38:  # Documented successful no-streams + ERROR_HANDLE_EOF.
+        # FileStreamInfo reports an object with no data streams as
+        # ERROR_HANDLE_EOF. Windows can return FALSE with that code for an
+        # empty directory, so admit only the type already pinned as a directory.
+        if code == 38:
             if directory: return charge
             raise PreparationError("regular payload is missing its unnamed data stream")
+        if not ok:
+            raise PreparationError(f"stream inventory failed (winerror={code}); no retry")
         rows = _records(buffer.raw, _StreamInfo)
         # No metadata/alternate stream is part of this pre-VM profile. An ADS
         # cannot be hidden behind a small directory entry or zero-length file.
