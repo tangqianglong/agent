@@ -77,6 +77,16 @@ def _strict_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+def _bounded_json_integer(text: str) -> int:
+    digits = text[1:] if text.startswith("-") else text
+    if len(digits) > 19:
+        raise ValueError("JSON integer exceeds the signed 64-bit domain")
+    value = int(text)
+    if value < -9_223_372_036_854_775_808 or value > 9_223_372_036_854_775_807:
+        raise ValueError("JSON integer exceeds the signed 64-bit domain")
+    return value
+
+
 def _object(value: Any, name: str, keys: set[str]) -> dict[str, Any]:
     if not isinstance(value, dict):
         _fail(f"{name} must be an object")
@@ -167,10 +177,10 @@ def _parse(payload: bytes) -> dict[str, Any]:
         _fail("trajectory JSON must not contain a UTF-8 BOM")
     try:
         text = payload.decode("utf-8", errors="strict")
-        value = json.loads(text, object_pairs_hook=_strict_object)
+        value = json.loads(text, object_pairs_hook=_strict_object, parse_int=_bounded_json_integer)
     except VerificationError:
         raise
-    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError, ValueError) as exc:
         raise VerificationError("trajectory JSON is malformed or not strict UTF-8") from exc
     return _object(value, "trajectory", TOP_KEYS)
 

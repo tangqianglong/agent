@@ -257,6 +257,32 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
                 with self.assertRaises(MODULE.VerificationError):
                     self.verify(document)
 
+    def test_cli_bounds_oversized_json_integer_failure(self) -> None:
+        payload = json.dumps(valid_document(), separators=(",", ":"))
+        payload = payload.replace('"attempt":1', '"attempt":' + ("9" * 5000), 1)
+        self.path.write_text(payload, encoding="utf-8", newline="\n")
+
+        process = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--trajectory", str(self.path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(MODULE.VERIFICATION_FAILURE_EXIT_CODE, process.returncode)
+        self.assertEqual("", process.stdout)
+        self.assertEqual(
+            "controlled task verification failed: trajectory JSON is malformed or not strict UTF-8\n",
+            process.stderr,
+        )
+        self.assertNotIn("Traceback", process.stderr)
+
+        payload = json.dumps(valid_document(), separators=(",", ":"))
+        payload = payload.replace('"attempt":1', '"attempt":9223372036854775808', 1)
+        self.path.write_text(payload, encoding="utf-8", newline="\n")
+        with self.assertRaisesRegex(MODULE.VerificationError, "malformed or not strict UTF-8"):
+            MODULE.verify_trajectory_file(str(self.path))
+
     def test_cli_maps_file_inspection_errors_to_bounded_failure(self) -> None:
         self.write(valid_document())
         real_stat = MODULE.os.stat
