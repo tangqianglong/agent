@@ -120,7 +120,7 @@ MUTATIONS = [
     ("registration_removed", REGISTRATION, "services.AddSingleton<AgentDiagnosticsStartupService>();", "// removed"),
     ("registration_resolution", REGISTRATION, "provider.GetRequiredService<AgentDiagnosticsStartupService>()", "new AgentProcessMetrics()"),
     ("cold_arming", PROBE, 'Require(published == 0, "prewarmed-instruments");', 'Require(true, "prewarmed-instruments");'),
-    ("last_instrument_fault", PROBE, "AgentDiagnostics.SqlProjectLockCleanupDispatchInUseMetricName", "AgentDiagnostics.OpenTelemetryPipelineHeartbeatMetricName"),
+    ("last_instrument_fault", PROBE, "AgentDiagnostics.SqlProjectLockTerminalAbortCompletionMetricName", "AgentDiagnostics.OpenTelemetryPipelineHeartbeatMetricName"),
     ("real_host", PROBE, "WebApplication.CreateBuilder", "FakeHost.CreateBuilder"),
     ("loopback_binding", PROBE, '"http://127.0.0.1:0"', '"http://0.0.0.0:0"'),
     ("blocked_workload", PROBE, "workload.Starts == 0", "workload.Starts >= 0"),

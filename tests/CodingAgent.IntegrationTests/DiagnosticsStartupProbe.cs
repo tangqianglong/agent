@@ -59,7 +59,7 @@ internal static class DiagnosticsStartupProbe
             if (instrument.Meter.Name != AgentDiagnostics.SourceName) return;
             Interlocked.Increment(ref published);
             if (!Volatile.Read(ref armed)) return;
-            if (mode == "poison-last" && instrument.Name != AgentDiagnostics.SqlProjectLockCleanupDispatchInUseMetricName) return;
+            if (mode == "poison-last" && instrument.Name != AgentDiagnostics.SqlProjectLockTerminalAbortCompletionMetricName) return;
             if (!entered.TrySetResult()) return;
             if (shouldBlock) release.Wait();
             if (shouldThrow) throw new InvalidOperationException("private initializer secret");
