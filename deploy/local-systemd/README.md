@@ -187,6 +187,25 @@ inactive/dead and have no effective drop-ins, while the fixed transfer/staging
 paths are absent.
 Service enablement and startup have not yet been executed on the Guest.
 
+Before application admission, a separate first-install entrypoint verifies the two
+installed unit hashes and their disabled/inactive state, rejects any pre-existing
+role identity or managed path, then creates only the two locked service identities and the reviewed empty directory scaffold:
+
+```bash
+sudo bash tools/ci/install_local_service_prerequisites.sh
+```
+
+It uses distinct system users/groups, leaves their StateDirectory homes absent, and
+creates the fixed application parent, private role configuration roots and a
+Worker-owned private workspace root. Guest system-account tools allocate the numeric
+IDs; exact local-files entries must then round-trip uniquely through both name and
+numeric NSS lookups, so the installer neither pins host-specific IDs nor accepts an
+ambiguous collision. It does not create network namespaces, credentials, certificates
+or service configuration, and it does not enable or start either service.
+A partial failure emits no success receipt and may leave only the exact identities
+or directories already created; do not adopt, merge, overwrite or blindly retry
+that state without exact inspection.
+
 The application publish has a separate first-install-only admission entrypoint. It
 accepts only a canonical `coding-agent-local-release/v1` manifest and artifact tree
 that the independently pinned native release validator accepts. The package must
