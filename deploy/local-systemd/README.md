@@ -319,8 +319,8 @@ SHA-256 come from a separate root-owned, hash-bound relay input. No secret is ac
 No wildcard listener is rendered, the two role units use independent `DynamicUser`
 identities, and the renderer fixes port 1433, backlog 64, 64 concurrent connections,
 a 30-second idle exit, memory/task/CPU bounds, no capabilities and no `[Install]`
-section. A later first-install admission must add exact role-service dependencies and
-leave all units disabled/inactive before any runtime cycle.
+section. The first-install admission adds exact role-service dependencies and
+leaves all relay units static and inactive before any runtime cycle.
 
 The relay is TCP pass-through only. It neither terminates nor inspects SQL TLS and
 does not prove SQL connectivity or TLS/server/user identity. Application connection
@@ -334,7 +334,37 @@ Repository-only validation is deterministic and does not write generated units:
 ```powershell
 python -B tools/ci/validate_local_sql_relay_contract.py
 python -B -m unittest tools.ci.tests.test_local_sql_relay_contract -v
+python -B tools/ci/validate_local_sql_relay_install_contract.py
+python -B -m unittest tools.ci.tests.test_local_sql_relay_install_contract -v
 ```
+
+For a first installation, read and hash the already installed
+`/etc/coding-agent/network-topology.json`; do not substitute the repository's test
+addresses. Prepare a separate root-owned `0600`, single-link relay input bound to
+those exact topology bytes and to the Guest's current reviewed proxy-binary hash.
+Use the reviewed renderer to create a root-owned private directory containing exactly
+the four role relay units and `sql-relay-proxyd.sha256`, then invoke:
+
+```bash
+sudo bash tools/ci/install_local_sql_relay_units.sh /absolute/root-owned/sql-relay-artifacts /absolute/root-owned/sql-relay-input.json <relay-input-sha256> <installed-topology-sha256> /absolute/root-owned/render_local_sql_relay_units.py
+```
+
+The installer hash-pins the renderer and the already installed API, Worker and
+network-lifecycle units; re-renders and byte-compares all five staged artifacts;
+verifies the installed proxy through its exact manifest; rejects existing relay
+units, aliases, dependencies and applicable drop-ins across the systemd search
+roots; and admits files only through no-replacement links. It creates one exact
+role-service drop-in per role so starting that role later pulls in only its matching
+relay socket. It then runs `daemon-reload` and recursive `systemd-analyze verify`,
+requires all four relay units to report `UnitFileState=static`, and verifies that the
+API, Worker, lifecycle, relay sockets and relay services remain inactive.
+Installation does not start, stop, restart or enable any Agent or relay unit. A
+partial first installation emits no success receipt, remains inert and must be
+inspected precisely rather than overwritten or broadly cleaned.
+
+This installation proves only immutable admission and systemd dependency/syntax
+state. It does not prove that Windows SQL listens on TCP 1433, that either role can
+connect, or that application SQL TLS/server/user identity succeeds.
 
 **repository/local contract passed; live production acceptance pending**
 

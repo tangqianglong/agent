@@ -117,6 +117,7 @@ bash_script_paths=(
   "tools/ci/lint_shell_scripts.sh"
   "tools/ci/verify_local_systemd_guest.sh"
   "tools/ci/install_local_systemd_units.sh"
+  "tools/ci/install_local_sql_relay_units.sh"
   "tools/ci/install_local_service_prerequisites.sh"
   "tools/ci/manage_local_network_namespaces.sh"
   "tools/ci/install_local_network_namespace_lifecycle.sh"
