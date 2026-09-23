@@ -10,7 +10,82 @@ SYSTEM = 'S-1-5-18'
 ADMIN = 'S-1-5-32-544'
 EVERYONE = 'S-1-1-0'
 CREATOR = 'S-1-3-0'
+HYPERV_GROUP = 'S-1-5-83-0'
+HYPERV_CAPABILITY = ('S-1-15-3-1024-2268835264-3721307629-241982045-'
+                       '173645152-1490879176-104643441-2915960892-1612460704')
+VM_SID = 'S-1-5-83-1-3345590328-1122529397-774293652-2693915592'
 FULL = 0x1f01ff
+GENERIC_ALL = 0x10000000
+
+HYPERV_CONTRACTS = {
+    'role-directory': (USER, True, [
+        (0, 0x0b, GENERIC_ALL, CREATOR),
+        (0, 0x03, FULL, SYSTEM),
+        (0, 0x03, FULL, ADMIN),
+        (0, 0x00, 0x0012008f, HYPERV_GROUP),
+        (0, 0x0a, 0x80000006, HYPERV_GROUP),
+        (0, 0x03, FULL, USER),
+        (0, 0x0b, GENERIC_ALL, HYPERV_CAPABILITY),
+        (0, 0x00, FULL, HYPERV_CAPABILITY),
+    ]),
+    'vm-root-directory': (ADMIN, False, [
+        (0, 0x0b, GENERIC_ALL, CREATOR),
+        (0, 0x0a, 0x80000006, HYPERV_GROUP),
+        (0, 0x00, 0x0012008f, HYPERV_GROUP),
+        (0, 0x0b, GENERIC_ALL, HYPERV_CAPABILITY),
+        (0, 0x00, FULL, HYPERV_CAPABILITY),
+        (0, 0x10, FULL, HYPERV_CAPABILITY),
+        (0, 0x1b, GENERIC_ALL, HYPERV_CAPABILITY),
+        (0, 0x10, FULL, ADMIN),
+        (0, 0x1b, GENERIC_ALL, CREATOR),
+        (0, 0x10, 0x0012008f, HYPERV_GROUP),
+        (0, 0x1a, 0x80000006, HYPERV_GROUP),
+        (0, 0x13, FULL, SYSTEM),
+        (0, 0x1b, FULL, ADMIN),
+        (0, 0x13, FULL, USER),
+    ]),
+    'vm-child-directory': (ADMIN, False, [
+        (0, 0x10, FULL, HYPERV_CAPABILITY),
+        (0, 0x1b, GENERIC_ALL, HYPERV_CAPABILITY),
+        (0, 0x10, FULL, ADMIN),
+        (0, 0x1b, GENERIC_ALL, CREATOR),
+        (0, 0x10, 0x0012008f, HYPERV_GROUP),
+        (0, 0x1a, 0x80000006, HYPERV_GROUP),
+        (0, 0x13, FULL, SYSTEM),
+        (0, 0x1b, FULL, ADMIN),
+        (0, 0x13, FULL, USER),
+    ]),
+    'vm-config-file': (SYSTEM, False, [
+        (0, 0x10, FULL, HYPERV_CAPABILITY),
+        (0, 0x10, FULL, SYSTEM),
+        (0, 0x10, FULL, ADMIN),
+        (0, 0x10, FULL, USER),
+    ]),
+    'vm-active-state-file': (SYSTEM, False, [
+        (0, 0x00, FULL, HYPERV_CAPABILITY),
+        (0, 0x00, FULL, VM_SID),
+        (0, 0x10, FULL, HYPERV_CAPABILITY),
+        (0, 0x10, FULL, SYSTEM),
+        (0, 0x10, FULL, ADMIN),
+        (0, 0x10, FULL, USER),
+    ]),
+    'vhd-file': (ADMIN, False, [
+        (0, 0x00, 0x0012019f, VM_SID),
+        (0, 0x00, 0x0012019f, HYPERV_CAPABILITY),
+        (0, 0x10, FULL, ADMIN),
+        (0, 0x10, FULL, HYPERV_CAPABILITY),
+        (0, 0x10, FULL, SYSTEM),
+        (0, 0x10, FULL, USER),
+    ]),
+    'iso-file': (USER, False, [
+        (0, 0x00, 0x00120089, VM_SID),
+        (0, 0x00, 0x00120089, HYPERV_CAPABILITY),
+        (0, 0x10, FULL, SYSTEM),
+        (0, 0x10, FULL, ADMIN),
+        (0, 0x10, FULL, USER),
+    ]),
+}
+OWNER_ROLES = {USER: 'caller', SYSTEM: 'system', ADMIN: 'administrators'}
 
 
 def sid(value):
@@ -60,6 +135,138 @@ class LocalRuntimeAclTests(unittest.TestCase):
                 self.assertEqual('caller', result.owner_role)
                 self.assertTrue(result.dacl_protected)
                 self.assertEqual(3, result.ace_count)
+
+    def hyperv_descriptor(self, contract, *, owner=None, protected=None, aces=None):
+        expected_owner, expected_protected, expected_aces = HYPERV_CONTRACTS[contract]
+        if owner is None:
+            owner = expected_owner
+        if protected is None:
+            protected = expected_protected
+        if aces is None:
+            aces = expected_aces
+        return descriptor(owner=owner, control=0x9004 if protected else 0x8004,
+                          aces=aces)
+
+    def test_each_hyperv_shape_accepts_only_its_observed_fixed_contract(self):
+        for contract, (owner, protected, aces) in HYPERV_CONTRACTS.items():
+            with self.subTest(contract=contract):
+                result = self.m.evaluate_hyperv_runtime_descriptor(
+                    self.hyperv_descriptor(contract), USER,
+                    contract=contract, vm_sid=VM_SID)
+                self.assertEqual(OWNER_ROLES[owner], result.owner_role)
+                self.assertIs(protected, result.dacl_protected)
+                self.assertEqual(len(aces), result.ace_count)
+                self.assertNotIn(USER, repr(result))
+
+    def test_each_hyperv_shape_rejects_owner_protection_and_ace_drift(self):
+        for contract, (_, protected, expected) in HYPERV_CONTRACTS.items():
+            changed_flags = list(expected)
+            kind, flags, mask, principal = changed_flags[0]
+            changed_flags[0] = (kind, flags ^ 1, mask, principal)
+            changed_mask = list(expected)
+            kind, flags, mask, principal = changed_mask[0]
+            changed_mask[0] = (kind, flags, mask ^ 1, principal)
+            changed_principal = list(expected)
+            kind, flags, mask, _ = changed_principal[0]
+            changed_principal[0] = (kind, flags, mask, OTHER)
+            variants = (
+                self.hyperv_descriptor(contract, owner=OTHER),
+                self.hyperv_descriptor(contract, protected=not protected),
+                self.hyperv_descriptor(contract, aces=expected[:-1]),
+                self.hyperv_descriptor(contract, aces=expected + [expected[0]]),
+                self.hyperv_descriptor(contract, aces=changed_flags),
+                self.hyperv_descriptor(contract, aces=changed_mask),
+                self.hyperv_descriptor(contract, aces=changed_principal),
+            )
+            for variant in variants:
+                with self.subTest(contract=contract, variant=variants.index(variant)):
+                    with self.assertRaisesRegex(
+                            self.m.SecurityPolicyError,
+                            '^hyperv_runtime_acl_not_exact$'):
+                        self.m.evaluate_hyperv_runtime_descriptor(
+                            variant, USER, contract=contract, vm_sid=VM_SID)
+
+    def test_hyperv_file_contracts_bind_the_exact_vm_sid(self):
+        other_vm = 'S-1-5-83-1-1-2-3-4'
+        for contract in ('vm-active-state-file', 'vhd-file', 'iso-file'):
+            owner, protected, expected = HYPERV_CONTRACTS[contract]
+            wrong_aces = [
+                (kind, flags, mask, other_vm if principal == VM_SID else principal)
+                for kind, flags, mask, principal in expected
+            ]
+            with self.subTest(contract=contract):
+                with self.assertRaisesRegex(
+                        self.m.SecurityPolicyError,
+                        '^hyperv_runtime_acl_not_exact$'):
+                    self.m.evaluate_hyperv_runtime_descriptor(
+                        self.hyperv_descriptor(
+                            contract, owner=owner, protected=protected, aces=wrong_aces),
+                        USER, contract=contract, vm_sid=VM_SID)
+
+    def test_active_state_contract_requires_both_explicit_capability_and_exact_vm(self):
+        owner, protected, expected = HYPERV_CONTRACTS['vm-active-state-file']
+        explicit_capability = (0, 0x00, FULL, HYPERV_CAPABILITY)
+        explicit_vm = (0, 0x00, FULL, VM_SID)
+        for missing in (explicit_capability, explicit_vm):
+            with self.subTest(missing=missing[3]):
+                changed = list(expected)
+                changed.remove(missing)
+                with self.assertRaisesRegex(
+                        self.m.SecurityPolicyError,
+                        '^hyperv_runtime_acl_not_exact$'):
+                    self.m.evaluate_hyperv_runtime_descriptor(
+                        self.hyperv_descriptor(
+                            'vm-active-state-file', owner=owner,
+                            protected=protected, aces=changed),
+                        USER, contract='vm-active-state-file', vm_sid=VM_SID)
+
+    def test_active_state_contract_rejects_arbitrary_hyperv_principals(self):
+        owner, protected, expected = HYPERV_CONTRACTS['vm-active-state-file']
+        for principal in (HYPERV_GROUP, 'S-1-5-83-1-1-2-3-4',
+                          'S-1-5-83-2-1-2-3-4'):
+            changed = [
+                (kind, flags, mask, principal if ace_sid == VM_SID else ace_sid)
+                for kind, flags, mask, ace_sid in expected
+            ]
+            with self.subTest(principal=principal):
+                with self.assertRaisesRegex(
+                        self.m.SecurityPolicyError,
+                        '^hyperv_runtime_acl_not_exact$'):
+                    self.m.evaluate_hyperv_runtime_descriptor(
+                        self.hyperv_descriptor(
+                            'vm-active-state-file', owner=owner,
+                            protected=protected, aces=changed),
+                        USER, contract='vm-active-state-file', vm_sid=VM_SID)
+
+    def test_active_state_acl_is_not_a_pre_start_config_acl(self):
+        with self.assertRaisesRegex(
+                self.m.SecurityPolicyError, '^hyperv_runtime_acl_not_exact$'):
+            self.m.evaluate_hyperv_runtime_descriptor(
+                self.hyperv_descriptor('vm-active-state-file'), USER,
+                contract='vm-config-file', vm_sid=VM_SID)
+
+    def test_hyperv_vm_identity_and_contract_names_are_canonical(self):
+        self.assertEqual(
+            VM_SID,
+            self.m.hyperv_vm_sid_from_guid(
+                'c769a838-7075-42e8-94c8-262ec8e391a0'))
+        for value in (None, '', 'C769A838-7075-42E8-94C8-262EC8E391A0',
+                      '{c769a838-7075-42e8-94c8-262ec8e391a0}',
+                      'c769a838-7075-42e8-94c8-262ec8e391a'):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(
+                        self.m.SecurityPolicyError, '^hyperv_vm_id_format$'):
+                    self.m.hyperv_vm_sid_from_guid(value)
+        with self.assertRaisesRegex(
+                self.m.SecurityPolicyError, '^hyperv_vm_sid_format$'):
+            self.m.evaluate_hyperv_runtime_descriptor(
+                self.hyperv_descriptor('role-directory'), USER,
+                contract='role-directory', vm_sid=HYPERV_GROUP)
+        with self.assertRaisesRegex(
+                self.m.SecurityPolicyError, '^hyperv_runtime_contract_invalid$'):
+            self.m.evaluate_hyperv_runtime_descriptor(
+                self.hyperv_descriptor('role-directory'), USER,
+                contract='unknown', vm_sid=VM_SID)
 
     def test_exact_runtime_directory_rejects_any_nonidentical_acl_with_one_code(self):
         variants = (

@@ -19,10 +19,11 @@ from tools.ci.local_runtime_admission import (
     RUNTIME_BUDGET_BYTES, RUNTIME_ROOT, RUNTIME_STOP_BYTES, VOLUME_ROOT,
     _WindowsReadOnly,
 )
+from tools.ci.local_runtime_acl import hyperv_vm_sid_from_guid
 from tools.ci.local_runtime_prepare import _Inventory
 from tools.ci.local_runtime_staging import (
     DWORD, HANDLE, _IoStatus, _ObjectAttributes, _PrivateWindowsApi,
-    _UnicodeString, _leaf,
+    _UnicodeString, _WindowsApi, _leaf,
 )
 
 GIB = 1024**3
@@ -34,6 +35,7 @@ VM_COMMITMENT_BYTES = 8 * GIB
 ISO_LEAF = "ubuntu-24.04.5-live-server-amd64.iso"
 ISO_BYTES = 4_080_486_400
 DISK_LEAF = "agent.vhdx"
+VM_NAME = "CodingAgentLocal"
 PHASES = ("pre-create", "pre-start", "post-start")
 MAX_SCAN_SECONDS = 10.0
 MAX_ENTRIES = 4096
@@ -157,8 +159,12 @@ class _RuntimeScan:
         handle = self.api.open_child(parent, name, directory=directory,
                                      lock_writes=self.lock_writes)
         self.handles.append(handle)
+        # NTFS directory enumeration commonly reports a zero logical size while
+        # the held directory handle reports its metadata allocation. Bind the
+        # file identity/type for directories, but compare logical size only for
+        # regular files where both APIs define the same value.
         info = self._describe(handle, path, directory=directory,
-                              identity=identity, size=size)
+                              identity=identity, size=None if directory else size)
         charge = _bytes(self.api.usage(handle, directory=directory), "held object charge")
         if charge < max(size, allocated):
             raise RuntimeBudgetError("held object charge is incomplete")
@@ -357,22 +363,110 @@ def _inspect_runtime_budget(api, volume, *, phase, clock=time.monotonic):
         return scan.inspect()
 
 
-class _RuntimeWindowsApi(_PrivateWindowsApi):
-    """Held-handle recursive inventory; nested Hyper-V objects may inherit ACLs."""
+def _runtime_acl_contract(path, *, directory, phase, vm_id):
+    """Map one held fixed-runtime object to a finite ACL contract."""
+    if (not isinstance(path, str) or type(directory) is not bool or phase not in PHASES
+            or path.casefold() != RUNTIME_ROOT.casefold()
+            and not path.casefold().startswith(RUNTIME_ROOT.casefold() + "\\")):
+        raise RuntimeBudgetError("runtime ACL path outside fixed scope")
+    if phase == "pre-create":
+        relative = path[len(RUNTIME_ROOT):].lstrip("\\").casefold()
+        if directory and relative in {"", "state", "media", "disks", "vm"}:
+            return "exact-directory"
+        return "private-file"
+    if vm_id is None:
+        raise RuntimeBudgetError("runtime VM identity required")
 
-    def __init__(self, *, kernel=None, ntdll=None, security=None, inventory=None):
-        super().__init__(kernel=kernel, ntdll=ntdll, security=security, exact_directories=True)
+    relative = path[len(RUNTIME_ROOT):].lstrip("\\").casefold()
+    guid = vm_id.casefold()
+    exact_directories = {"", "state", "media"}
+    role_directories = {"disks", "vm"}
+    vm_root = "vm\\" + VM_NAME.casefold()
+    vm_child_directories = {
+        vm_root + "\\virtual machines",
+        vm_root + "\\virtual machines\\" + guid,
+        "vm\\virtual machines",
+        "vm\\virtual machines\\" + guid,
+    }
+    config_prefix = vm_root + "\\virtual machines\\" + guid
+    config_file = config_prefix + ".vmcx"
+    active_state_files = {config_prefix + suffix for suffix in (".vmgs", ".vmrs")}
+
+    if directory and relative in exact_directories:
+        return "exact-directory"
+    if directory and relative in role_directories:
+        return "role-directory"
+    if directory and relative == vm_root:
+        return "vm-root-directory"
+    if directory and relative in vm_child_directories:
+        return "vm-child-directory"
+    if not directory and relative == "disks\\" + DISK_LEAF.casefold():
+        return "vhd-file"
+    if not directory and relative == "media\\" + ISO_LEAF.casefold():
+        return "iso-file"
+    if not directory and relative == config_file:
+        return "vm-config-file"
+    if not directory and relative in active_state_files:
+        return "vm-active-state-file" if phase == "post-start" else "vm-config-file"
+    raise RuntimeBudgetError("runtime object outside fixed Hyper-V ACL shape")
+
+
+class _RuntimeWindowsApi(_PrivateWindowsApi):
+    """Held-handle inventory with phase- and VM-bound Hyper-V ACL admission."""
+
+    def __init__(self, *, phase, vm_id=None, kernel=None, ntdll=None, security=None,
+                 inventory=None):
+        if phase not in PHASES:
+            raise RuntimeBudgetError("invalid runtime budget phase")
+        if phase == "pre-create":
+            if vm_id is not None:
+                raise RuntimeBudgetError("pre-create VM identity must be absent")
+            vm_sid = None
+        else:
+            if type(vm_id) is not str:
+                raise RuntimeBudgetError("runtime VM identity required")
+            try:
+                vm_sid = hyperv_vm_sid_from_guid(vm_id)
+            except Exception:
+                raise RuntimeBudgetError("runtime VM identity invalid") from None
+        super().__init__(kernel=kernel, ntdll=ntdll, security=security,
+                         exact_directories=False)
         self.inventory = inventory if inventory is not None else _Inventory(kernel=kernel)
+        self.phase, self.vm_id, self.vm_sid = phase, vm_id, vm_sid
+        self._runtime_paths = {}
+
+    def _check_runtime_acl(self, handle, path, *, directory):
+        contract = _runtime_acl_contract(path, directory=directory, phase=self.phase,
+                                         vm_id=self.vm_id)
+        if contract == "exact-directory":
+            return self._security.check_exact_runtime_directory(handle)
+        if contract == "private-file":
+            return self._security.check_private(handle, require_protected=False)
+        return self._security.check_hyperv_runtime(
+            handle, contract=contract, vm_sid=self.vm_sid)
+
+    def _admit_runtime(self, handle, path, *, directory):
+        try:
+            self._check_runtime_acl(handle, path, directory=directory)
+        except BaseException as error:
+            try:
+                self.close(handle)
+            except Exception:
+                error.add_note("runtime ACL handle cleanup failed")
+            raise
+        self._private_handles[handle] = directory
+        self._runtime_paths[handle] = path
+        return handle
 
     def open_directory(self, path, *, lock_writes):
         share = 1 if lock_writes else 7
         handle = self._create(path, 0x200A1, share, None, 3, 0x02200000, None)
         if handle in (None, 0, C.c_void_p(-1).value):
             self._require(False, "CreateFileW(runtime directory)")
-        return self._admit(handle, directory=True)
+        return self._admit_runtime(handle, path, directory=True)
 
     def open_child(self, parent, leaf, *, directory, lock_writes):
-        if self._private_handles.get(parent) is not True:
+        if self._private_handles.get(parent) is not True or parent not in self._runtime_paths:
             raise RuntimeBudgetError("private runtime parent required")
         _leaf(leaf)
         encoded = leaf.encode("utf-16-le")
@@ -399,16 +493,16 @@ class _RuntimeWindowsApi(_PrivateWindowsApi):
             except Exception as close_error:
                 error.add_note(f"runtime child close failure: {close_error}")
             raise error
-        try:
-            self._security.check_private(handle.value, require_protected=False)
-        except BaseException as error:
-            try:
-                self.close(handle.value)
-            except Exception:
-                error.add_note("runtime child ACL cleanup failed")
-            raise
-        self._private_handles[handle.value] = directory
-        return handle.value
+        path = self._runtime_paths[parent] + "\\" + leaf
+        return self._admit_runtime(handle.value, path, directory=directory)
+
+    def describe(self, handle):
+        if handle not in self._runtime_paths or handle not in self._private_handles:
+            raise RuntimeBudgetError("private runtime handle required for description")
+        result = _WindowsApi.describe(self, handle)
+        self._check_runtime_acl(handle, self._runtime_paths[handle],
+                                directory=self._private_handles[handle])
+        return result
 
     def entries(self, handle, check_time):
         if self._private_handles.get(handle) is not True:
@@ -420,21 +514,34 @@ class _RuntimeWindowsApi(_PrivateWindowsApi):
             raise RuntimeBudgetError("private handle required for runtime accounting")
         return self.inventory.usage(handle, directory=directory)
 
+    def close(self, handle):
+        try:
+            super().close(handle)
+        finally:
+            self._runtime_paths.pop(handle, None)
 
-def validate_runtime_budget(phase):
+
+def validate_runtime_budget(phase, vm_id=None):
     """Run one fixed read-only lifecycle observation against the private runtime."""
-    return _inspect_runtime_budget(_RuntimeWindowsApi(), _WindowsReadOnly(), phase=phase)
+    api = _RuntimeWindowsApi(phase=phase, vm_id=vm_id)
+    return _inspect_runtime_budget(api, _WindowsReadOnly(), phase=phase)
 
 
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
-    if len(args) != 2 or args[0] != "--phase" or args[1] not in PHASES:
+    valid_pre_create = args == ["--phase", "pre-create"]
+    valid_runtime = (len(args) == 4 and args[0] == "--phase"
+                     and args[1] in ("pre-start", "post-start")
+                     and args[2] == "--vm-id")
+    if not (valid_pre_create or valid_runtime):
         print(json.dumps({"schema": "coding-agent-runtime-budget/v1",
                           "status": "failed-stopped-no-retry",
                           "error": "fixed-runtime-budget-mode-required"}, sort_keys=True))
         return 2
+    phase = args[1]
+    vm_id = None if valid_pre_create else args[3]
     try:
-        result = validate_runtime_budget(args[1])
+        result = validate_runtime_budget(phase, vm_id)
     except Exception:
         print(json.dumps({"schema": "coding-agent-runtime-budget/v1",
                           "status": "failed-stopped-no-retry",

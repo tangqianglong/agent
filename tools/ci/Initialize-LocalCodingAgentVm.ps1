@@ -1,6 +1,6 @@
 #Requires -Version 5.1
 [CmdletBinding()]
-param([switch]$Apply, [switch]$InspectExisting)
+param([switch]$Apply, [switch]$InspectExisting, [switch]$StartExisting)
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
@@ -13,6 +13,7 @@ $script:IsoLength = [long]4080486400
 $script:IsoSha256 = '97f3d7ffb032c3eb3b23d2c8be9cc76e60c2c1f2c0146ba5ba9fe01cafae0fd8'
 $script:Roles = @('disks', 'vm', 'media', 'state')
 $script:VmPath = $script:RuntimeRoot + '\vm'
+$script:VmConfigurationPath = $script:VmPath + '\' + $script:VmName
 $script:VhdPath = $script:RuntimeRoot + '\disks\agent.vhdx'
 $script:ProjectRoot = 'F:\kakou'
 $script:PythonExe = 'C:\Users\wands\AppData\Local\Programs\Python\Python312\python.exe'
@@ -269,16 +270,30 @@ function Assert-RuntimeBudgetReceipt {
 }
 
 function Invoke-FixedRuntimeBudgetValidator {
-    param([Parameter(Mandatory=$true)][string]$Phase)
+    param(
+        [Parameter(Mandatory=$true)][string]$Phase,
+        [AllowNull()][string]$VmId
+    )
     if ($Phase -cnotin @('pre-create','pre-start','post-start')) {
         throw 'runtime-budget-preflight-failed'
+    }
+    if ($Phase -ceq 'pre-create') {
+        if (-not [string]::IsNullOrEmpty($VmId)) { throw 'runtime-budget-preflight-failed' }
+        $vmArgument = ''
+    } else {
+        try {
+            if ([string]::IsNullOrEmpty($VmId)) { throw 'invalid' }
+            $canonicalVmId = ([guid]$VmId).ToString('D')
+            if ([string]$VmId -cne $canonicalVmId) { throw 'invalid' }
+        } catch { throw 'runtime-budget-preflight-failed' }
+        $vmArgument = ' --vm-id ' + $canonicalVmId
     }
     $process = New-Object System.Diagnostics.Process
     $started = $false
     try {
         $startInfo = New-Object System.Diagnostics.ProcessStartInfo
         $startInfo.FileName = $script:PythonExe
-        $startInfo.Arguments = $script:BudgetValidatorArgumentsPrefix + ' ' + $Phase
+        $startInfo.Arguments = $script:BudgetValidatorArgumentsPrefix + ' ' + $Phase + $vmArgument
         $startInfo.WorkingDirectory = $script:ProjectRoot
         $startInfo.UseShellExecute = $false
         $startInfo.CreateNoWindow = $true
@@ -350,9 +365,14 @@ function Invoke-FixedRuntimeBudgetValidator {
 }
 
 function Assert-RuntimeBudgetPhase {
-    param([hashtable]$Api, [string]$Phase, [string]$Failure)
+    param(
+        [hashtable]$Api,
+        [string]$Phase,
+        [string]$Failure,
+        [AllowNull()][string]$VmId
+    )
     try {
-        $receipts = @(& $Api.ValidateBudget $Phase)
+        $receipts = @(& $Api.ValidateBudget $Phase $VmId)
         if ($receipts.Count -ne 1) { throw 'invalid' }
         [void](Assert-RuntimeBudgetReceipt -Receipt $receipts[0] -ExpectedPhase $Phase)
     } catch {
@@ -432,7 +452,7 @@ function Get-RecoveryVmObservation {
             default { 'other' }
         }
         $vmNameExact = [string]::Equals([string]$Vm.Name, $script:VmName, [StringComparison]::Ordinal)
-        $vmPathExact = Test-FixedPathEqual ([string]$Vm.Path) $script:VmPath
+        $vmPathExact = Test-FixedPathEqual ([string]$Vm.Path) $script:VmConfigurationPath
         $snapshotPathExact = Test-FixedPathEqual ([string]$Vm.SnapshotFileLocation) $script:VmPath
         $pagingPathExact = Test-FixedPathEqual ([string]$Vm.SmartPagingFilePath) $script:VmPath
         $startActionExact = [string]$Vm.AutomaticStartAction -ceq 'Nothing'
@@ -635,6 +655,113 @@ function Invoke-LocalCodingAgentVmRecoveryInspectionCore {
         -FirmwareShapeExact $observation.firmwareShapeExact
 }
 
+function Invoke-LocalCodingAgentVmStartExistingCore {
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory=$true)][hashtable]$Api,
+        [Parameter(Mandatory=$true)][bool]$Elevated
+    )
+
+    if (-not $Elevated) { throw 'vm-start-existing-requires-elevation' }
+    $requiredOperations = @(
+        'ValidateBudget', 'ListVMs', 'GetHardDisks', 'InspectVhd', 'GetDvds',
+        'GetFirmware', 'GetNetworkAdapters', 'StartVM')
+    foreach ($name in $requiredOperations) {
+        if (-not $Api.ContainsKey($name) -or $Api[$name] -isnot [scriptblock]) {
+            throw 'vm-start-existing-api-invalid'
+        }
+    }
+
+    try { $vms = @(& $Api.ListVMs) }
+    catch { throw 'vm-start-existing-inventory-query-failed' }
+    if (@($vms).Count -gt 128) { throw 'vm-start-existing-inventory-bound-exceeded' }
+    $matches = @($vms | Where-Object {
+        try { [string]::Equals([string]$_.Name, $script:VmName, [StringComparison]::OrdinalIgnoreCase) }
+        catch { $false }
+    })
+    if (@($matches).Count -ne 1) { throw 'vm-start-existing-not-unique' }
+
+    try { $observation = Get-RecoveryVmObservation -Api $Api -Vm $matches[0] }
+    catch { throw 'vm-start-existing-observation-failed' }
+    if (-not $observation.creationShapeExact -or -not $observation.configurationShapeExact -or
+        -not $observation.dvdShapeExact -or -not $observation.firmwareShapeExact) {
+        throw 'vm-start-existing-shape-not-exact'
+    }
+    if ([string]$observation.powerState -cne 'off') { throw 'vm-start-existing-not-off' }
+    $vmId = $observation.vmId.ToString('D')
+
+    Assert-RuntimeBudgetPhase -Api $Api -Phase 'pre-start' -VmId $vmId `
+        -Failure 'runtime-budget-pre-start-failed-preserved-no-retry'
+
+    try { $finalVms = @(& $Api.ListVMs) }
+    catch { throw 'vm-start-existing-inventory-query-failed' }
+    if (@($finalVms).Count -gt 128) { throw 'vm-start-existing-inventory-bound-exceeded' }
+    $finalMatches = @($finalVms | Where-Object {
+        try {
+            [string]::Equals([string]$_.Name, $script:VmName, [StringComparison]::OrdinalIgnoreCase) -and
+            [guid]$_.Id -eq $observation.vmId
+        } catch { $false }
+    })
+    if (@($finalMatches).Count -ne 1) { throw 'vm-start-existing-observation-drift' }
+    try { $finalObservation = Get-RecoveryVmObservation -Api $Api -Vm $finalMatches[0] }
+    catch { throw 'vm-start-existing-observation-drift' }
+    if ([string]$finalObservation.stabilityKey -cne [string]$observation.stabilityKey) {
+        throw 'vm-start-existing-observation-drift'
+    }
+
+    try {
+        $started = @(& $Api.StartVM $finalMatches[0])
+        if ($started.Count -ne 1 -or
+            -not [string]::Equals([string]$started[0].Name, $script:VmName, [StringComparison]::Ordinal) -or
+            [string]$started[0].State -cne 'Running' -or [guid]$started[0].Id -ne $observation.vmId) {
+            throw 'invalid result'
+        }
+    } catch {
+        throw 'vm-start-existing-failed-preserved-no-retry'
+    }
+
+    try {
+        $runningVms = @(& $Api.ListVMs)
+        if (@($runningVms).Count -gt 128) { throw 'invalid' }
+        $runningMatches = @($runningVms | Where-Object {
+            try {
+                [string]::Equals([string]$_.Name, $script:VmName, [StringComparison]::Ordinal) -and
+                [guid]$_.Id -eq $observation.vmId
+            } catch { $false }
+        })
+        if (@($runningMatches).Count -ne 1) { throw 'invalid' }
+        $runningObservation = Get-RecoveryVmObservation -Api $Api -Vm $runningMatches[0]
+        if ([string]$runningObservation.powerState -cne 'running' -or
+            -not $runningObservation.creationShapeExact -or
+            -not $runningObservation.configurationShapeExact -or
+            -not $runningObservation.dvdShapeExact -or
+            -not $runningObservation.firmwareShapeExact) { throw 'invalid' }
+    } catch {
+        throw 'vm-start-existing-post-start-unverified-vm-running-no-retry'
+    }
+
+    Assert-RuntimeBudgetPhase -Api $Api -Phase 'post-start' -VmId $vmId `
+        -Failure 'runtime-budget-post-start-failed-vm-running-no-retry'
+
+    return [pscustomobject][ordered]@{
+        schema = 'coding-agent-local-vm-start-existing/v1'
+        status = 'vm-started-installation-pending'
+        vmName = $script:VmName
+        vmId = $vmId
+        powerState = 'running'
+        creationShapeExact = $true
+        configurationShapeExact = $true
+        dvdShapeExact = $true
+        firmwareShapeExact = $true
+        mutationAttempted = $true
+        cleanupAttempted = $false
+        retryAttempted = $false
+        agentServiceStarted = $false
+        sqlChanged = $false
+    }
+}
+
+
 function Invoke-LocalCodingAgentVmBootstrapCore {
     [CmdletBinding()]
     param(
@@ -779,6 +906,7 @@ function Invoke-LocalCodingAgentVmBootstrapCore {
     catch { throw 'vm-firmware-failed-preserved-no-retry' }
 
     Assert-RuntimeBudgetPhase -Api $Api -Phase 'pre-start' `
+        -VmId ([guid]$vm.Id).ToString('D') `
         -Failure 'runtime-budget-pre-start-failed-preserved-no-retry'
 
     try {
@@ -793,6 +921,7 @@ function Invoke-LocalCodingAgentVmBootstrapCore {
     }
 
     Assert-RuntimeBudgetPhase -Api $Api -Phase 'post-start' `
+        -VmId ([guid]$vm.Id).ToString('D') `
         -Failure 'runtime-budget-post-start-failed-vm-running-no-retry'
 
     return [pscustomobject][ordered]@{
@@ -832,8 +961,8 @@ function New-LocalCodingAgentVmApi {
         }
         ValidateMedia = { Invoke-FixedPreparedMediaValidator }
         ValidateBudget = {
-            param([string]$Phase)
-            Invoke-FixedRuntimeBudgetValidator -Phase $Phase
+            param([string]$Phase, [AllowNull()][string]$VmId)
+            Invoke-FixedRuntimeBudgetValidator -Phase $Phase -VmId $VmId
         }
         ListVMs = { @(Hyper-V\Get-VM -ErrorAction Stop) }
         ListSwitches = { @(Hyper-V\Get-VMSwitch -ErrorAction Stop) }
@@ -890,6 +1019,17 @@ function Invoke-LocalCodingAgentVmRecoveryInspection {
         -Elevated (Test-LocalAdministratorToken)
 }
 
+function Invoke-LocalCodingAgentVmStartExisting {
+    [CmdletBinding()]
+    param()
+    if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
+        throw 'vm-start-existing-windows-only'
+    }
+    Invoke-LocalCodingAgentVmStartExistingCore -Api (New-LocalCodingAgentVmApi) `
+        -Elevated (Test-LocalAdministratorToken)
+}
+
+
 function Invoke-LocalCodingAgentVmBootstrap {
     [CmdletBinding()]
     param()
@@ -901,22 +1041,27 @@ function Invoke-LocalCodingAgentVmBootstrap {
 
 if ($MyInvocation.InvocationName -ne '.') {
     [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
-    if ($Apply -and $InspectExisting) {
+    $modeCount = [int]$Apply.IsPresent + [int]$InspectExisting.IsPresent + [int]$StartExisting.IsPresent
+    if ($modeCount -gt 1) {
         [Console]::WriteLine('{"schema":"coding-agent-local-vm-bootstrap/v1","status":"argument-conflict"}')
         exit 2
     }
-    if (-not $Apply -and -not $InspectExisting) {
+    if ($modeCount -eq 0) {
         [Console]::WriteLine('{"schema":"coding-agent-local-vm-bootstrap/v1","status":"apply-flag-required"}')
         exit 2
     }
     $outputSchema = if ($InspectExisting) {
         'coding-agent-local-vm-recovery-inspection/v1'
+    } elseif ($StartExisting) {
+        'coding-agent-local-vm-start-existing/v1'
     } else {
         'coding-agent-local-vm-bootstrap/v1'
     }
     try {
         $result = if ($InspectExisting) {
             Invoke-LocalCodingAgentVmRecoveryInspection
+        } elseif ($StartExisting) {
+            Invoke-LocalCodingAgentVmStartExisting
         } else {
             Invoke-LocalCodingAgentVmBootstrap
         }
@@ -927,6 +1072,8 @@ if ($MyInvocation.InvocationName -ne '.') {
         if ($fixed -notmatch '^[a-z0-9-]+$') {
             $fixed = if ($InspectExisting) {
                 'vm-recovery-inspection-unclassified-failure'
+            } elseif ($StartExisting) {
+                'vm-start-existing-unclassified-failure'
             } else {
                 'vm-bootstrap-unclassified-failure'
             }

@@ -14,6 +14,8 @@ ROOT = r"F:\kakou-agent-runtime"
 DEVICE = r"\Device\HarddiskVolume9"
 GIB = 1024**3
 ISO = "ubuntu-24.04.5-live-server-amd64.iso"
+VM_ID = "c769a838-7075-42e8-94c8-262ec8e391a0"
+VM_SID = "S-1-5-83-1-3345590328-1122529397-774293652-2693915592"
 
 
 class Volume:
@@ -118,8 +120,9 @@ class NativeRuntimeApiTests(unittest.TestCase):
     def setUp(self):
         self.kernel, self.nt = Library(), Library()
         self.security, self.inventory = mock.Mock(), mock.Mock()
-        self.api = m._RuntimeWindowsApi(kernel=self.kernel, ntdll=self.nt,
-                                        security=self.security, inventory=self.inventory)
+        self.api = m._RuntimeWindowsApi(phase="pre-create", kernel=self.kernel,
+                                        ntdll=self.nt, security=self.security,
+                                        inventory=self.inventory)
 
     def _opened(self, value=789):
         def opened(handle, access, attrs, iosb, *args):
@@ -144,7 +147,9 @@ class NativeRuntimeApiTests(unittest.TestCase):
                 (False, True, 0x120080, 1, 0x00200060),
                 (True, False, 0x120081, 7, 0x00200021)):
             with self.subTest(directory=directory, lock_writes=lock_writes):
-                self.setUp(); self.api._private_handles[456] = True; self._opened()
+                self.setUp(); self.api._private_handles[456] = True
+                self.api._runtime_paths[456] = ROOT + r"\disks"
+                self._opened()
                 self.assertEqual(789, self.api.open_child(
                     456, "child" if directory else "agent.vhdx",
                     directory=directory, lock_writes=lock_writes))
@@ -160,11 +165,123 @@ class NativeRuntimeApiTests(unittest.TestCase):
         with self.assertRaisesRegex(m.RuntimeBudgetError, "private runtime parent"):
             self.api.open_child(456, "agent.vhdx", directory=False, lock_writes=True)
         self.assertEqual([], self.nt.NtCreateFile.calls)
-        self.api._private_handles[456] = True; self._opened()
+        self.api._private_handles[456] = True
+        self.api._runtime_paths[456] = ROOT + r"\disks"
+        self._opened()
         self.security.check_private.side_effect = RuntimeError("acl-denied")
         with self.assertRaisesRegex(RuntimeError, "acl-denied"):
             self.api.open_child(456, "agent.vhdx", directory=False, lock_writes=True)
         self.assertEqual([(789,)], self.kernel.CloseHandle.calls)
+
+    def test_started_phase_binds_known_hyperv_objects_to_the_one_vm_sid(self):
+        api = m._RuntimeWindowsApi(phase="pre-start", vm_id=VM_ID,
+                                  kernel=self.kernel, ntdll=self.nt,
+                                  security=self.security, inventory=self.inventory)
+        self.kernel.CreateFileW.result = 456
+        self.assertEqual(456, api.open_directory(ROOT + r"\disks", lock_writes=True))
+        self.security.check_hyperv_runtime.assert_called_once_with(
+            456, contract="role-directory", vm_sid=VM_SID)
+        api._runtime_paths[456] = ROOT + r"\disks"
+        self._opened()
+        self.assertEqual(789, api.open_child(
+            456, "agent.vhdx", directory=False, lock_writes=True))
+        self.security.check_hyperv_runtime.assert_called_with(
+            789, contract="vhd-file", vm_sid=VM_SID)
+
+    def test_phase_and_vm_identity_pairing_is_fail_closed(self):
+        for phase, vm_id in (("pre-create", VM_ID), ("pre-start", None),
+                             ("post-start", "C769A838-7075-42E8-94C8-262EC8E391A0")):
+            with self.subTest(phase=phase, vm_id=vm_id):
+                with self.assertRaises(m.RuntimeBudgetError):
+                    m._RuntimeWindowsApi(phase=phase, vm_id=vm_id, kernel=self.kernel,
+                                         ntdll=self.nt, security=self.security,
+                                         inventory=self.inventory)
+
+    def test_started_acl_mapping_covers_only_the_fixed_observed_vm_shape(self):
+        config = ROOT + r"\vm\CodingAgentLocal\Virtual Machines"
+        cases = (
+            (ROOT, True, "exact-directory"),
+            (ROOT + r"\state", True, "exact-directory"),
+            (ROOT + r"\media", True, "exact-directory"),
+            (ROOT + r"\disks", True, "role-directory"),
+            (ROOT + r"\vm", True, "role-directory"),
+            (ROOT + r"\vm\CodingAgentLocal", True, "vm-root-directory"),
+            (config, True, "vm-child-directory"),
+            (config + "\\" + VM_ID.upper(), True, "vm-child-directory"),
+            (ROOT + r"\vm\Virtual Machines", True, "vm-child-directory"),
+            (ROOT + r"\vm\Virtual Machines" + "\\" + VM_ID.upper(),
+             True, "vm-child-directory"),
+            (config + "\\" + VM_ID.upper() + ".vmcx", False, "vm-config-file"),
+            (config + "\\" + VM_ID.upper() + ".vmgs", False, "vm-config-file"),
+            (config + "\\" + VM_ID.upper() + ".VMRS", False, "vm-config-file"),
+            (ROOT + r"\disks\agent.vhdx", False, "vhd-file"),
+            (ROOT + "\\media\\" + ISO, False, "iso-file"),
+        )
+        for path, directory, expected in cases:
+            with self.subTest(path=path, directory=directory):
+                self.assertEqual(
+                    expected,
+                    m._runtime_acl_contract(
+                        path, directory=directory, phase="pre-start", vm_id=VM_ID))
+
+        rejected = (
+            (ROOT + r"\vm\Other", True),
+            (config + r"\00000000-0000-0000-0000-000000000000.vmcx", False),
+            (config + "\\" + VM_ID + ".xml", False),
+            (ROOT + r"\disks\other.vhdx", False),
+            (ROOT + r"\media\other.iso", False),
+            (ROOT + r"-other\disks", True),
+        )
+        for path, directory in rejected:
+            with self.subTest(rejected=path):
+                with self.assertRaises(m.RuntimeBudgetError):
+                    m._runtime_acl_contract(
+                        path, directory=directory, phase="pre-start", vm_id=VM_ID)
+
+    def test_post_start_maps_only_active_state_files_to_the_active_acl(self):
+        config = ROOT + "\\vm\\CodingAgentLocal\\Virtual Machines\\" + VM_ID.upper()
+        cases = (
+            (config + ".vmcx", "vm-config-file"),
+            (config + ".vmgs", "vm-active-state-file"),
+            (config + ".VMRS", "vm-active-state-file"),
+        )
+        for path, expected in cases:
+            with self.subTest(path=path):
+                self.assertEqual(
+                    expected,
+                    m._runtime_acl_contract(
+                        path, directory=False, phase="post-start", vm_id=VM_ID))
+
+    def test_post_start_api_passes_active_state_contract_and_exact_vm_sid(self):
+        api = m._RuntimeWindowsApi(phase="post-start", vm_id=VM_ID,
+                                  kernel=self.kernel, ntdll=self.nt,
+                                  security=self.security, inventory=self.inventory)
+        config = ROOT + "\\vm\\CodingAgentLocal\\Virtual Machines\\" + VM_ID
+        for suffix, expected in ((".vmcx", "vm-config-file"),
+                                 (".vmgs", "vm-active-state-file"),
+                                 (".VMRS", "vm-active-state-file")):
+            with self.subTest(suffix=suffix):
+                self.security.reset_mock()
+                api._check_runtime_acl(789, config + suffix, directory=False)
+                self.security.check_hyperv_runtime.assert_called_once_with(
+                    789, contract=expected, vm_sid=VM_SID)
+
+    def test_pre_create_acl_mapping_preserves_exact_roles_and_private_children(self):
+        for role in ("", "state", "media", "disks", "vm"):
+            path = ROOT if not role else ROOT + "\\" + role
+            with self.subTest(role=role):
+                self.assertEqual(
+                    "exact-directory",
+                    m._runtime_acl_contract(
+                        path, directory=True, phase="pre-create", vm_id=None))
+        for path, directory in (
+                (ROOT + r"\disks\agent.vhdx", False),
+                (ROOT + r"\vm\child", True)):
+            with self.subTest(path=path):
+                self.assertEqual(
+                    "private-file",
+                    m._runtime_acl_contract(
+                        path, directory=directory, phase="pre-create", vm_id=None))
 
     def test_inventory_requires_admitted_handle_and_exact_type(self):
         self.api._private_handles.update({123: True, 789: False})
@@ -204,6 +321,19 @@ class RuntimeBudgetTests(unittest.TestCase):
                 self.assertEqual(phase, receipt["phase"])
                 lock_values = {call[-1] for call in self.api.calls if call[0] in ("open_directory", "open_child")}
                 self.assertEqual({phase != "post-start"}, lock_values)
+
+    def test_directory_entry_size_is_not_compared_with_held_ntfs_directory_size(self):
+        add_created_vm(self.api)
+        config = ROOT + r"\vm\Virtual Machines"
+        self.api.nodes[config]["size"] = 4096
+        def report_ntfs_enumeration_size(path, rows):
+            if path == ROOT + r"\vm":
+                for row in rows:
+                    if row["name"] == "Virtual Machines":
+                        row["size"] = 0
+        self.api.entry_hook = report_ntfs_enumeration_size
+        receipt = self.inspect("pre-start")
+        self.assertEqual("passed", receipt["status"])
 
     def test_unknown_or_missing_fixed_member_is_rejected(self):
         self.api.add(ROOT + r"\media\other.iso", False, size=1, allocated=1)
@@ -288,7 +418,9 @@ class RuntimeBudgetTests(unittest.TestCase):
         self.assertEqual([], self.volume.calls)
 
     def test_cli_is_fixed_scope_and_redacts_provider_failure(self):
-        for argv, expected in (([], 2), (["--phase", "wrong"], 2)):
+        for argv, expected in (([], 2), (["--phase", "wrong"], 2),
+                               (["--phase", "pre-start"], 2),
+                               (["--phase", "pre-create", "--vm-id", VM_ID], 2)):
             with self.subTest(argv=argv):
                 output = io.StringIO()
                 with contextlib.redirect_stdout(output):
@@ -296,9 +428,10 @@ class RuntimeBudgetTests(unittest.TestCase):
                 payload = json.loads(output.getvalue())
                 self.assertEqual("fixed-runtime-budget-mode-required", payload["error"])
         output = io.StringIO()
-        with mock.patch.object(m, "validate_runtime_budget", side_effect=RuntimeError("private path")):
+        with mock.patch.object(m, "validate_runtime_budget", side_effect=RuntimeError("private path")) as validate:
             with contextlib.redirect_stdout(output):
-                self.assertEqual(1, m.main(["--phase", "pre-create"]))
+                self.assertEqual(1, m.main(["--phase", "pre-start", "--vm-id", VM_ID]))
+        validate.assert_called_once_with("pre-start", VM_ID)
         payload = json.loads(output.getvalue())
         self.assertEqual("runtime-budget-validation-failed", payload["error"])
         self.assertNotIn("private", output.getvalue())

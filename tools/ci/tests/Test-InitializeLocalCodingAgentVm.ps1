@@ -28,6 +28,8 @@ function New-FsItem([string]$Path, [bool]$Directory, [long]$Length = 0, [bool]$R
 }
 function Reset-Case {
     $script:Case = 'success'
+    $script:RecoveryCase = 'exact'
+    $script:RecoveryStarted = $false
     $script:Calls = [Collections.Generic.List[object]]::new()
     $script:Items = @{}
     $script:Children = @{}
@@ -111,8 +113,8 @@ function New-FakeApi {
             $receipt
         }
         ValidateBudget = {
-            param([string]$Phase)
-            Add-Call 'ValidateBudget' $Phase
+            param([string]$Phase, [AllowNull()][string]$VmId)
+            Add-Call 'ValidateBudget' ([pscustomobject]@{Phase=$Phase;VmId=$VmId})
             if ($script:Case -eq ('budget-' + $Phase + '-error')) {
                 throw 'fixture runtime budget failure with private text'
             }
@@ -185,23 +187,41 @@ function New-RecoveryVm([string]$State = 'Off') {
         AutomaticStopAction = 'ShutDown'
         AutomaticCheckpointsEnabled = $false
         CheckpointType = 'Disabled'
-        Path = $script:Root + '\vm'
+        Path = if ($script:RecoveryCase -eq 'wrong-vm-path') { $script:Root + '\vm' } `
+            else { $script:Root + '\vm\CodingAgentLocal' }
         SnapshotFileLocation = $script:Root + '\vm'
         SmartPagingFilePath = $script:Root + '\vm'
     }
 }
 function New-RecoveryFakeApi {
     @{
+        ValidateBudget = {
+            param([string]$Phase, [AllowNull()][string]$VmId)
+            Add-Call 'ValidateBudget' ([pscustomobject]@{Phase=$Phase;VmId=$VmId})
+            if ($script:RecoveryCase -eq ('budget-' + $Phase + '-error')) {
+                throw 'fixture private recovery budget text'
+            }
+            if ($script:RecoveryCase -eq ('budget-' + $Phase + '-malformed')) {
+                return 'fixture private malformed recovery budget output'
+            }
+            New-RuntimeBudgetReceipt $Phase
+        }
         ListVMs = {
             Add-Call 'ListVMs'
             if ($script:RecoveryCase -eq 'inventory-error') { throw 'fixture private inventory text' }
+            if ($script:RecoveryCase -eq 'post-start-inventory-error' -and $script:RecoveryStarted) {
+                throw 'fixture private post-start inventory text'
+            }
             $listCall = @($script:Calls | Where-Object Name -eq 'ListVMs').Count
             if ($script:RecoveryCase -eq 'inventory-drift' -and $listCall -gt 1) { return @() }
             if ($script:RecoveryCase -eq 'absent') {
                 return @([pscustomobject]@{Name='UnrelatedFixtureVm';State='Off'})
             }
-            $state = if ($script:RecoveryCase -eq 'running') { 'Running' } `
+            $state = if ($script:RecoveryCase -eq 'running' -or $script:RecoveryStarted) { 'Running' } `
                 elseif ($script:RecoveryCase -eq 'other-power') { 'Saved' } else { 'Off' }
+            if ($script:RecoveryCase -eq 'post-start-state-off' -and $script:RecoveryStarted) {
+                $state = 'Off'
+            }
             $vm = New-RecoveryVm $state
             if ($script:RecoveryCase -eq 'configuration-drift' -and $listCall -gt 1) {
                 $vm.ProcessorCount = 2
@@ -213,6 +233,9 @@ function New-RecoveryFakeApi {
             param($Vm)
             Add-Call 'GetHardDisks'
             if ($script:RecoveryCase -eq 'component-error') { throw 'fixture private component text' }
+            if ($script:RecoveryCase -eq 'post-start-component-error' -and $script:RecoveryStarted) {
+                throw 'fixture private post-start component text'
+            }
             $path = if ($script:RecoveryCase -eq 'wrong-vhd-path') { 'F:\user\other.vhdx' } `
                 else { $script:Root + '\disks\agent.vhdx' }
             @([pscustomobject]@{
@@ -261,6 +284,21 @@ function New-RecoveryFakeApi {
             }
             @([pscustomobject]@{SwitchName=$switchName})
         }
+        StartVM = {
+            param($Vm)
+            Add-Call 'StartVM' ([pscustomobject]@{Name=$Vm.Name;Id=[guid]$Vm.Id})
+            if ($script:RecoveryCase -eq 'start-error') { throw 'fixture private start text' }
+            if ($script:RecoveryCase -eq 'start-invalid-result') {
+                return [pscustomobject]@{Name='CodingAgentLocal';State='Off';Id=$Vm.Id}
+            }
+            if ($script:RecoveryCase -eq 'start-multiple-results') {
+                return @(
+                    [pscustomobject]@{Name='CodingAgentLocal';State='Running';Id=$Vm.Id},
+                    [pscustomobject]@{Name='CodingAgentLocal';State='Running';Id=$Vm.Id})
+            }
+            $script:RecoveryStarted = $true
+            [pscustomobject]@{Name='CodingAgentLocal';State='Running';Id=$Vm.Id}
+        }
     }
 }
 function Assert-NoRecoveryMutations([string]$Reason) {
@@ -279,6 +317,26 @@ function Invoke-RecoveryFailure([string]$Case, [string]$Expected) {
     Assert-Equal $Expected $message ("recovery {0} fixed error" -f $Case)
     Assert-True (-not $message.Contains('private')) ("recovery {0} redacts provider text" -f $Case)
     Assert-NoRecoveryMutations ("recovery {0} mutation boundary" -f $Case)
+}
+
+function Invoke-StartExistingFailure(
+    [string]$Case,
+    [string]$Expected,
+    [int]$ExpectedStartCalls = 0,
+    [bool]$Elevated = $true
+) {
+    Reset-Case
+    $script:RecoveryCase = $Case
+    $message = $null
+    try {
+        Invoke-LocalCodingAgentVmStartExistingCore -Api (New-RecoveryFakeApi) `
+            -Elevated $Elevated | Out-Null
+    } catch { $message = $_.Exception.Message }
+    Assert-Equal $Expected $message ("start-existing {0} fixed error" -f $Case)
+    Assert-True (-not $message.Contains('private')) ("start-existing {0} redacts provider text" -f $Case)
+    Assert-Equal $ExpectedStartCalls `
+        @($script:Calls | Where-Object Name -eq 'StartVM').Count `
+        ("start-existing {0} exact start count" -f $Case)
 }
 
 function Invoke-FrozenCase([string]$Name, [scriptblock]$Arrange, [string]$ExpectedStage, [int]$ExpectedMutations) {
@@ -430,6 +488,14 @@ Run-Test 'recovery inspection distinguishes firmware partial state' {
     Assert-Equal $false $receipt.firmwareShapeExact 'firmware mismatch'
     Assert-NoRecoveryMutations 'firmware inspection read-only'
 }
+Run-Test 'recovery inspection rejects the parent directory as the VM configuration path' {
+    Reset-Case
+    $script:RecoveryCase = 'wrong-vm-path'
+    $receipt = Invoke-LocalCodingAgentVmRecoveryInspectionCore -Api (New-RecoveryFakeApi) -Elevated $true
+    Assert-Equal 'unverified-shape' $receipt.classification 'parent VM path classification'
+    Assert-Equal $false $receipt.creationShapeExact 'parent VM path must not match created VM shape'
+    Assert-NoRecoveryMutations 'wrong VM path read-only'
+}
 Run-Test 'recovery inspection never opens an unexpected VHD path' {
     Reset-Case
     $script:RecoveryCase = 'wrong-vhd-path'
@@ -463,6 +529,66 @@ Run-Test 'recovery inspection requires elevation before any query' {
     Assert-Equal 0 $script:Calls.Count 'non-elevated recovery performs no query'
 }
 
+Run-Test 'start-existing success validates exact shape and budget around one start' {
+    Reset-Case
+    $script:RecoveryCase = 'exact'
+    $receipt = Invoke-LocalCodingAgentVmStartExistingCore -Api (New-RecoveryFakeApi) -Elevated $true
+    Assert-Equal 'coding-agent-local-vm-start-existing/v1' $receipt.schema 'start-existing schema'
+    Assert-Equal 'vm-started-installation-pending' $receipt.status 'start-existing status'
+    Assert-Equal '11111111-2222-3333-4444-555555555555' $receipt.vmId 'start-existing VM identity'
+    Assert-Equal 'running' $receipt.powerState 'start-existing running state'
+    Assert-Equal $true $receipt.mutationAttempted 'start-existing mutation receipt'
+    Assert-Equal $false $receipt.cleanupAttempted 'start-existing cleanup boundary'
+    Assert-Equal $false $receipt.retryAttempted 'start-existing retry boundary'
+    Assert-Equal 1 @($script:Calls | Where-Object Name -eq 'StartVM').Count 'exactly one start'
+    $budgetCalls = @($script:Calls | Where-Object Name -eq 'ValidateBudget' | ForEach-Object Arguments)
+    Assert-Equal 'pre-start,post-start' (($budgetCalls | ForEach-Object Phase) -join ',') 'start-existing budget order'
+    Assert-Equal '11111111-2222-3333-4444-555555555555,11111111-2222-3333-4444-555555555555' `
+        (($budgetCalls | ForEach-Object VmId) -join ',') 'start-existing budget identity'
+    $callNames = @($script:Calls | ForEach-Object Name)
+    $startIndex = [array]::IndexOf($callNames, 'StartVM')
+    $firstBudgetIndex = [array]::IndexOf($callNames, 'ValidateBudget')
+    $lastBudgetIndex = [array]::LastIndexOf($callNames, 'ValidateBudget')
+    Assert-True ($firstBudgetIndex -gt [array]::IndexOf($callNames, 'GetFirmware')) 'pre-start budget follows exact observation'
+    Assert-True ($startIndex -gt $firstBudgetIndex) 'start follows pre-start budget and stability check'
+    Assert-True ($lastBudgetIndex -gt $startIndex) 'post-start budget follows running observation'
+}
+Run-Test 'start-existing requires elevation before any query' {
+    Invoke-StartExistingFailure 'exact' 'vm-start-existing-requires-elevation' 0 $false
+    Assert-Equal 0 $script:Calls.Count 'start-existing non-elevated no calls'
+}
+Run-Test 'start-existing rejects inexact or non-off VM without starting' {
+    Invoke-StartExistingFailure 'wrong-vm-path' 'vm-start-existing-shape-not-exact'
+    Invoke-StartExistingFailure 'running' 'vm-start-existing-not-off'
+}
+Run-Test 'start-existing pre-start budget failure preserves off VM' {
+    Invoke-StartExistingFailure 'budget-pre-start-error' `
+        'runtime-budget-pre-start-failed-preserved-no-retry'
+    Assert-Equal 1 @($script:Calls | Where-Object Name -eq 'ValidateBudget').Count 'one failed pre-start budget check'
+}
+Run-Test 'start-existing rejects observation drift before mutation' {
+    Invoke-StartExistingFailure 'configuration-drift' 'vm-start-existing-observation-drift'
+}
+Run-Test 'start-existing provider or result failure is never retried' {
+    Invoke-StartExistingFailure 'start-error' 'vm-start-existing-failed-preserved-no-retry' 1
+    Invoke-StartExistingFailure 'start-invalid-result' 'vm-start-existing-failed-preserved-no-retry' 1
+    Invoke-StartExistingFailure 'start-multiple-results' 'vm-start-existing-failed-preserved-no-retry' 1
+}
+Run-Test 'start-existing post-start uncertainty reports possible running VM without retry' {
+    Invoke-StartExistingFailure 'post-start-inventory-error' `
+        'vm-start-existing-post-start-unverified-vm-running-no-retry' 1
+    Invoke-StartExistingFailure 'post-start-component-error' `
+        'vm-start-existing-post-start-unverified-vm-running-no-retry' 1
+    Invoke-StartExistingFailure 'post-start-state-off' `
+        'vm-start-existing-post-start-unverified-vm-running-no-retry' 1
+}
+Run-Test 'start-existing post-start budget failure reports running VM without retry' {
+    Invoke-StartExistingFailure 'budget-post-start-error' `
+        'runtime-budget-post-start-failed-vm-running-no-retry' 1
+    $budgetCalls = @($script:Calls | Where-Object Name -eq 'ValidateBudget' | ForEach-Object Arguments)
+    Assert-Equal 'pre-start,post-start' (($budgetCalls | ForEach-Object Phase) -join ',') 'post-start failure budget order'
+}
+
 Run-Test 'success uses exact fixed scope and order' {
     Reset-Case
     $receipt = Invoke-LocalCodingAgentVmBootstrapCore -Api (New-FakeApi) -Elevated $true
@@ -488,8 +614,11 @@ Run-Test 'success uses exact fixed scope and order' {
     Assert-Equal $script:Iso (@($script:Calls | Where-Object Name -eq 'AddDvd')[0].Arguments) 'fixed ISO'
     $callNames = @($script:Calls | ForEach-Object Name)
     Assert-Equal 1 @($callNames | Where-Object { $_ -eq 'ValidateMedia' }).Count 'one strong media validation'
-    $budgetPhases = @($script:Calls | Where-Object Name -eq 'ValidateBudget' | ForEach-Object Arguments)
-    Assert-Equal 'pre-create,pre-start,post-start' ($budgetPhases -join ',') 'three lifecycle budget guards'
+    $budgetCalls = @($script:Calls | Where-Object Name -eq 'ValidateBudget' | ForEach-Object Arguments)
+    Assert-Equal 'pre-create,pre-start,post-start' (($budgetCalls | ForEach-Object Phase) -join ',') 'three lifecycle budget guards'
+    Assert-True ([string]::IsNullOrEmpty([string]$budgetCalls[0].VmId)) 'pre-create budget has no VM identity'
+    Assert-Equal '11111111-2222-3333-4444-555555555555' ([string]$budgetCalls[1].VmId) 'pre-start budget VM identity'
+    Assert-Equal '11111111-2222-3333-4444-555555555555' ([string]$budgetCalls[2].VmId) 'post-start budget VM identity'
     Assert-True ([array]::IndexOf($callNames, 'ValidateMedia') -lt [array]::IndexOf($callNames, 'ValidateBudget')) 'media validation precedes budget'
     Assert-True ([array]::IndexOf($callNames, 'ValidateBudget') -lt [array]::IndexOf($callNames, 'ListVMs')) 'pre-create budget precedes Hyper-V'
     $startIndex = [array]::IndexOf($callNames, 'StartVM')

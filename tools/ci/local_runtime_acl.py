@@ -6,18 +6,25 @@ checks the held object, not a separately resolved path. It does not change ACLs,
 privileges or identity and cannot isolate malicious same-user/admin processes.
 Native DLLs are loaded only on explicit construction (System32-only search).
 """
+from collections import Counter
 from contextlib import contextmanager
 import ctypes as C
 from dataclasses import dataclass
 import os
 import re
 import struct
+import uuid
 
 MAX_DESCRIPTOR_BYTES = 65536
 MAX_ACES = 128
 SYSTEM = "S-1-5-18"
 ADMINISTRATORS = "S-1-5-32-544"
 CREATOR_OWNER = "S-1-3-0"
+HYPERV_VIRTUAL_MACHINES = "S-1-5-83-0"
+HYPERV_CAPABILITY = (
+    "S-1-15-3-1024-2268835264-3721307629-241982045-173645152-"
+    "1490879176-104643441-2915960892-1612460704"
+)
 
 
 class SecurityPolicyError(RuntimeError):
@@ -53,16 +60,9 @@ def _canonical_caller(value):
     return value
 
 
-def evaluate_private_descriptor(data, caller_sid, *, require_protected=True):
-    """Validate a bounded self-relative descriptor; never approximate deny/allow.
-
-    Directory protection is mandatory before child creation. A child may inherit
-    only trusted grants. CREATOR OWNER is allowed solely as an inheritable,
-    inherit-only directory template and must be resolved on the actual file.
-    """
-    caller_sid = _canonical_caller(caller_sid)
-    if (type(data) is not bytes or not 20 <= len(data) <= MAX_DESCRIPTOR_BYTES
-            or type(require_protected) is not bool):
+def _parse_descriptor(data):
+    """Parse one bounded self-relative owner+DACL descriptor without granting policy."""
+    if type(data) is not bytes or not 20 <= len(data) <= MAX_DESCRIPTOR_BYTES:
         raise SecurityPolicyError("descriptor_bounds_or_type")
     revision, reserved, control, owner, group, sacl, dacl = struct.unpack_from("<BBHIIII", data)
     if revision != 1 or reserved or not control & 0x8000 or control & ~0xbf3f:
@@ -70,28 +70,24 @@ def evaluate_private_descriptor(data, caller_sid, *, require_protected=True):
     if not control & 4 or dacl == 0:
         raise SecurityPolicyError("dacl_missing_or_null")
     protected = bool(control & 0x1000)
-    if require_protected and not protected:
-        raise SecurityPolicyError("dacl_not_protected")
-    # This reader requests OWNER+DACL only. Do not interpret extra audit policy.
     if sacl:
         raise SecurityPolicyError("unexpected_sacl")
     ranges = []
+
     def add_range(start, end):
-        if start < 20 or start % 4 or end > len(data) or any(start < b and end > a for a, b in ranges):
+        if (start < 20 or start % 4 or end > len(data)
+                or any(start < high and end > low for low, high in ranges)):
             raise SecurityPolicyError("descriptor_overlap_or_offset")
         ranges.append((start, end))
+
     if owner < 20:
         raise SecurityPolicyError("owner_missing")
-    owner_sid, end = _sid(data, owner, len(data))
-    add_range(owner, end)
+    owner_sid, owner_end = _sid(data, owner, len(data))
+    add_range(owner, owner_end)
     if group:
-        _, end = _sid(data, group, len(data))
-        # A native descriptor can coalesce identical owner/group SIDs.
+        _, group_end = _sid(data, group, len(data))
         if group != owner:
-            add_range(group, end)
-    roles = {SYSTEM: "system", ADMINISTRATORS: "administrators", caller_sid: "caller"}
-    if owner_sid not in roles:
-        raise SecurityPolicyError("untrusted_owner")
+            add_range(group, group_end)
     if dacl < 20 or dacl % 4 or dacl + 8 > len(data):
         raise SecurityPolicyError("dacl_offset")
     version, reserved1, size, count, reserved2 = struct.unpack_from("<BBHHH", data, dacl)
@@ -100,6 +96,7 @@ def evaluate_private_descriptor(data, caller_sid, *, require_protected=True):
         raise SecurityPolicyError("dacl_bounds_or_format")
     add_range(dacl, dacl + size)
     cursor = dacl + 8
+    aces = []
     for _ in range(count):
         if cursor + 8 > dacl + size:
             raise SecurityPolicyError("ace_bounds")
@@ -108,19 +105,39 @@ def evaluate_private_descriptor(data, caller_sid, *, require_protected=True):
                 or length < 16 or length % 4 or cursor + length > dacl + size
                 or (flags & 0xc and not flags & 3)):
             raise SecurityPolicyError("unsupported_ace")
-        principal, end = _sid(data, cursor + 8, cursor + length)
-        if end != cursor + length:
+        principal, sid_end = _sid(data, cursor + 8, cursor + length)
+        if sid_end != cursor + length:
             raise SecurityPolicyError("ace_sid_length")
+        aces.append((kind, flags, mask, principal))
+        cursor += length
+    if any(data[cursor:dacl + size]):
+        raise SecurityPolicyError("acl_trailing_data")
+    return owner_sid, protected, tuple(aces)
+
+
+def evaluate_private_descriptor(data, caller_sid, *, require_protected=True):
+    """Validate a bounded self-relative descriptor; never approximate deny/allow.
+
+    Directory protection is mandatory before child creation. A child may inherit
+    only trusted grants. CREATOR OWNER is allowed solely as an inheritable,
+    inherit-only directory template and must be resolved on the actual file.
+    """
+    caller_sid = _canonical_caller(caller_sid)
+    if type(require_protected) is not bool:
+        raise SecurityPolicyError("descriptor_bounds_or_type")
+    owner_sid, protected, aces = _parse_descriptor(data)
+    if require_protected and not protected:
+        raise SecurityPolicyError("dacl_not_protected")
+    roles = {SYSTEM: "system", ADMINISTRATORS: "administrators", caller_sid: "caller"}
+    if owner_sid not in roles:
+        raise SecurityPolicyError("untrusted_owner")
+    for kind, flags, _, principal in aces:
         if kind == 0 and principal not in roles:
             template = (require_protected and principal == CREATOR_OWNER
                         and flags & 8 and flags & 3)
             if not template:
                 raise SecurityPolicyError("untrusted_allow")
-        cursor += length
-    # ACLs may have reserved capacity, but unparsed nonzero bytes are not trusted.
-    if any(data[cursor:dacl + size]):
-        raise SecurityPolicyError("acl_trailing_data")
-    return PrivateDescriptor(roles[owner_sid], protected, count)
+    return PrivateDescriptor(roles[owner_sid], protected, len(aces))
 
 
 def evaluate_exact_runtime_directory_descriptor(data, caller_sid):
@@ -128,27 +145,142 @@ def evaluate_exact_runtime_directory_descriptor(data, caller_sid):
     caller_sid = _canonical_caller(caller_sid)
     try:
         result = evaluate_private_descriptor(data, caller_sid, require_protected=True)
+        _, _, aces = _parse_descriptor(data)
     except SecurityPolicyError:
         raise SecurityPolicyError("runtime_directory_acl_not_exact") from None
-    if result.owner_role != "caller" or result.ace_count != 3:
-        raise SecurityPolicyError("runtime_directory_acl_not_exact")
-
-    dacl = struct.unpack_from("<BBHIIII", data)[6]
-    count = struct.unpack_from("<BBHHH", data, dacl)[3]
-    cursor = dacl + 8
-    expected = {caller_sid, SYSTEM, ADMINISTRATORS}
-    seen = set()
-    for _ in range(count):
-        kind, flags, length, mask = struct.unpack_from("<BBHI", data, cursor)
-        principal, _ = _sid(data, cursor + 8, cursor + length)
-        if (kind != 0 or flags != 3 or mask != 0x1f01ff
-                or principal not in expected or principal in seen):
-            raise SecurityPolicyError("runtime_directory_acl_not_exact")
-        seen.add(principal)
-        cursor += length
-    if seen != expected:
+    expected = {
+        (0, 3, 0x1f01ff, caller_sid),
+        (0, 3, 0x1f01ff, SYSTEM),
+        (0, 3, 0x1f01ff, ADMINISTRATORS),
+    }
+    if (result.owner_role != "caller" or len(aces) != 3
+            or set(aces) != expected):
         raise SecurityPolicyError("runtime_directory_acl_not_exact")
     return result
+
+
+def hyperv_vm_sid_from_guid(value):
+    """Derive the one Hyper-V virtual-machine SID bound to a canonical VM GUID."""
+    if (type(value) is not str
+            or re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+                            value) is None):
+        raise SecurityPolicyError("hyperv_vm_id_format")
+    try:
+        raw = uuid.UUID(value).bytes_le
+    except (ValueError, AttributeError):
+        raise SecurityPolicyError("hyperv_vm_id_format") from None
+    parts = struct.unpack("<IIII", raw)
+    return "S-1-5-83-1-" + "-".join(map(str, parts))
+
+
+def _hyperv_contract(contract, caller_sid, vm_sid):
+    full, generic_all = 0x001f01ff, 0x10000000
+    group, capability = HYPERV_VIRTUAL_MACHINES, HYPERV_CAPABILITY
+    base_roles = {SYSTEM: "system", ADMINISTRATORS: "administrators", caller_sid: "caller"}
+    contracts = {
+        "role-directory": (
+            "caller", True,
+            (
+                (0, 0x0b, generic_all, CREATOR_OWNER),
+                (0, 0x03, full, SYSTEM),
+                (0, 0x03, full, ADMINISTRATORS),
+                (0, 0x00, 0x0012008f, group),
+                (0, 0x0a, 0x80000006, group),
+                (0, 0x03, full, caller_sid),
+                (0, 0x0b, generic_all, capability),
+                (0, 0x00, full, capability),
+            )),
+        "vm-root-directory": (
+            "administrators", False,
+            (
+                (0, 0x0b, generic_all, CREATOR_OWNER),
+                (0, 0x0a, 0x80000006, group),
+                (0, 0x00, 0x0012008f, group),
+                (0, 0x0b, generic_all, capability),
+                (0, 0x00, full, capability),
+                (0, 0x10, full, capability),
+                (0, 0x1b, generic_all, capability),
+                (0, 0x10, full, ADMINISTRATORS),
+                (0, 0x1b, generic_all, CREATOR_OWNER),
+                (0, 0x10, 0x0012008f, group),
+                (0, 0x1a, 0x80000006, group),
+                (0, 0x13, full, SYSTEM),
+                (0, 0x1b, full, ADMINISTRATORS),
+                (0, 0x13, full, caller_sid),
+            )),
+        "vm-child-directory": (
+            "administrators", False,
+            (
+                (0, 0x10, full, capability),
+                (0, 0x1b, generic_all, capability),
+                (0, 0x10, full, ADMINISTRATORS),
+                (0, 0x1b, generic_all, CREATOR_OWNER),
+                (0, 0x10, 0x0012008f, group),
+                (0, 0x1a, 0x80000006, group),
+                (0, 0x13, full, SYSTEM),
+                (0, 0x1b, full, ADMINISTRATORS),
+                (0, 0x13, full, caller_sid),
+            )),
+        "vm-config-file": (
+            "system", False,
+            (
+                (0, 0x10, full, capability),
+                (0, 0x10, full, SYSTEM),
+                (0, 0x10, full, ADMINISTRATORS),
+                (0, 0x10, full, caller_sid),
+            )),
+        "vm-active-state-file": (
+            "system", False,
+            (
+                (0, 0x00, full, capability),
+                (0, 0x00, full, vm_sid),
+                (0, 0x10, full, capability),
+                (0, 0x10, full, SYSTEM),
+                (0, 0x10, full, ADMINISTRATORS),
+                (0, 0x10, full, caller_sid),
+            )),
+        "vhd-file": (
+            "administrators", False,
+            (
+                (0, 0x00, 0x0012019f, vm_sid),
+                (0, 0x00, 0x0012019f, capability),
+                (0, 0x10, full, ADMINISTRATORS),
+                (0, 0x10, full, capability),
+                (0, 0x10, full, SYSTEM),
+                (0, 0x10, full, caller_sid),
+            )),
+        "iso-file": (
+            "caller", False,
+            (
+                (0, 0x00, 0x00120089, vm_sid),
+                (0, 0x00, 0x00120089, capability),
+                (0, 0x10, full, SYSTEM),
+                (0, 0x10, full, ADMINISTRATORS),
+                (0, 0x10, full, caller_sid),
+            )),
+    }
+    if contract not in contracts:
+        raise SecurityPolicyError("hyperv_runtime_contract_invalid")
+    owner_role, protected, aces = contracts[contract]
+    return base_roles, owner_role, protected, Counter(aces)
+
+
+def evaluate_hyperv_runtime_descriptor(data, caller_sid, *, contract, vm_sid):
+    """Require one finite Hyper-V ACL shape bound to the fixed VM identity."""
+    caller_sid = _canonical_caller(caller_sid)
+    vm_sid = _canonical_caller(vm_sid)
+    if re.fullmatch(r"S-1-5-83-1(?:-(0|[1-9][0-9]*)){4}", vm_sid) is None:
+        raise SecurityPolicyError("hyperv_vm_sid_format")
+    roles, expected_owner, expected_protected, expected_aces = _hyperv_contract(
+        contract, caller_sid, vm_sid)
+    try:
+        owner_sid, protected, aces = _parse_descriptor(data)
+    except SecurityPolicyError:
+        raise SecurityPolicyError("hyperv_runtime_acl_not_exact") from None
+    if (owner_sid not in roles or roles[owner_sid] != expected_owner
+            or protected is not expected_protected or Counter(aces) != expected_aces):
+        raise SecurityPolicyError("hyperv_runtime_acl_not_exact")
+    return PrivateDescriptor(expected_owner, protected, len(aces))
 
 
 DWORD, HANDLE, BOOL = C.c_uint32, C.c_void_p, C.c_int32
@@ -273,3 +405,8 @@ class _WindowsSecurityApi:
     def check_exact_runtime_directory(self, handle):
         caller = self.caller_sid()
         return evaluate_exact_runtime_directory_descriptor(self.descriptor(handle), caller)
+
+    def check_hyperv_runtime(self, handle, *, contract, vm_sid):
+        caller = self.caller_sid()
+        return evaluate_hyperv_runtime_descriptor(
+            self.descriptor(handle), caller, contract=contract, vm_sid=vm_sid)
