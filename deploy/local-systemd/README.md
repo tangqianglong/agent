@@ -214,6 +214,9 @@ it compares captured local passwd, shadow, primary-group and group-file state, e
 directory device/inode identity and the absence of supplementary memberships. Identity
 drift, supplementary-group drift, non-empty directories or removal failure fails
 closed, emits no success receipt and preserves the remainder for exact manual recovery.
+HUP, INT and TERM are converted to a failing exit while prerequisite rollback remains
+armed. Cleanup disarms EXIT/HUP/INT/TERM before identity-bound rollback to prevent
+re-entry.
 The prerequisite success receipt is synchronously written while the EXIT rollback trap remains
 active; failure to publish the prerequisite receipt to stdout therefore enters the same rollback path, although
 a sink may already have observed a partial line. This prerequisite-installation process-level ordering cannot

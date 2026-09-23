@@ -119,6 +119,28 @@ class LocalServicePrerequisiteContractTests(unittest.TestCase):
         self.assertLess(publication, commit)
         self.assertLess(commit, trap_disabled)
 
+    def test_cancellation_signals_keep_rollback_armed_through_receipt(self) -> None:
+        source = self.installer.decode("utf-8", errors="strict")
+        cleanup_disarm = "  trap - EXIT HUP INT TERM"
+        exit_trap = "trap cleanup_on_exit EXIT"
+        signal_trap = "trap 'exit 1' HUP INT TERM"
+        publication = '"schema":"coding-agent-local-service-prerequisites/v1"'
+        commit_and_disarm = "install_committed=1\ntrap - EXIT HUP INT TERM"
+
+        self.assertEqual(1, source.count(cleanup_disarm))
+        self.assertEqual(1, source.count(signal_trap))
+        self.assertEqual(1, source.count(commit_and_disarm))
+        positions = (
+            source.index("cleanup_on_exit() {"),
+            source.index(cleanup_disarm),
+            source.index(exit_trap),
+            source.index(signal_trap),
+            source.index('/usr/sbin/groupadd --system -- "${API_GROUP}"'),
+            source.index(publication),
+            source.index(commit_and_disarm),
+        )
+        self.assertEqual(tuple(sorted(positions)), positions)
+
     def test_transactional_rollback_is_identity_bound_and_ordered(self) -> None:
         source = self.installer.decode("utf-8", errors="strict")
         unique_fragments = (

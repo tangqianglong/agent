@@ -19,7 +19,7 @@ API_UNIT_RELATIVE = Path("deploy/local-systemd/coding-agent-api.service")
 WORKER_UNIT_RELATIVE = Path("deploy/local-systemd/coding-agent-worker.service")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
 SHELL_LINT_RELATIVE = Path("tools/ci/lint_shell_scripts.sh")
-EXPECTED_INSTALLER_SHA256 = "6e1fbdc0d159f0c82816ec750b090c5ebae0ff5628908690727edd874dcaf324"
+EXPECTED_INSTALLER_SHA256 = "da59a7ec5a3a89bad1769e42946ce9634a0bf062ed24744a3740d7e8c810a2a1"
 MAX_SOURCE_BYTES = 48_000
 
 
@@ -100,7 +100,8 @@ def validate_prerequisite_contract(
         'rollback_created_directory() {',
         'rollback_created_user() {',
         'rollback_created_group() {',
-        'trap cleanup_on_exit EXIT',
+        '  trap - EXIT HUP INT TERM',
+        "trap cleanup_on_exit EXIT\ntrap 'exit 1' HUP INT TERM",
         '/usr/sbin/groupadd --system -- "${API_GROUP}"',
         '/usr/sbin/groupadd --system -- "${WORKER_GROUP}"',
         '/usr/sbin/groupdel -- "${group}"',
@@ -148,7 +149,7 @@ def validate_prerequisite_contract(
             fail("Prerequisite installer lost a required fail-closed step")
 
     ordered_fragments = (
-        'trap cleanup_on_exit EXIT',
+        "trap cleanup_on_exit EXIT\ntrap 'exit 1' HUP INT TERM",
         '/usr/sbin/groupadd --system -- "${API_GROUP}"',
         'api_group_admitted=1',
         '/usr/sbin/groupadd --system -- "${WORKER_GROUP}"',
@@ -160,11 +161,16 @@ def validate_prerequisite_contract(
         '/usr/bin/mkdir --mode=0755 -- "${APP_PARENT}"',
         'app_parent_admitted=1',
         'printf \'{"schema":"coding-agent-local-service-prerequisites/v1"',
-        'install_committed=1\ntrap - EXIT',
+        'install_committed=1\ntrap - EXIT HUP INT TERM',
     )
     positions = [installer.find(fragment) for fragment in ordered_fragments]
     if any(position < 0 for position in positions) or positions != sorted(positions):
         fail("Prerequisite installer transaction ordering drifted")
+
+    if (installer.count('  trap - EXIT HUP INT TERM') != 1
+            or installer.count("trap 'exit 1' HUP INT TERM") != 1
+            or installer.count('install_committed=1\ntrap - EXIT HUP INT TERM') != 1):
+        fail("Prerequisite installer cancellation rollback must remain single and non-reentrant")
 
     forbidden = (
         "systemctl enable", "systemctl start", "systemctl restart", "systemctl stop",
@@ -194,6 +200,8 @@ def validate_prerequisite_contract(
         "rolls back only the exact identities and empty directories created by that invocation",
         "compares captured local passwd, shadow, primary-group and group-file state",
         "Identity drift, supplementary-group drift, non-empty directories or removal failure fails closed",
+        "HUP, INT and TERM are converted to a failing exit while prerequisite rollback remains armed",
+        "Cleanup disarms EXIT/HUP/INT/TERM before identity-bound rollback to prevent re-entry",
         "This prerequisite-installation process-level ordering cannot recover from SIGKILL, host power loss or a kernel crash",
         'prerequisite receipt records `"rollbackOnFailure":true`',
     ):

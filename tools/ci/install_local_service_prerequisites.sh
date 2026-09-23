@@ -243,7 +243,7 @@ rollback_created_group() {
 cleanup_on_exit() {
   local exit_code=$?
   local rollback_failed=0
-  trap - EXIT
+  trap - EXIT HUP INT TERM
   if (( install_committed == 0 )); then
     if (( exit_code == 0 )); then
       exit_code=1
@@ -370,6 +370,7 @@ worker_config_identity=""
 state_root_identity=""
 workspace_root_identity=""
 trap cleanup_on_exit EXIT
+trap 'exit 1' HUP INT TERM
 
 /usr/sbin/groupadd --system -- "${API_GROUP}"
 api_group_admitted=1
@@ -429,4 +430,4 @@ require_unit_inert "coding-agent-worker.service"
 printf '{"schema":"coding-agent-local-service-prerequisites/v1","status":"installed-inert-prerequisites","apiUid":%s,"apiGid":%s,"workerUid":%s,"workerGid":%s,"rollbackOnFailure":true,"serviceMutation":"none","namespaceMutation":"none","credentialMutation":"none","liveProductionAcceptance":"pending"}\n' \
   "${api_uid}" "${api_gid}" "${worker_uid}" "${worker_gid}"
 install_committed=1
-trap - EXIT
+trap - EXIT HUP INT TERM
