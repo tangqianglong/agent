@@ -29,6 +29,11 @@ REDACTIONS = [
     "command file names, arguments, stdout, and stderr",
     "failure text, commit hashes, approval branches, and worktree metadata",
 ]
+LIMITATIONS = [
+    "ApplicationIntent=ReadOnly is an additional routing hint, not an authorization boundary; the SQL identity must have SELECT-only permissions.",
+    "A terminal job is re-read after paging to detect concurrent source changes, but only a database snapshot or quiescent source can provide transaction-wide consistency.",
+    "The artifact deliberately excludes raw prompts, messages, patches, paths, command lines, output, failure text, and durable identifiers.",
+]
 
 
 def command(*, tests: bool = False) -> dict[str, object]:
@@ -130,11 +135,7 @@ def valid_document() -> dict[str, object]:
             "rawTextExcluded": True,
             "excludedFieldClasses": list(REDACTIONS),
         },
-        "limitations": [
-            "SELECT-only identity is required.",
-            "Snapshot consistency must be externally guaranteed.",
-            "Raw content and durable identifiers are excluded.",
-        ],
+        "limitations": list(LIMITATIONS),
     }
 
 
@@ -195,7 +196,18 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
             for index, item in enumerate(value["events"], 1):
                 item["sequence"] = index
 
-        mutations.extend([no_repair_event, approval_before_integration])
+        def planning_status_mismatch(value):
+            value["events"][1]["status"] = "Succeeded"
+
+        def repair_status_mismatch(value):
+            value["events"][5]["status"] = "Reviewing"
+
+        mutations.extend([
+            no_repair_event,
+            approval_before_integration,
+            planning_status_mismatch,
+            repair_status_mismatch,
+        ])
         for mutation in mutations:
             with self.subTest(mutation=mutation.__name__):
                 document = valid_document()
@@ -235,6 +247,8 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
             "unknown-field": lambda d: d.update(secret="unexpected"),
             "wrong-schema": lambda d: d.update(schemaVersion="coding-agent-trajectory/v2"),
             "non-utc-time": lambda d: d.update(generatedAtUtc="2026-09-23T08:00:00+08:00"),
+            "unreviewed-limitations": lambda d: d.update(limitations=["one", "two", "three"]),
+            "reordered-limitations": lambda d: d["limitations"].reverse(),
         }
         for name, mutate in cases.items():
             with self.subTest(name=name):

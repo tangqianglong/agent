@@ -7,14 +7,15 @@
 `tools/ci/verify_controlled_dotnet_task.py` 只读取 `CodingAgent.TrajectoryExport` 生成的 metadata-only JSON。它要求：
 
 - `provider=SqlServer`、`readOnly=true`、trajectory v1 与脱敏 v1；
-- 完整、连续、无漂移、未截断的终态事件序列；
+- 完整、连续、无漂移、未截断的终态事件序列，且关键生命周期证据必须同时匹配规范类别与状态（例如 `Planning/Planning`、`Development/Developing`、`Validation/Validating`）；
 - Job/Run/Result 均为 `Succeeded`，未取消，真实请求 commit 与人工审批；
 - `approvalMode=CherryPick`，因此批准后候选提交已受控集成，而不是仅保留一个待人工再集成的 commit；
 - 至少一个真实变更、一次 build-fix 迭代、两轮审核；
 - 生命周期顺序至少为 Planning → Development → Review → Validation → repair Development → repair Review → Validation → Integration → final approved；
 - Build 与非空 Test 均成功，测试计数自洽，所有 Quality Gate 成功；
 - 最终事件是 `Succeeded` 且 `approved=true` 的 Approval；
-- 原始 prompt、源码、patch、路径、命令与输出继续由 trajectory 脱敏合同排除。
+- 原始 prompt、源码、patch、路径、命令与输出继续由 trajectory 脱敏合同排除；
+- SQL 导出器声明的三条限制说明必须逐字、顺序一致地匹配已审阅合同，不能以任意三条非空文本代替只读身份、快照一致性和脱敏边界。
 
 路径必须是规范绝对路径，任何 symlink/reparse、重复 JSON 键、BOM、未知字段、未知枚举、尺寸/mtime 漂移或合同缺项均返回非零。验收器不连接 SQL、不读取源码、不执行命令、不写 receipt。
 

@@ -42,6 +42,11 @@ EXPECTED_REDACTIONS = {
     "command file names, arguments, stdout, and stderr",
     "failure text, commit hashes, approval branches, and worktree metadata",
 }
+EXPECTED_SQL_LIMITATIONS = (
+    "ApplicationIntent=ReadOnly is an additional routing hint, not an authorization boundary; the SQL identity must have SELECT-only permissions.",
+    "A terminal job is re-read after paging to detect concurrent source changes, but only a database snapshot or quiescent source can provide transaction-wide consistency.",
+    "The artifact deliberately excludes raw prompts, messages, patches, paths, command lines, output, failure text, and durable identifiers.",
+)
 RUN_STATUSES = {"Pending", "Planning", "Developing", "Reviewing", "Validating", "Integrating", "AwaitingApproval", "Succeeded", "Failed", "TimedOut", "Cancelled", "MaxIterationsExceeded"}
 CATEGORIES = {"Job", "Approval", "Planning", "Development", "Review", "Validation", "Integration", "Selection", "Other"}
 
@@ -237,22 +242,22 @@ def _integrity(value: Any, count: int) -> None:
             _fail("integrity sequence/count fields must equal the exported event count")
 
 
-def _next(events: list[dict[str, Any]], category: str, after: int) -> int:
+def _next(events: list[dict[str, Any]], category: str, status: str, after: int) -> int:
     for index in range(after + 1, len(events)):
-        if events[index]["category"] == category:
+        if events[index]["category"] == category and events[index]["status"] == status:
             return index
-    _fail(f"trajectory lacks ordered {category} evidence")
+    _fail(f"trajectory lacks ordered {category}/{status} evidence")
 
 
 def _lifecycle(events: list[dict[str, Any]]) -> None:
-    planning = _next(events, "Planning", -1)
-    development = _next(events, "Development", planning)
-    review = _next(events, "Review", development)
-    initial_validation = _next(events, "Validation", review)
-    repair = _next(events, "Development", initial_validation)
-    repair_review = _next(events, "Review", repair)
-    final_validation = _next(events, "Validation", repair_review)
-    integration = _next(events, "Integration", final_validation)
+    planning = _next(events, "Planning", "Planning", -1)
+    development = _next(events, "Development", "Developing", planning)
+    review = _next(events, "Review", "Reviewing", development)
+    initial_validation = _next(events, "Validation", "Validating", review)
+    repair = _next(events, "Development", "Developing", initial_validation)
+    repair_review = _next(events, "Review", "Reviewing", repair)
+    final_validation = _next(events, "Validation", "Validating", repair_review)
+    integration = _next(events, "Integration", "Integrating", final_validation)
     approval = next((i for i in range(integration + 1, len(events)) if events[i]["category"] == "Approval" and events[i]["approved"] is True and events[i]["status"] == "Succeeded"), None)
     if approval is None:
         _fail("trajectory lacks final successful human approval after integration")
@@ -281,10 +286,8 @@ def verify_trajectory_file(path_value: str) -> VerificationSummary:
     if not isinstance(classes, list) or any(not isinstance(item, str) for item in classes) or len(classes) != len(set(classes)) or set(classes) != EXPECTED_REDACTIONS:
         _fail("redaction exclusions do not match the reviewed trajectory contract")
     limitations = document["limitations"]
-    if not isinstance(limitations, list) or len(limitations) != 3:
-        _fail("SQL trajectory limitations must remain explicit")
-    for index, item in enumerate(limitations):
-        _string(item, f"limitations[{index}]")
+    if not isinstance(limitations, list) or tuple(limitations) != EXPECTED_SQL_LIMITATIONS:
+        _fail("SQL trajectory limitations do not match the reviewed exporter contract")
 
     events = _events(document["events"])
     _integrity(document["integrity"], len(events))
