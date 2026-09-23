@@ -18,7 +18,7 @@ INSTALLER_RELATIVE = Path("tools/ci/install_local_systemd_units.sh")
 VERIFIER_RELATIVE = Path("tools/ci/verify_local_systemd_guest.sh")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
 SHELL_LINT_RELATIVE = Path("tools/ci/lint_shell_scripts.sh")
-EXPECTED_INSTALLER_SHA256 = "fc1ac1f4f64a8819a36f552671b728b3054aaf6838fc98116f73aeb7d8d8f2b5"
+EXPECTED_INSTALLER_SHA256 = "13bc97fe7b03c8159e46201994d619121cb26ec4ee5fa775c2d117b738f56104"
 MAX_SOURCE_BYTES = 32_768
 
 
@@ -123,7 +123,8 @@ def validate_install_contract(installer_raw: bytes, verifier_raw: bytes,
         '/usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"',
         '/usr/bin/systemctl is-enabled "${unit_name}"',
         '/usr/bin/systemctl is-active "${unit_name}"',
-        "install_committed=1\ntrap - EXIT\ncleanup_staging\nprintf ",
+        "printf '{\"schema\":\"coding-agent-local-systemd-unit-installation/v1\"",
+        "install_committed=1\ntrap - EXIT\ncleanup_staging",
         '"enabled":false,"active":false,"daemonReloadExitCode":0,"rollbackOnFailure":true',
         '"liveProductionAcceptance":"pending"',
     )
@@ -141,7 +142,10 @@ def validate_install_contract(installer_raw: bytes, verifier_raw: bytes,
         '/usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"',
         '/usr/bin/systemctl is-enabled "${unit_name}"',
         '/usr/bin/systemctl is-active "${unit_name}"',
-        "install_committed=1\ntrap - EXIT\ncleanup_staging\nprintf ",
+        "printf '{\"schema\":\"coding-agent-local-systemd-unit-installation/v1\"",
+        "install_committed=1",
+        "trap - EXIT",
+        "cleanup_staging",
     )
     cursor = -1
     for fragment in ordered_fragments:
@@ -175,6 +179,12 @@ def validate_install_contract(installer_raw: bytes, verifier_raw: bytes,
         ("rolls back only unit files created by that invocation whose regular-file, "
          "non-symlink inode identity still matches the private staging link."),
         "it never deletes or overwrites an unknown path.",
+        ("writes the success receipt while the rollback trap and private staging "
+         "identity links are still present."),
+        ("stdout publication failure therefore enters the same identity-bound "
+         "rollback path."),
+        "a downstream sink may already have observed a partial receipt line.",
+        "does not recover from SIGKILL, host power loss or a kernel crash.",
         "Service enablement and startup have not yet been executed on the Guest.",
     ):
         if normalized_readme.count(statement) != 1:

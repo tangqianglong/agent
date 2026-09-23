@@ -81,6 +81,18 @@ class LocalSystemdInstallContractTests(unittest.TestCase):
                 with self.assertRaises(self.policy.ContractError):
                     self.validate(installer=self.installer.replace(before, after))
 
+    def test_success_receipt_publication_precedes_commit_and_trap_disable(self) -> None:
+        source = self.installer.decode("utf-8", errors="strict")
+        publication = source.index(
+            "printf '{\"schema\":\"coding-agent-local-systemd-unit-installation/v1\""
+        )
+        commit = source.index("install_committed=1")
+        trap_disabled = source.rindex("trap - EXIT")
+        cleanup = source.rindex("cleanup_staging")
+        self.assertLess(publication, commit)
+        self.assertLess(commit, trap_disabled)
+        self.assertLess(trap_disabled, cleanup)
+
     def test_transactional_rollback_is_identity_bound_and_ordered(self) -> None:
         source = self.installer.decode("utf-8", errors="strict")
         unique_fragments = (
@@ -104,7 +116,8 @@ class LocalSystemdInstallContractTests(unittest.TestCase):
             'worker_admitted=1',
             'daemon_reload_attempted=1',
             '/usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"',
-            'install_committed=1\ntrap - EXIT\ncleanup_staging\nprintf ',
+            "printf '{\"schema\":\"coding-agent-local-systemd-unit-installation/v1\"",
+            'install_committed=1\ntrap - EXIT\ncleanup_staging',
         )
         positions = [source.index(fragment) for fragment in ordered_fragments]
         self.assertEqual(sorted(positions), positions)

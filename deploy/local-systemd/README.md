@@ -182,6 +182,11 @@ that invocation whose regular-file, non-symlink inode identity still matches the
 staging link. If identity drift or removal/reload failure prevents that exact rollback, the
 script fails closed, emits no success receipt and requires manual recovery; it never deletes
 or overwrites an unknown path. Both roles remain disabled and inactive throughout admission.
+The installer writes the success receipt while the rollback trap and private staging
+identity links are still present. A stdout publication failure therefore enters the same
+identity-bound rollback path. This protects the admitted files when publication reports a
+synchronous error, but a downstream sink may already have observed a partial receipt line.
+It does not recover from SIGKILL, host power loss or a kernel crash.
 This entrypoint has now run once on the fixed Ubuntu Guest. The retained receipts
 prove only inert unit admission: both exact fragments are loaded, disabled,
 inactive/dead and have no effective drop-ins, while the fixed transfer/staging

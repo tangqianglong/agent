@@ -188,8 +188,8 @@ for unit_name in "${unit_names[@]}"; do
     || fail "new unit must remain inactive"
 done
 
+printf '{"schema":"coding-agent-local-systemd-unit-installation/v1","status":"installed-frozen-units","apiUnitSha256":"%s","workerUnitSha256":"%s","enabled":false,"active":false,"daemonReloadExitCode":0,"rollbackOnFailure":true,"liveProductionAcceptance":"pending"}\n' \
+  "${EXPECTED_API_SHA256}" "${EXPECTED_WORKER_SHA256}"
 install_committed=1
 trap - EXIT
 cleanup_staging
-printf '{"schema":"coding-agent-local-systemd-unit-installation/v1","status":"installed-frozen-units","apiUnitSha256":"%s","workerUnitSha256":"%s","enabled":false,"active":false,"daemonReloadExitCode":0,"rollbackOnFailure":true,"liveProductionAcceptance":"pending"}\n' \
-  "${EXPECTED_API_SHA256}" "${EXPECTED_WORKER_SHA256}"
