@@ -4,9 +4,10 @@
 The fixed target is /opt/coding-agent/app. This entrypoint never creates identities,
 reads secrets, changes systemd state, or removes an installation it did not create.
 It requires the separately pinned local-native release validator to accept the source,
-the private staged copy, and the admitted tree before it emits a success receipt. A
-failed invocation rolls back only its identity-bound staging or admitted tree; drift
-is preserved for manual recovery rather than followed or overwritten.
+the private staged copy, and the admitted tree before it emits a success receipt. It
+also requires descriptor-bound byte and inode capacity before creating staging. A failed
+invocation rolls back only its identity-bound staging or admitted tree; drift is preserved
+for manual recovery rather than followed or overwritten.
 """
 from __future__ import annotations
 
@@ -40,6 +41,9 @@ MAX_VALIDATOR_BYTES = 65536
 MAX_SCHEMA_BYTES = 65536
 MAX_RECEIPT_BYTES = 4096
 COPY_CHUNK_BYTES = 1048576
+INSTALL_CAPACITY_HEADROOM_BYTES = 67108864
+INSTALL_CAPACITY_HEADROOM_INODES = 32
+MAX_CAPACITY_INTEGER = 9223372036854775807
 RENAME_NOREPLACE = 1
 SHA256 = re.compile(r"^[0-9a-f]{64}$", re.ASCII)
 COMMIT = re.compile(r"^[0-9a-f]{40}$", re.ASCII)
@@ -372,6 +376,76 @@ def _expected_sealed_directories(members: Sequence[dict[str, Any]]) -> set[str]:
         for length in range(1, len(parts) + 1):
             expected.add(PurePosixPath(*parts[:length]).as_posix())
     return expected
+
+
+def _capacity_integer(value: Any, label: str, *, positive: bool = False) -> int:
+    minimum = 1 if positive else 0
+    if type(value) is not int or value < minimum or value > MAX_CAPACITY_INTEGER:
+        fail(f"filesystem {label} is invalid")
+    return value
+
+
+def _checked_capacity_add(left: int, right: int, label: str) -> int:
+    if right > MAX_CAPACITY_INTEGER - left:
+        fail(f"{label} exceeds the bounded install-capacity contract")
+    return left + right
+
+
+def _required_install_capacity(
+    members: Sequence[dict[str, Any]], fragment_bytes: int
+) -> tuple[int, int]:
+    fragment_bytes = _capacity_integer(fragment_bytes, "fragment size", positive=True)
+    required_fragments = (
+        INSTALL_CAPACITY_HEADROOM_BYTES // fragment_bytes
+        + int(INSTALL_CAPACITY_HEADROOM_BYTES % fragment_bytes != 0)
+    )
+    for member in members:
+        if type(member) is not dict or set(member) != {"path", "size", "sha256"}:
+            fail("release member entry differs from the reviewed capacity contract")
+        _canonical_member_path(member["path"])
+        member_bytes = _capacity_integer(member["size"], "manifest member size")
+        member_fragments = member_bytes // fragment_bytes + int(member_bytes % fragment_bytes != 0)
+        required_fragments = _checked_capacity_add(
+            required_fragments, member_fragments, "required install fragments"
+        )
+
+    expected_directories = _expected_sealed_directories(members)
+    required_inodes = _checked_capacity_add(
+        len(members), len(expected_directories), "required install inodes"
+    )
+    required_inodes = _checked_capacity_add(
+        required_inodes, INSTALL_CAPACITY_HEADROOM_INODES, "required install inodes"
+    )
+    return required_fragments, required_inodes
+
+
+def _require_install_capacity(parent_fd: int, members: Sequence[dict[str, Any]]) -> None:
+    inspector = getattr(os, "fstatvfs", None)
+    if not callable(inspector):
+        fail("descriptor-relative filesystem capacity inspection is unavailable")
+    try:
+        filesystem = inspector(parent_fd)
+    except OSError as error:
+        raise InstallError("cannot inspect fixed application parent filesystem capacity") from error
+
+    fragment_bytes = _capacity_integer(getattr(filesystem, "f_frsize", None), "fragment size", positive=True)
+    available_fragments = _capacity_integer(
+        getattr(filesystem, "f_bavail", None), "available fragment count"
+    )
+    available_inodes = _capacity_integer(
+        getattr(filesystem, "f_favail", None), "available inode count"
+    )
+    required_fragments, required_inodes = _required_install_capacity(members, fragment_bytes)
+    if available_fragments < required_fragments:
+        fail(
+            "fixed application parent has insufficient free byte capacity before staging: "
+            f"requires {required_fragments} filesystem fragments, observed {available_fragments}"
+        )
+    if available_inodes < required_inodes:
+        fail(
+            "fixed application parent has insufficient free inode capacity before staging: "
+            f"requires {required_inodes}, observed {available_inodes}"
+        )
 
 
 def _require_sealed_inventory(
@@ -819,6 +893,7 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
 
         _require_fixed_parent_identity(parent_fd, target_parent_info)
         _target_absent(parent_fd)
+        _require_install_capacity(parent_fd, members)
         staging_path = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=TARGET_PARENT))
         staging_leaf = staging_path.name
         if not staging_leaf.startswith(STAGING_PREFIX) or PurePosixPath(staging_leaf).name != staging_leaf:

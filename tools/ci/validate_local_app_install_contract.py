@@ -18,7 +18,7 @@ INSTALLER_RELATIVE = Path("tools/ci/install_local_app_bundle.py")
 RELEASE_VALIDATOR_RELATIVE = Path("tools/ci/validate_local_native_release.py")
 RELEASE_SCHEMA_RELATIVE = Path("tools/ci/local-native-release-v1.schema.json")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
-EXPECTED_INSTALLER_SHA256 = "a2b85a21ac76c08cc3af47cc7a5b0c8cfc366272fd888929b2cb142cf3be343b"
+EXPECTED_INSTALLER_SHA256 = "6d4d7e0a61c82deca568a4507485e3b7705276f9b98cb62145a7c2af4d718832"
 MAX_SOURCE_BYTES = 64 * 1024
 MAX_README_BYTES = 128 * 1024
 
@@ -123,6 +123,9 @@ def validate_install_contract(
         "MAX_VALIDATOR_BYTES": 64 * 1024,
         "MAX_SCHEMA_BYTES": 64 * 1024,
         "MAX_RECEIPT_BYTES": 4 * 1024,
+        "INSTALL_CAPACITY_HEADROOM_BYTES": 64 * 1024 * 1024,
+        "INSTALL_CAPACITY_HEADROOM_INODES": 32,
+        "MAX_CAPACITY_INTEGER": (1 << 63) - 1,
         "RENAME_NOREPLACE": 1,
     }
     for name, expected in expected_constants.items():
@@ -166,7 +169,16 @@ def validate_install_contract(
         'artifact_root_info = _safe_root_owned_directory(args.artifact_root, "artifact root")',
         'if not _same_identity(target_parent_info, os.fstat(parent_fd)):',
         'if not _same_identity(artifact_root_info, os.fstat(source_root_fd)):',
-        'staging_path = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=TARGET_PARENT))',
+        'def _required_install_capacity(',
+        'def _require_install_capacity(parent_fd: int, members: Sequence[dict[str, Any]]) -> None:',
+        'inspector = getattr(os, "fstatvfs", None)',
+        'if type(value) is not int or value < minimum or value > MAX_CAPACITY_INTEGER:',
+        'fail(f"filesystem {label} is invalid")',
+        'fragment_bytes = _capacity_integer(fragment_bytes, "fragment size", positive=True)',
+        'required install fragments',
+        'insufficient free byte capacity before staging',
+        'insufficient free inode capacity before staging',
+        '_require_install_capacity(parent_fd, members)\n        staging_path = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=TARGET_PARENT))',
         '_target_absent(parent_fd)',
         '_rename_noreplace(parent_fd, staging_leaf)',
         'renameat2 = getattr(libc, "renameat2", None)',
@@ -203,6 +215,8 @@ def validate_install_contract(
 
     if installer.count("_target_absent(parent_fd)") != 2:
         fail("Installer must prove target absence immediately before staging and admission")
+    if installer.count("_require_install_capacity(parent_fd, members)") != 1:
+        fail("Installer must perform exactly one descriptor-bound capacity admission")
     if installer.count("_validate_release(validator, args,") != 3:
         fail("Installer must validate the source, sealed staging tree and admitted target")
     if installer.count("_validate_sealed_tree(") != 3:
@@ -218,6 +232,8 @@ def validate_install_contract(
         "from subprocess",
         "import shutil",
         "shutil.rmtree",
+        "shutil.disk_usage",
+        "os.statvfs(",
         "from os import",
         "os.remove(",
         "os.replace(",
@@ -248,6 +264,10 @@ def validate_install_contract(
         "preserves the remainder for exact manual recovery rather than\ndeleting or overwriting an unknown path.",
         '`"rollbackOnFailure":true`',
         "root:root ownership, `0555` directories,\n`0444` single-link files",
+        "Before creating a staging directory, the installer calls descriptor-relative\n`os.fstatvfs(parent_fd)`",
+        "fixed 64 MiB byte headroom",
+        "derived directory plus 32 inode headroom",
+        "not a filesystem quota, runtime growth allowance, or live\ncapacity/readiness acceptance",
         "**repository/local contract passed; live production acceptance pending**",
     )
     for fragment in readme_fragments:

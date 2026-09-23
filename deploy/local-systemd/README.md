@@ -255,6 +255,16 @@ path independently requires the staged and admitted trees to contain exactly
 the manifest-derived directory/file inventory with root:root ownership, `0555` directories,
 `0444` single-link files and no linked or non-regular entries.
 
+Before creating a staging directory, the installer calls descriptor-relative
+`os.fstatvfs(parent_fd)` on the identity-checked fixed parent. It reserves each manifest
+file's fragment-rounded allocation plus a fixed 64 MiB byte headroom, and one inode per
+manifest file and derived directory plus 32 inode headroom. Missing, non-integer, negative
+or out-of-contract counters, zero fragment size, insufficient available fragments or
+insufficient available inodes fail closed before filesystem mutation. This point-in-time
+admission is not a filesystem quota, runtime growth allowance, or live
+capacity/readiness acceptance; space can change after inspection and the rollback contract
+still applies.
+
 Then, only in the approved test window, exercise
 missing namespace/credential failure, namespace inode separation, real UID/ACL and
 socket isolation, cgroup enforcement, live readiness, termination/restart and the

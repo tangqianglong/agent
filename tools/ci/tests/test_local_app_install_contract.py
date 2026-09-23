@@ -76,9 +76,13 @@ class LocalAppInstallContractTests(unittest.TestCase):
         mutations = (
             (b'TARGET_PARENT = Path("/opt/coding-agent")', b'TARGET_PARENT = Path("/tmp")'),
             (b'RENAME_NOREPLACE = 1', b'RENAME_NOREPLACE = 0'),
+            (b'INSTALL_CAPACITY_HEADROOM_BYTES = 67108864', b'INSTALL_CAPACITY_HEADROOM_BYTES = 0'),
+            (b'INSTALL_CAPACITY_HEADROOM_INODES = 32', b'INSTALL_CAPACITY_HEADROOM_INODES = 0'),
+            (b'MAX_CAPACITY_INTEGER = 9223372036854775807', b'MAX_CAPACITY_INTEGER = -1'),
             (b'os.geteuid() != 0', b'False'),
             (b'getattr(os, "O_NOFOLLOW", 0)', b'0'),
             (b'if not _same_identity(target_parent_info, os.fstat(parent_fd)):', b'if False:'),
+            (b'_require_install_capacity(parent_fd, members)', b'pass  # capacity admission removed'),
             (b'_rename_noreplace(parent_fd, staging_leaf)', b'os.rename(staging_leaf, TARGET_NAME)'),
             (b'_validate_sealed_tree(staging_path, members)', b'pass  # staging seal verification removed'),
             (b'_validate_sealed_tree(TARGET_PATH, members)', b'pass  # admitted seal verification removed'),
@@ -99,6 +103,8 @@ class LocalAppInstallContractTests(unittest.TestCase):
             b"The application bundle installer has not been executed on the Guest.",
             b"Linux `renameat2(RENAME_NOREPLACE)`",
             b"failed invocation automatically rolls back only the private staging or admitted tree",
+            b"Before creating a staging directory, the installer calls descriptor-relative",
+            b"not a filesystem quota, runtime growth allowance",
             b"manual recovery rather than",
             b"`\"rollbackOnFailure\":true`",
             b"live production acceptance pending",
@@ -195,6 +201,104 @@ class LocalAppInstallContractTests(unittest.TestCase):
             self.installer_module._manifest_members(
                 json.dumps(empty, separators=(",", ":")).encode("utf-8")
             )
+
+    def test_pre_mutation_capacity_admission_uses_parent_descriptor_and_exact_headroom(self) -> None:
+        fragment_bytes = 4096
+        members = [
+            {"path": "CodingAgent.Api.dll", "size": 1, "sha256": "1" * 64},
+            {"path": "wwwroot/index.html", "size": fragment_bytes + 1, "sha256": "2" * 64},
+        ]
+        expected_fragments = (
+            3
+            + self.installer_module.INSTALL_CAPACITY_HEADROOM_BYTES // fragment_bytes
+        )
+        expected_inodes = 4 + self.installer_module.INSTALL_CAPACITY_HEADROOM_INODES
+        filesystem = SimpleNamespace(
+            f_frsize=fragment_bytes,
+            f_bavail=expected_fragments,
+            f_favail=expected_inodes,
+        )
+
+        with mock.patch.object(self.installer_module.os, "fstatvfs", return_value=filesystem, create=True) as inspect:
+            self.installer_module._require_install_capacity(91, members)
+
+        inspect.assert_called_once_with(91)
+        self.assertEqual(
+            (expected_fragments, expected_inodes),
+            self.installer_module._required_install_capacity(members, fragment_bytes),
+        )
+
+    def test_pre_mutation_capacity_admission_rejects_insufficient_bytes_or_inodes(self) -> None:
+        fragment_bytes = 4096
+        members = [
+            {"path": "CodingAgent.Api.dll", "size": 1, "sha256": "1" * 64},
+            {"path": "wwwroot/index.html", "size": fragment_bytes + 1, "sha256": "2" * 64},
+        ]
+        required_fragments, required_inodes = self.installer_module._required_install_capacity(
+            members, fragment_bytes
+        )
+        cases = (
+            (
+                SimpleNamespace(
+                    f_frsize=fragment_bytes,
+                    f_bavail=required_fragments - 1,
+                    f_favail=required_inodes,
+                ),
+                "insufficient free byte capacity",
+            ),
+            (
+                SimpleNamespace(
+                    f_frsize=fragment_bytes,
+                    f_bavail=required_fragments,
+                    f_favail=required_inodes - 1,
+                ),
+                "insufficient free inode capacity",
+            ),
+        )
+        for filesystem, message in cases:
+            with self.subTest(message=message):
+                with mock.patch.object(self.installer_module.os, "fstatvfs", return_value=filesystem, create=True):
+                    with self.assertRaisesRegex(self.installer_module.InstallError, message):
+                        self.installer_module._require_install_capacity(92, members)
+
+    def test_pre_mutation_capacity_admission_rejects_invalid_filesystem_counters(self) -> None:
+        members = [{"path": "CodingAgent.Api.dll", "size": 1, "sha256": "1" * 64}]
+        cases = (
+            (SimpleNamespace(f_frsize=0, f_bavail=100, f_favail=100), "fragment size"),
+            (SimpleNamespace(f_frsize=True, f_bavail=100, f_favail=100), "fragment size"),
+            (SimpleNamespace(f_frsize=4096, f_bavail=-1, f_favail=100), "available fragment count"),
+            (
+                SimpleNamespace(
+                    f_frsize=4096,
+                    f_bavail=self.installer_module.MAX_CAPACITY_INTEGER + 1,
+                    f_favail=100,
+                ),
+                "available fragment count",
+            ),
+            (SimpleNamespace(f_frsize=4096, f_bavail=100, f_favail="100"), "available inode count"),
+        )
+        for filesystem, message in cases:
+            with self.subTest(message=message):
+                with mock.patch.object(self.installer_module.os, "fstatvfs", return_value=filesystem, create=True):
+                    with self.assertRaisesRegex(self.installer_module.InstallError, message):
+                        self.installer_module._require_install_capacity(93, members)
+
+        oversized = [{"path": "CodingAgent.Api.dll", "size": self.installer_module.MAX_CAPACITY_INTEGER + 1,
+                      "sha256": "1" * 64}]
+        with self.assertRaisesRegex(self.installer_module.InstallError, "manifest member size"):
+            self.installer_module._required_install_capacity(oversized, 4096)
+        at_limit = [{"path": "CodingAgent.Api.dll", "size": self.installer_module.MAX_CAPACITY_INTEGER,
+                     "sha256": "1" * 64}]
+        with self.assertRaisesRegex(self.installer_module.InstallError, "bounded install-capacity contract"):
+            self.installer_module._required_install_capacity(at_limit, 1)
+
+    def test_capacity_admission_source_precedes_staging_creation(self) -> None:
+        installer = self.installer.decode("utf-8")
+        capacity = installer.index("_require_install_capacity(parent_fd, members)")
+        staging = installer.index(
+            "staging_path = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=TARGET_PARENT))"
+        )
+        self.assertLess(capacity, staging)
 
     def test_sealed_inventory_requires_exact_manifest_shape(self) -> None:
         expected_files = {
