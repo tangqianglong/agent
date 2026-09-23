@@ -268,8 +268,9 @@ TemporaryFileSystem) and `man/systemd.service.xml` (Type=exec), in the
 
 `deploy/local-network-topology-policy.json` freezes the minimum network shape for
 the first Ubuntu Hyper-V Guest deployment before any host networking is changed.
-The existing namespace manager remains loopback-only. This source policy
-does not create veth links, routes, relays, firewall rules or live acceptance evidence.
+The namespace lifecycle now binds the reviewed topology helper into its fail-closed
+start, verification and removal sequence. Repository validation does not create veth
+links, routes, relays, firewall rules or live acceptance evidence.
 It requires per-role point-to-point admission with no default route, forwarding,
 NAT, ambient proxy fallback, unrestricted DNS or inter-role routing; installation-
 specific addresses must be root-owned, hash-bound, collision-checked inputs rather
@@ -289,8 +290,11 @@ creating the two reviewed `/30` veth links and namespace-local default-drop nfta
 rules. It accepts only a root-owned `0600` input at
 `/etc/coding-agent/network-topology.json`, writes bounded state below
 `/run/coding-agent-network-topology`, rejects non-RFC1918 or colliding subnets, and
-proves rollback returned each namespace to loopback-only state. It is reviewed but not installed or invoked by the current namespace lifecycle, so this source addition
-has not changed the Guest network.
+proves rollback returned each namespace to loopback-only state. The lifecycle invokes
+the hash-pinned helper only after exact input admission, rejects any non-canonical
+receipt, and will not delete namespaces until verified topology removal succeeds.
+The updated first-install bundle has not been installed on the current Guest, so this
+repository change has not changed the Guest network.
 
 The repository-only policy, runtime-helper and mutation checks are:
 
@@ -311,25 +315,29 @@ without weakening that fail-closed dependency: it installs an inert namespace
 lifecycle and exact Requires dependencies without enabling or starting any
 service. The lifecycle source is a oneshot unit with no `[Install]` section, ordered before both roles; when
 no role needs it, systemd stops it after the dependents. Its manager verifies
-root-owned hash-bound resolver/hosts inputs, creates only isolated loopback
-interfaces and records egressConfigured=false, verifies distinct namespace
-inodes and removes the pair only after both dependent namespaces contain no
-processes.
+root-owned hash-bound resolver/hosts and topology inputs, creates isolated
+namespaces plus exactly two reviewed filtered role links with no default route,
+records relayConfigured=false and egressConfigured=false, verifies distinct
+namespace inodes, and removes the pair only after both dependent namespaces contain
+no processes and the helper proves the topology was completely removed.
 
-Prepare a root-owned asset directory containing exactly
-`network-namespaces` (the reviewed manager) and
-`coding-agent-network-namespaces.service`, plus a separate root-owned
-configuration directory containing exactly `agent-api/{resolv.conf,hosts}` and
-`agent-worker/{resolv.conf,hosts}`. Supply independently calculated lowercase
-SHA-256 values for those four configuration files:
+Prepare a root-owned asset directory containing exactly `network-namespaces`
+(the reviewed lifecycle manager), `network-topology` (the reviewed Python helper)
+and `coding-agent-network-namespaces.service`, plus a separate root-owned
+configuration directory containing exactly `agent-api/{resolv.conf,hosts}`,
+`agent-worker/{resolv.conf,hosts}` and `network-topology.json`. The topology input
+is deployment-specific and must supply two distinct RFC1918 `/30` networks; the
+repository intentionally provides no default subnets. Supply independently calculated
+lowercase SHA-256 values for all five configuration files:
 
 ```bash
-sudo bash tools/ci/install_local_network_namespace_lifecycle.sh /absolute/root-owned/netns-assets /absolute/root-owned/netns-config <api-resolv-sha256> <api-hosts-sha256> <worker-resolv-sha256> <worker-hosts-sha256>
+sudo bash tools/ci/install_local_network_namespace_lifecycle.sh /absolute/root-owned/netns-assets /absolute/root-owned/netns-config <api-resolv-sha256> <api-hosts-sha256> <worker-resolv-sha256> <worker-hosts-sha256> <topology-config-sha256>
 ```
 
-The installer is first-install-only. It pins the manager, lifecycle unit and
-already installed API/Worker units, rejects alternate units/drop-ins/dependency
-directories and pre-existing named namespaces, admits configuration through a
+The installer is first-install-only. It pins both managers, the lifecycle unit and
+already installed API/Worker units, installs the topology helper as root-owned `0644`
+and the topology input as root-owned `0600`, rejects alternate units/drop-ins/dependency
+directories and pre-existing named namespaces, admits all five inputs through a
 root-only SHA-256 manifest, uses no-replacement file links, adds only the two
 `.requires` links, runs `daemon-reload` plus `systemd-analyze verify`, and then
 requires all three services to remain inactive while the API and Worker remain
@@ -345,9 +353,10 @@ After the inert installation, the separate runtime verifier remains read-only.
 `StopWhenUnneeded=yes` intentionally makes a bare lifecycle start short-lived while
 both roles are inactive, so the bounded cycle creates one fixed transient validation
 anchor with `Upholds=`, `RuntimeMaxSec=30s` and automatic collection. It verifies the
-initial stopped state, the held pair of empty loopback-only namespaces, distinct
-namespace identities, absence of default routes and inactive API/Worker units, then
-removes the anchor and verifies the lifecycle's automatic stop and complete cleanup:
+initial stopped state, the held pair of empty namespaces with the two exact filtered
+role links, distinct namespace identities, absence of default routes, exact nftables
+policy and inactive API/Worker units, then removes the anchor and verifies the
+lifecycle's automatic stop plus complete topology and namespace cleanup:
 
 ```bash
 sudo bash tools/ci/validate_local_network_namespace_runtime_cycle.sh
@@ -356,11 +365,13 @@ sudo bash tools/ci/validate_local_network_namespace_runtime_cycle.sh
 The read-only verifier admits its started state only when the exact transient anchor
 is active; stopped verification rejects any remaining `UpheldBy` relationship or
 loaded anchor. The cycle never starts, stops or reconfigures the API or Worker and
-never changes routes, firewall policy or persistent unit files. A `started` receipt
-proves only the isolated namespace lifecycle on the inspected Guest; it does not
-prove DNS, external egress or application readiness.
-This source contract does not configure veth pairs, routes, NAT, firewall
-policy, SQL/model connectivity or production readiness. It does not enable,
+never changes persistent unit files and does not start either role. A `started`
+receipt proves only the admitted veth/address/nftables lifecycle on the inspected
+Guest; it does not prove DNS, SQL, model, OTLP, sandbox, ingress, external egress or
+application readiness.
+This source contract configures only the reviewed role links and namespace-local
+firewall boundary. It does not configure relays, NAT, default routes,
+SQL/model connectivity or production readiness. It does not enable,
 start, stop or restart the API or Worker, and it does not infer that DNS,
 egress, readiness, restart recovery or a controlled .NET task works. Those
 remain separate, bounded live acceptance steps after an explicit network policy

@@ -461,6 +461,67 @@ def _require_namespace_baseline(runner: CommandRunner, role: RoleConfig) -> None
         raise TopologyError(f"{role.definition.role_id} namespace has unexpected IPv4 routes before apply")
 
 
+def _named_namespace_names(runner: CommandRunner) -> set[str]:
+    output = runner.run(_ip("netns", "list"))
+    names: set[str] = set()
+    for line in output.splitlines():
+        if not line:
+            continue
+        name = line.split(" ", 1)[0]
+        if (not name or name in names
+                or any(character not in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-" for character in name)):
+            raise TopologyError("named namespace inventory is malformed")
+        names.add(name)
+    return names
+
+
+def verify_absent_topology(runner: CommandRunner, config: TopologyConfig, config_sha256: str) -> dict[str, Any]:
+    if STATE_DIRECTORY.exists() or STATE_DIRECTORY.is_symlink():
+        raise TopologyError("topology runtime state directory remains")
+    forwarding = _require_forwarding_disabled()
+    host_names = _interface_names(
+        runner.json(_ip("-j", "link", "show"), "host link inventory"),
+        "host link inventory",
+    )
+    reserved = {
+        interface
+        for role in ROLE_DEFINITIONS
+        for interface in (role.host_interface, role.namespace_interface)
+    }
+    if host_names & reserved:
+        raise TopologyError("an admitted topology interface remains")
+    namespace_names = _named_namespace_names(runner)
+    for role in config.roles:
+        definition = role.definition
+        if definition.namespace not in namespace_names:
+            continue
+        links = _interface_names(
+            runner.json(
+                _ip("-n", definition.namespace, "-j", "link", "show"),
+                "absent topology namespace link inventory",
+            ),
+            "absent topology namespace link inventory",
+        )
+        if links != {"lo"}:
+            raise TopologyError(f"{definition.role_id} namespace is not loopback-only")
+        table_keys = _nft_table_keys(
+            runner.json(
+                _namespace_nft(definition.namespace, "--json", "list", "tables"),
+                "absent topology namespace nft table inventory",
+            ),
+            "absent topology namespace nft table inventory",
+        )
+        if ("inet", TABLE_NAME) in table_keys:
+            raise TopologyError(f"{definition.role_id} topology nftables table remains")
+    return {
+        "schema": STATE_SCHEMA,
+        "configSha256": config_sha256,
+        "policySha256": config.policy_sha256,
+        "forwarding": forwarding,
+        "roles": [],
+    }
+
+
 def _preflight(runner: CommandRunner, config: TopologyConfig) -> None:
     _require_forwarding_disabled()
     links = runner.json(_ip("-j", "link", "show"), "host link inventory")
@@ -475,8 +536,7 @@ def _preflight(runner: CommandRunner, config: TopologyConfig) -> None:
     addresses = runner.json(_ip("-j", "address", "show"), "host address inventory")
     routes = runner.json(_ip("-j", "-4", "route", "show", "table", "all"), "host route inventory")
     validate_collision_free(config, addresses, routes)
-    namespaces = runner.run(_ip("netns", "list"))
-    observed = {line.split()[0] for line in namespaces.splitlines() if line.strip()}
+    observed = _named_namespace_names(runner)
     if not all(role.definition.namespace in observed for role in config.roles):
         raise TopologyError("both admitted role namespaces must exist before topology apply")
     for role in config.roles:
@@ -790,22 +850,13 @@ def verify_topology(runner: CommandRunner, config: TopologyConfig, config_sha256
 
 def remove_topology(runner: CommandRunner, config: TopologyConfig, config_sha256: str) -> dict[str, Any]:
     state = verify_topology(runner, config, config_sha256)
-    for role in reversed(config.roles):
-        _delete_role(runner, role)
-    remaining_links = _interface_names(runner.json(_ip("-j", "link", "show"), "host link inventory"), "host link inventory")
-    for role in config.roles:
-        definition = role.definition
-        if definition.host_interface in remaining_links:
-            raise TopologyError(f"{definition.role_id} host veth remains after removal")
-        namespace_links = _interface_names(
-            runner.json(_ip("-n", definition.namespace, "-j", "link", "show"), "namespace link inventory"),
-            "namespace link inventory",
-        )
-        if namespace_links != {"lo"}:
-            raise TopologyError(f"{definition.role_id} namespace did not return to loopback-only state")
+    failures = _rollback(runner, list(config.roles))
+    if failures:
+        raise TopologyError("exact topology removal was incomplete: " + ",".join(failures))
     _require_state_directory({STATE_PATH.name})
     STATE_PATH.unlink()
     os.rmdir(STATE_DIRECTORY)
+    verify_absent_topology(runner, config, config_sha256)
     return state
 
 
@@ -820,7 +871,7 @@ def _receipt(action: str, state: Mapping[str, Any]) -> dict[str, Any]:
         "defaultRoutes": 0,
         "forwarding": False,
         "natConfigured": False,
-        "networkPolicyConfigured": action != "remove",
+        "networkPolicyConfigured": action in ("apply", "verify"),
         "relayConfigured": False,
         "egressConfigured": False,
         "liveProductionAcceptance": "pending",
@@ -829,7 +880,7 @@ def _receipt(action: str, state: Mapping[str, Any]) -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=("apply", "verify", "remove"))
+    parser.add_argument("action", choices=("apply", "verify", "verify-absent", "remove"))
     parser.add_argument("--config", type=Path, default=CONFIG_PATH)
     args = parser.parse_args(argv)
     try:
@@ -845,6 +896,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             state = apply_topology(runner, config, config_sha256)
         elif args.action == "verify":
             state = verify_topology(runner, config, config_sha256)
+        elif args.action == "verify-absent":
+            state = verify_absent_topology(runner, config, config_sha256)
         else:
             state = remove_topology(runner, config, config_sha256)
         print(json.dumps(_receipt(args.action, state), sort_keys=True, separators=(",", ":")))

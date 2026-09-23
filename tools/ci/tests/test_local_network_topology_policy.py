@@ -175,15 +175,39 @@ class LocalNetworkTopologyPolicyTests(unittest.TestCase):
                 with self.assertRaisesRegex(self.contract.ContractError, "runtime helper digest"):
                     self.validate_sources({self.contract.RUNTIME_MANAGER_PATH: mutated})
 
-    def test_rejects_runtime_manager_network_enablement_before_review(self) -> None:
+    def test_rejects_runtime_manager_helper_bypass_or_weakened_ordering(self) -> None:
         manager = self.sources[self.contract.MANAGER_PATH]
-        mutated = manager.replace('"egressConfigured":false', '"egressConfigured":true', 1)
-        with self.assertRaisesRegex(self.contract.ContractError, "fail-closed baseline"):
-            self.validate_sources({self.contract.MANAGER_PATH: mutated})
+        mutations = (
+            manager.replace("  run_topology apply\n  run_topology verify", "  run_topology verify\n  run_topology apply", 1),
+            manager.replace("      run_topology verify\n      run_topology remove", "      run_topology remove\n      run_topology verify", 1),
+            manager.replace("  run_topology apply", "  run_topology apply || true", 1),
+            manager.replace(
+                "start_namespaces() {",
+                "start_namespaces() {\n  /usr/sbin/ip link add bypass-host type veth peer name bypass-ns",
+                1,
+            ),
+        )
+        for mutated in mutations:
+            with self.subTest(digest=hashlib.sha256(mutated.encode()).hexdigest()):
+                self.assertNotEqual(manager, mutated)
+                with self.assertRaisesRegex(
+                    self.contract.ContractError,
+                    "topology binding|bypasses the hash-pinned topology helper",
+                ):
+                    self.validate_sources({self.contract.MANAGER_PATH: mutated})
 
-        mutated = manager.replace("start_namespaces() {", "start_namespaces() {\n  # add veth peer", 1)
-        with self.assertRaisesRegex(self.contract.ContractError, "remain loopback-only"):
-            self.validate_sources({self.contract.MANAGER_PATH: mutated})
+    def test_rejects_runtime_manager_false_acceptance_receipts(self) -> None:
+        manager = self.sources[self.contract.MANAGER_PATH]
+        for old, new in (
+            ('"egressConfigured":false', '"egressConfigured":true'),
+            ('"relayConfigured":false', '"relayConfigured":true'),
+            ('"liveProductionAcceptance":"pending"', '"liveProductionAcceptance":"passed"'),
+        ):
+            with self.subTest(field=old):
+                mutated = manager.replace(old, new, 1)
+                self.assertNotEqual(manager, mutated)
+                with self.assertRaisesRegex(self.contract.ContractError, "topology binding"):
+                    self.validate_sources({self.contract.MANAGER_PATH: mutated})
 
     def test_rejects_namespace_or_ambient_proxy_fallback_in_units(self) -> None:
         api = self.sources[self.contract.API_UNIT_PATH]

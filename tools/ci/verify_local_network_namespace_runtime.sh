@@ -7,9 +7,14 @@ readonly API_NAMESPACE="agent-api"
 readonly WORKER_NAMESPACE="agent-worker"
 readonly NETNS_ROOT="/run/netns"
 readonly MANAGER="/usr/local/libexec/coding-agent/network-namespaces"
+readonly TOPOLOGY_MANAGER="/usr/local/libexec/coding-agent/network-topology"
+readonly TOPOLOGY_CONFIG="/etc/coding-agent/network-topology.json"
+readonly INPUT_MANIFEST="/etc/coding-agent/network-namespace-inputs.sha256"
 readonly LIFECYCLE_UNIT="/etc/systemd/system/coding-agent-network-namespaces.service"
 readonly VALIDATION_ANCHOR="coding-agent-netns-validation-anchor.service"
-readonly EXPECTED_MANAGER_SHA256="7e8098f0c3ee89adf4f8a8c7d139dac5c2de8471538a26b8d35ebc7b968a0479"
+readonly EXPECTED_MANAGER_SHA256="15fe1299f8f57ce1abbbc5adf66dc85abda72ca844589a91304e8d4cebbb9f00"
+readonly EXPECTED_TOPOLOGY_MANAGER_SHA256="9f32b0b08b6c58fcd853e3548f066b8aac294cffb28a2ac284adee665f37960b"
+readonly EXPECTED_TOPOLOGY_POLICY_SHA256="64d1116215d1ae89c7f30bf32c79f2db49e040a92a05e463bac1fe7b169821a6"
 readonly EXPECTED_SERVICE_SHA256="e5c176dcd3eae8cff905cefe01d961a2836254aab382fadbdb211b515343737b"
 
 fail() {
@@ -52,11 +57,13 @@ for tool in \
   /usr/bin/cut \
   /usr/bin/id \
   /usr/bin/mountpoint \
+  /usr/bin/python3 \
   /usr/bin/readlink \
   /usr/bin/sha256sum \
   /usr/bin/stat \
   /usr/bin/systemctl \
-  /usr/sbin/ip; do
+  /usr/sbin/ip \
+  /usr/sbin/nft; do
   require_tool "${tool}"
 done
 
@@ -112,35 +119,76 @@ namespace_identity() {
 require_started_namespace() {
   local name="$1"
   local path="${NETNS_ROOT}/${name}"
-  local links
-  local routes
   local pids
   [[ -e "${path}" && ! -L "${path}" ]] || fail "namespace path ${name} is missing or linked"
   /usr/bin/mountpoint --quiet -- "${path}" || fail "namespace path ${name} is not a mountpoint"
   pids="$(/usr/sbin/ip netns pids "${name}")" || fail "cannot enumerate processes in ${name}"
   [[ -z "${pids}" ]] || fail "namespace ${name} contains processes"
-  links="$(/usr/sbin/ip -n "${name}" -o link show)" || fail "cannot enumerate links in ${name}"
-  link_count=0
-  while IFS= read -r link_line; do
-    [[ -n "${link_line}" ]] || continue
-    link_name="${link_line#*: }"
-    link_name="${link_name%%:*}"
-    [[ "${link_name}" == "lo" ]] || fail "namespace ${name} contains a non-loopback interface"
-    ((link_count += 1))
-  done <<< "${links}"
-  [[ ${link_count} == 1 ]] || fail "namespace ${name} must contain exactly one interface"
-  [[ "${links}" == *'<LOOPBACK,UP,'* || "${links}" == *'<LOOPBACK,UP>'* ]] \
-    || fail "namespace ${name} loopback is not up"
-  routes="$(/usr/sbin/ip -n "${name}" route show table all)" || fail "cannot enumerate routes in ${name}"
-  while IFS= read -r route_line; do
-    [[ -n "${route_line}" ]] || continue
-    [[ "${route_line}" != default* ]] || fail "namespace ${name} unexpectedly has a default route"
-    [[ "${route_line}" == *' dev lo '* || "${route_line}" == *' dev lo' ]] \
-      || fail "namespace ${name} has a non-loopback route"
-  done <<< "${routes}"
+}
+
+sha256_file() {
+  /usr/bin/sha256sum --binary -- "$1" | /usr/bin/cut --delimiter=' ' --fields=1
+}
+
+require_input_manifest() {
+  local expected_paths=(
+    "/etc/netns/agent-api/resolv.conf"
+    "/etc/netns/agent-api/hosts"
+    "/etc/netns/agent-worker/resolv.conf"
+    "/etc/netns/agent-worker/hosts"
+    "${TOPOLOGY_CONFIG}"
+  )
+  local lines=()
+  local index
+  local digest
+  local observed_path
+  local size
+  [[ -f "${INPUT_MANIFEST}" && ! -L "${INPUT_MANIFEST}" ]] \
+    || fail "network namespace input manifest is missing or linked"
+  [[ "$(/usr/bin/stat --format='%u:%g:%a:%h' -- "${INPUT_MANIFEST}")" == "0:0:600:1" ]] \
+    || fail "network namespace input manifest metadata differs"
+  size="$(/usr/bin/stat --format='%s' -- "${INPUT_MANIFEST}")"
+  (( size > 0 && size <= 512 )) || fail "network namespace input manifest size differs"
+  mapfile -t lines < "${INPUT_MANIFEST}"
+  (( ${#lines[@]} == ${#expected_paths[@]} )) || fail "network namespace input manifest inventory differs"
+  for index in "${!expected_paths[@]}"; do
+    digest="${lines[index]%%  *}"
+    observed_path="${lines[index]#*  }"
+    [[ "${digest}" =~ ^[0-9a-f]{64}$ && "${observed_path}" == "${expected_paths[index]}" \
+        && "${lines[index]}" == "${digest}  ${observed_path}" ]] \
+      || fail "network namespace input manifest entry differs"
+  done
+  /usr/bin/sha256sum --check --strict --status -- "${INPUT_MANIFEST}" \
+    || fail "network namespace admitted inputs differ"
+}
+
+run_topology_verification() {
+  local action="$1"
+  local config_sha256
+  local expected
+  local output
+  config_sha256="$(sha256_file "${TOPOLOGY_CONFIG}")"
+  output="$(/usr/bin/python3 -B "${TOPOLOGY_MANAGER}" "${action}")" \
+    || fail "network topology ${action} failed"
+  [[ -n "${output}" && "${output}" != *$'
+'* && ${#output} -le 2048 ]] \
+    || fail "network topology ${action} receipt is not a bounded single line"
+  case "${action}" in
+    verify)
+      expected="{\"action\":\"verify\",\"configSha256\":\"${config_sha256}\",\"defaultRoutes\":0,\"egressConfigured\":false,\"forwarding\":false,\"liveProductionAcceptance\":\"pending\",\"natConfigured\":false,\"networkPolicyConfigured\":true,\"policySha256\":\"${EXPECTED_TOPOLOGY_POLICY_SHA256}\",\"relayConfigured\":false,\"roleLinks\":2,\"schema\":\"coding-agent-local-network-topology-runtime/v1\",\"status\":\"passed\"}"
+      ;;
+    verify-absent)
+      expected="{\"action\":\"verify-absent\",\"configSha256\":\"${config_sha256}\",\"defaultRoutes\":0,\"egressConfigured\":false,\"forwarding\":false,\"liveProductionAcceptance\":\"pending\",\"natConfigured\":false,\"networkPolicyConfigured\":false,\"policySha256\":\"${EXPECTED_TOPOLOGY_POLICY_SHA256}\",\"relayConfigured\":false,\"roleLinks\":0,\"schema\":\"coding-agent-local-network-topology-runtime/v1\",\"status\":\"passed\"}"
+      ;;
+    *) fail "unreviewed topology verification action" ;;
+  esac
+  [[ "${output}" == "${expected}" ]] || fail "network topology ${action} receipt differs"
 }
 
 require_installed_file "${MANAGER}" 755 "${EXPECTED_MANAGER_SHA256}" "network namespace manager"
+require_installed_file "${TOPOLOGY_MANAGER}" 644 "${EXPECTED_TOPOLOGY_MANAGER_SHA256}" "network topology manager"
+require_input_manifest
+require_installed_file "${TOPOLOGY_CONFIG}" 600 "$(sha256_file "${TOPOLOGY_CONFIG}")" "network topology input"
 require_installed_file "${LIFECYCLE_UNIT}" 644 "${EXPECTED_SERVICE_SHA256}" "network namespace lifecycle unit"
 [[ "$(systemctl_value coding-agent-network-namespaces.service FragmentPath)" == "${LIFECYCLE_UNIT}" ]] \
   || fail "lifecycle FragmentPath differs"
@@ -205,7 +253,8 @@ if [[ "${EXPECTED_STATE}" == "started" ]]; then
   worker_identity="$(namespace_identity "${NETNS_ROOT}/${WORKER_NAMESPACE}")"
   [[ "${api_identity}" != "${worker_identity}" && "${api_identity}" != "${host_identity}" \
     && "${worker_identity}" != "${host_identity}" ]] || fail "network namespace identities are not isolated"
-  printf '%s\n' '{"schema":"coding-agent-local-network-namespace-runtime-verification/v1","status":"passed","expectedState":"started","validationAnchor":"transient-upholds","namespaceCount":2,"lifecycleUnitFileState":"enabled","bootTargetWanted":false,"apiLoopbackOnly":true,"workerLoopbackOnly":true,"identitiesDistinct":true,"residentProcesses":0,"defaultRoutes":0,"egressConfigured":false,"serviceMutation":"none","liveProductionAcceptance":"pending"}'
+  run_topology_verification verify
+  printf '%s\n' '{"schema":"coding-agent-local-network-namespace-runtime-verification/v1","status":"passed","expectedState":"started","validationAnchor":"transient-upholds","namespaceCount":2,"lifecycleUnitFileState":"enabled","bootTargetWanted":false,"roleLinks":2,"networkPolicyConfigured":true,"relayConfigured":false,"identitiesDistinct":true,"residentProcesses":0,"defaultRoutes":0,"egressConfigured":false,"serviceMutation":"none","liveProductionAcceptance":"pending"}'
 else
   [[ ${#namespaces[@]} == 0 ]] || fail "named namespaces remain after lifecycle stop"
   [[ ! -e "${NETNS_ROOT}/${API_NAMESPACE}" && ! -L "${NETNS_ROOT}/${API_NAMESPACE}" ]] \
@@ -213,5 +262,6 @@ else
   [[ ! -e "${NETNS_ROOT}/${WORKER_NAMESPACE}" && ! -L "${NETNS_ROOT}/${WORKER_NAMESPACE}" ]] \
     || fail "Worker namespace path remains after lifecycle stop"
   require_unit_state coding-agent-network-namespaces.service inactive dead
-  printf '%s\n' '{"schema":"coding-agent-local-network-namespace-runtime-verification/v1","status":"passed","expectedState":"stopped","validationAnchorAbsent":true,"namespaceCount":0,"lifecycleUnitFileState":"enabled","bootTargetWanted":false,"temporaryNamespacePathsAbsent":true,"serviceMutation":"none","liveProductionAcceptance":"pending"}'
+  run_topology_verification verify-absent
+  printf '%s\n' '{"schema":"coding-agent-local-network-namespace-runtime-verification/v1","status":"passed","expectedState":"stopped","validationAnchorAbsent":true,"namespaceCount":0,"roleLinks":0,"networkPolicyConfigured":false,"relayConfigured":false,"lifecycleUnitFileState":"enabled","bootTargetWanted":false,"temporaryNamespacePathsAbsent":true,"egressConfigured":false,"serviceMutation":"none","liveProductionAcceptance":"pending"}'
 fi

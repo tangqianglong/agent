@@ -305,6 +305,81 @@ class LocalNetworkTopologyRuntimeTests(unittest.TestCase):
         self.assertIn("namespace-not-loopback-only=ca-api-n,lo", failures[0])
         self.assertIn("nft-table-remains=inet/coding_agent", failures[0])
 
+    def test_verify_absent_proves_state_links_and_namespace_policy_are_gone(self) -> None:
+        helper = self.helper
+        config = self.parse()
+
+        class AbsentRunner:
+            def __init__(self, *, host_names=("lo", "eth0"), table_names=()):
+                self.host_names = host_names
+                self.table_names = table_names
+
+            def run(self, arguments, **_kwargs):
+                if tuple(arguments) == helper._ip("netns", "list"):
+                    return "agent-api (id: 1)\nagent-worker (id: 2)\n"
+                raise AssertionError(f"unexpected command: {arguments}")
+
+            def json(self, arguments, _label):
+                arguments = tuple(arguments)
+                if arguments == helper._ip("-j", "link", "show"):
+                    return [{"ifname": name} for name in self.host_names]
+                for namespace in ("agent-api", "agent-worker"):
+                    if arguments == helper._ip("-n", namespace, "-j", "link", "show"):
+                        return [{"ifname": "lo"}]
+                    if arguments == helper._namespace_nft(namespace, "--json", "list", "tables"):
+                        entries = [{"metainfo": {"json_schema_version": 1}}]
+                        entries.extend(
+                            {"table": {"family": family, "name": name}}
+                            for family, name in self.table_names
+                        )
+                        return {"nftables": entries}
+                raise AssertionError(f"unexpected inventory command: {arguments}")
+
+        with tempfile.TemporaryDirectory() as temporary_directory, mock.patch.object(
+            helper, "STATE_DIRECTORY", Path(temporary_directory) / "absent-state"
+        ), mock.patch.object(helper, "_require_forwarding_disabled", return_value={"ipv4": 0, "ipv6": 0}):
+            state = helper.verify_absent_topology(AbsentRunner(), config, "1" * 64)
+            self.assertEqual([], state["roles"])
+            self.assertEqual("1" * 64, state["configSha256"])
+
+            with self.assertRaisesRegex(helper.TopologyError, "interface remains"):
+                helper.verify_absent_topology(
+                    AbsentRunner(host_names=("lo", "ca-api-h")), config, "1" * 64
+                )
+            with self.assertRaisesRegex(helper.TopologyError, "nftables table remains"):
+                helper.verify_absent_topology(
+                    AbsentRunner(table_names=(("inet", helper.TABLE_NAME),)), config, "1" * 64
+                )
+
+    def test_remove_uses_verified_cleanup_before_deleting_state(self) -> None:
+        helper = self.helper
+        config = self.parse()
+        state = {"schema": helper.STATE_SCHEMA, "configSha256": "1" * 64, "roles": []}
+        state_path = mock.Mock()
+        state_directory = mock.Mock()
+        with (
+            mock.patch.object(helper, "verify_topology", return_value=state),
+            mock.patch.object(helper, "_rollback", return_value=[] ) as rollback,
+            mock.patch.object(helper, "_require_state_directory"),
+            mock.patch.object(helper, "STATE_PATH", state_path),
+            mock.patch.object(helper, "STATE_DIRECTORY", state_directory),
+            mock.patch.object(helper.os, "rmdir") as rmdir,
+            mock.patch.object(helper, "verify_absent_topology", return_value={}) as verify_absent,
+        ):
+            self.assertIs(state, helper.remove_topology(object(), config, "1" * 64))
+        rollback.assert_called_once_with(mock.ANY, list(config.roles))
+        state_path.unlink.assert_called_once_with()
+        rmdir.assert_called_once_with(state_directory)
+        verify_absent.assert_called_once_with(mock.ANY, config, "1" * 64)
+
+        with (
+            mock.patch.object(helper, "verify_topology", return_value=state),
+            mock.patch.object(helper, "_rollback", return_value=["api:dirty"]),
+            mock.patch.object(helper, "STATE_PATH", state_path),
+        ):
+            with self.assertRaisesRegex(helper.TopologyError, "exact topology removal was incomplete"):
+                helper.remove_topology(object(), config, "1" * 64)
+
     def test_command_runner_rejects_shell_or_unreviewed_binary_before_execution(self) -> None:
         runner = self.helper.CommandRunner()
         with self.assertRaisesRegex(self.helper.TopologyError, "tool inventory"):
@@ -322,6 +397,8 @@ class LocalNetworkTopologyRuntimeTests(unittest.TestCase):
         self.assertFalse(receipt["egressConfigured"])
         self.assertEqual("pending", receipt["liveProductionAcceptance"])
         self.assertFalse(self.helper._receipt("remove", state)["networkPolicyConfigured"])
+        absent_state = dict(state, roles=[])
+        self.assertFalse(self.helper._receipt("verify-absent", absent_state)["networkPolicyConfigured"])
 
 
 if __name__ == "__main__":

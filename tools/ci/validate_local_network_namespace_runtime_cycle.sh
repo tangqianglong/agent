@@ -7,7 +7,7 @@ readonly ANCHOR="coding-agent-netns-validation-anchor.service"
 readonly LIFECYCLE="coding-agent-network-namespaces.service"
 readonly API="coding-agent-api.service"
 readonly WORKER="coding-agent-worker.service"
-readonly EXPECTED_VERIFIER_SHA256="72f2286ef0701433e046d0f2b6816f8995de1564cdb25f47c2d1ebb8af9c12cf"
+readonly EXPECTED_VERIFIER_SHA256="ccc06df3e834bfde19d6d4860a62921d247c68c01db01e2514730aa297fd3ee4"
 
 fail() {
   printf 'Local network namespace runtime cycle failed: %s\n' "$*" >&2
@@ -52,8 +52,10 @@ for tool in \
   require_tool "${tool}"
 done
 
-readonly SCRIPT_PATH="$(/usr/bin/readlink -e -- "${BASH_SOURCE[0]}")"
-readonly SCRIPT_DIRECTORY="$(/usr/bin/dirname -- "${SCRIPT_PATH}")"
+SCRIPT_PATH="$(/usr/bin/readlink -e -- "${BASH_SOURCE[0]}")" || fail "cannot resolve validation cycle path"
+readonly SCRIPT_PATH
+SCRIPT_DIRECTORY="$(/usr/bin/dirname -- "${SCRIPT_PATH}")" || fail "cannot resolve validation cycle directory"
+readonly SCRIPT_DIRECTORY
 readonly VERIFIER="${SCRIPT_DIRECTORY}/verify_local_network_namespace_runtime.sh"
 
 require_verifier_source() {
@@ -87,8 +89,7 @@ wait_state() {
   local unit="$1"
   local expected_active="$2"
   local expected_sub="$3"
-  local attempt
-  for attempt in {1..100}; do
+  for _ in {1..100}; do
     if [[ "$(systemctl_value "${unit}" ActiveState)" == "${expected_active}" \
        && "$(systemctl_value "${unit}" SubState)" == "${expected_sub}" ]]; then
       return 0
@@ -101,8 +102,7 @@ wait_state() {
 wait_load_state() {
   local unit="$1"
   local expected="$2"
-  local attempt
-  for attempt in {1..100}; do
+  for _ in {1..100}; do
     if [[ "$(systemctl_value "${unit}" LoadState)" == "${expected}" ]]; then
       return 0
     fi

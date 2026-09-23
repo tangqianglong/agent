@@ -8,6 +8,12 @@ readonly NETNS_ROOT="/run/netns"
 readonly API_RESOLVER_ROOT="/etc/netns/agent-api"
 readonly WORKER_RESOLVER_ROOT="/etc/netns/agent-worker"
 readonly INPUT_MANIFEST="/etc/coding-agent/network-namespace-inputs.sha256"
+readonly TOPOLOGY_MANAGER="/usr/local/libexec/coding-agent/network-topology"
+readonly TOPOLOGY_CONFIG="/etc/coding-agent/network-topology.json"
+readonly TOPOLOGY_STATE_ROOT="/run/coding-agent-network-topology"
+readonly TOPOLOGY_STATE="${TOPOLOGY_STATE_ROOT}/state.json"
+readonly EXPECTED_TOPOLOGY_MANAGER_SHA256="9f32b0b08b6c58fcd853e3548f066b8aac294cffb28a2ac284adee665f37960b"
+readonly EXPECTED_TOPOLOGY_POLICY_SHA256="64d1116215d1ae89c7f30bf32c79f2db49e040a92a05e463bac1fe7b169821a6"
 CREATED_API=0
 CREATED_WORKER=0
 
@@ -32,6 +38,44 @@ require_command() {
   mode_is_private "$(/usr/bin/stat --format='%a' -- "${resolved}")"     || fail "${label} target must not be group/world writable"
 }
 
+sha256_file() {
+  /usr/bin/sha256sum --binary -- "$1" | /usr/bin/cut --delimiter=' ' --fields=1
+}
+
+require_topology_manager() {
+  [[ -f "${TOPOLOGY_MANAGER}" && ! -L "${TOPOLOGY_MANAGER}" ]] \
+    || fail "network topology helper must be a regular non-symlink file"
+  [[ "$(/usr/bin/stat --format='%u:%g:%a:%h' -- "${TOPOLOGY_MANAGER}")" == "0:0:644:1" ]] \
+    || fail "network topology helper metadata differs from the reviewed contract"
+  [[ "$(sha256_file "${TOPOLOGY_MANAGER}")" == "${EXPECTED_TOPOLOGY_MANAGER_SHA256}" ]] \
+    || fail "network topology helper SHA-256 drifted"
+}
+
+run_topology() {
+  local action="$1"
+  local config_sha256
+  local expected
+  local output
+  config_sha256="$(sha256_file "${TOPOLOGY_CONFIG}")"
+  output="$(/usr/bin/python3 -B "${TOPOLOGY_MANAGER}" "${action}")" \
+    || fail "network topology ${action} failed"
+  [[ -n "${output}" && "${output}" != *$'\n'* && ${#output} -le 2048 ]] \
+    || fail "network topology ${action} receipt is not a bounded single line"
+  case "${action}" in
+    apply|verify)
+      expected="{\"action\":\"${action}\",\"configSha256\":\"${config_sha256}\",\"defaultRoutes\":0,\"egressConfigured\":false,\"forwarding\":false,\"liveProductionAcceptance\":\"pending\",\"natConfigured\":false,\"networkPolicyConfigured\":true,\"policySha256\":\"${EXPECTED_TOPOLOGY_POLICY_SHA256}\",\"relayConfigured\":false,\"roleLinks\":2,\"schema\":\"coding-agent-local-network-topology-runtime/v1\",\"status\":\"passed\"}"
+      ;;
+    remove)
+      expected="{\"action\":\"remove\",\"configSha256\":\"${config_sha256}\",\"defaultRoutes\":0,\"egressConfigured\":false,\"forwarding\":false,\"liveProductionAcceptance\":\"pending\",\"natConfigured\":false,\"networkPolicyConfigured\":false,\"policySha256\":\"${EXPECTED_TOPOLOGY_POLICY_SHA256}\",\"relayConfigured\":false,\"roleLinks\":2,\"schema\":\"coding-agent-local-network-topology-runtime/v1\",\"status\":\"passed\"}"
+      ;;
+    verify-absent)
+      expected="{\"action\":\"verify-absent\",\"configSha256\":\"${config_sha256}\",\"defaultRoutes\":0,\"egressConfigured\":false,\"forwarding\":false,\"liveProductionAcceptance\":\"pending\",\"natConfigured\":false,\"networkPolicyConfigured\":false,\"policySha256\":\"${EXPECTED_TOPOLOGY_POLICY_SHA256}\",\"relayConfigured\":false,\"roleLinks\":0,\"schema\":\"coding-agent-local-network-topology-runtime/v1\",\"status\":\"passed\"}"
+      ;;
+    *) fail "unreviewed topology action" ;;
+  esac
+  [[ "${output}" == "${expected}" ]] || fail "network topology ${action} receipt differs"
+}
+
 require_config_file() {
   local path="$1"
   local label="$2"
@@ -54,6 +98,7 @@ require_input_manifest() {
     "${API_RESOLVER_ROOT}/hosts"
     "${WORKER_RESOLVER_ROOT}/resolv.conf"
     "${WORKER_RESOLVER_ROOT}/hosts"
+    "${TOPOLOGY_CONFIG}"
   )
   [[ -f "${INPUT_MANIFEST}" && ! -L "${INPUT_MANIFEST}" ]] \
     || fail "network namespace input manifest must be a regular non-symlink file"
@@ -131,11 +176,18 @@ require_namespace_without_processes() {
 cleanup_created_on_exit() {
   local status=$?
   trap - EXIT INT TERM
+  if [[ -e "${TOPOLOGY_STATE}" || -L "${TOPOLOGY_STATE}" ]]; then
+    run_topology remove
+  else
+    run_topology verify-absent
+  fi
   if (( CREATED_WORKER == 1 )); then
-    /usr/sbin/ip netns delete "${WORKER_NAMESPACE}" >/dev/null 2>&1 || true
+    /usr/sbin/ip netns delete "${WORKER_NAMESPACE}" >/dev/null 2>&1 \
+      || fail "cannot remove created Worker namespace after start failure"
   fi
   if (( CREATED_API == 1 )); then
-    /usr/sbin/ip netns delete "${API_NAMESPACE}" >/dev/null 2>&1 || true
+    /usr/sbin/ip netns delete "${API_NAMESPACE}" >/dev/null 2>&1 \
+      || fail "cannot remove created API namespace after start failure"
   fi
   exit "${status}"
 }
@@ -148,7 +200,7 @@ start_namespaces() {
   require_config_file "${API_RESOLVER_ROOT}/hosts" "API hosts configuration"
   require_config_file "${WORKER_RESOLVER_ROOT}/resolv.conf" "Worker resolver configuration"
   require_config_file "${WORKER_RESOLVER_ROOT}/hosts" "Worker hosts configuration"
-  require_input_manifest
+  run_topology verify-absent
   if [[ ! -e "${NETNS_ROOT}" && ! -L "${NETNS_ROOT}" ]]; then
     /usr/bin/install --directory --owner=root --group=root --mode=0755 -- "${NETNS_ROOT}"
   fi
@@ -173,8 +225,10 @@ start_namespaces() {
   [[ "${api_identity}" != "${worker_identity}" && "${api_identity}" != "${host_identity}" \
       && "${worker_identity}" != "${host_identity}" ]] \
     || fail "network namespace identities are not isolated"
+  run_topology apply
+  run_topology verify
   trap - EXIT INT TERM
-  printf '{"schema":"coding-agent-local-network-namespace-lifecycle/v1","status":"started-isolated-loopback-only","apiNamespace":"agent-api","workerNamespace":"agent-worker","egressConfigured":false,"liveProductionAcceptance":"pending"}\n'
+  printf '{"schema":"coding-agent-local-network-namespace-lifecycle/v1","status":"started-isolated-filtered","apiNamespace":"agent-api","workerNamespace":"agent-worker","roleLinks":2,"defaultRoutes":0,"networkPolicyConfigured":true,"relayConfigured":false,"egressConfigured":false,"liveProductionAcceptance":"pending"}\n'
 }
 
 stop_namespaces() {
@@ -187,28 +241,40 @@ stop_namespaces() {
   if (( api_present == 0 && worker_present == 0 )); then
     require_namespace_absent "${API_NAMESPACE}"
     require_namespace_absent "${WORKER_NAMESPACE}"
+    run_topology verify-absent
   else
     (( api_present == 1 && worker_present == 1 )) || fail "network namespace pair is incomplete"
-    require_created_namespace "${API_NAMESPACE}"
-    require_created_namespace "${WORKER_NAMESPACE}"
     require_namespace_without_processes "${API_NAMESPACE}"
     require_namespace_without_processes "${WORKER_NAMESPACE}"
+    if [[ -e "${TOPOLOGY_STATE}" || -L "${TOPOLOGY_STATE}" ]]; then
+      run_topology verify
+      run_topology remove
+    else
+      run_topology verify-absent
+    fi
+    require_created_namespace "${API_NAMESPACE}"
+    require_created_namespace "${WORKER_NAMESPACE}"
     /usr/sbin/ip netns delete "${WORKER_NAMESPACE}"
     /usr/sbin/ip netns delete "${API_NAMESPACE}"
     require_namespace_absent "${API_NAMESPACE}"
     require_namespace_absent "${WORKER_NAMESPACE}"
   fi
-  printf '{"schema":"coding-agent-local-network-namespace-lifecycle/v1","status":"stopped","apiNamespace":"agent-api","workerNamespace":"agent-worker","liveProductionAcceptance":"pending"}\n'
+  printf '{"schema":"coding-agent-local-network-namespace-lifecycle/v1","status":"stopped","apiNamespace":"agent-api","workerNamespace":"agent-worker","roleLinks":0,"networkPolicyConfigured":false,"relayConfigured":false,"egressConfigured":false,"liveProductionAcceptance":"pending"}\n'
 }
 
 [[ "$#" == "1" ]] || fail "usage: $0 start|stop"
 [[ "$(/usr/bin/id -u)" == "0" ]] || fail "root is required for network namespace lifecycle"
 require_command /usr/sbin/ip "iproute2"
 require_command /usr/bin/id "id"
+require_command /usr/bin/cut "cut"
 require_command /usr/bin/install "install"
 require_command /usr/bin/mountpoint "mountpoint"
+require_command /usr/bin/python3 "python3"
 require_command /usr/bin/sha256sum "sha256sum"
 require_command /usr/bin/stat "stat"
+require_command /usr/sbin/nft "nftables"
+require_topology_manager
+require_input_manifest
 
 case "$1" in
   start) start_namespaces ;;

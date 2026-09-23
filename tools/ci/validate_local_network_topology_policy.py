@@ -10,6 +10,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 from pathlib import Path
@@ -28,7 +29,7 @@ PRODUCTION_CONFIG_PATH = Path("src/CodingAgent.Api/appsettings.Production.json")
 VALIDATOR_COMMAND = "python -B tools/ci/validate_local_network_topology_policy.py"
 TEST_COMMAND = "python -B -m unittest tools.ci.tests.test_local_network_topology_policy -v"
 RUNTIME_TEST_COMMAND = "python -B -m unittest tools.ci.tests.test_manage_local_network_topology -v"
-EXPECTED_RUNTIME_MANAGER_SHA256 = "0961593daf00f2c65b10b990fbe1251864677ed183c4759ba1936e940396911f"
+EXPECTED_RUNTIME_MANAGER_SHA256 = "9f32b0b08b6c58fcd853e3548f066b8aac294cffb28a2ac284adee665f37960b"
 
 
 class ContractError(ValueError):
@@ -212,7 +213,10 @@ def validate(root: Path) -> None:
         'STATE_DIRECTORY = Path("/run/coding-agent-network-topology")',
         'RFC1918_NETWORKS = tuple(',
         '            applied.append(role)\n            _apply_role(runner, role)',
-        "_require_role_rollback_complete(runner, role)",
+        "def verify_absent_topology(",
+        "failures = _rollback(runner, list(config.roles))",
+        "STATE_PATH.unlink()\n    os.rmdir(STATE_DIRECTORY)\n    verify_absent_topology(runner, config, config_sha256)",
+        '"networkPolicyConfigured": action in ("apply", "verify")',
         '"liveProductionAcceptance": "pending"',
     ):
         _require_once(runtime_manager, fragment, "network topology runtime fail-closed implementation")
@@ -221,17 +225,45 @@ def validate(root: Path) -> None:
             raise ContractError("network topology runtime helper contains an unreviewed command path")
 
     manager = _read_bounded_text(root, MANAGER_PATH, "network namespace manager")
+    started_receipt = (
+        '  printf \'{"schema":"coding-agent-local-network-namespace-lifecycle/v1",'
+        '"status":"started-isolated-filtered","apiNamespace":"agent-api",'
+        '"workerNamespace":"agent-worker","roleLinks":2,"defaultRoutes":0,'
+        '"networkPolicyConfigured":true,"relayConfigured":false,'
+        '"egressConfigured":false,"liveProductionAcceptance":"pending"}\\n\''
+    )
+    stopped_receipt = (
+        '  printf \'{"schema":"coding-agent-local-network-namespace-lifecycle/v1",'
+        '"status":"stopped","apiNamespace":"agent-api","workerNamespace":"agent-worker",'
+        '"roleLinks":0,"networkPolicyConfigured":false,"relayConfigured":false,'
+        '"egressConfigured":false,"liveProductionAcceptance":"pending"}\\n\''
+    )
     for fragment in (
-        '/usr/sbin/ip netns add "${API_NAMESPACE}"',
-        '/usr/sbin/ip -n "${API_NAMESPACE}" link set dev lo up',
-        '/usr/sbin/ip netns add "${WORKER_NAMESPACE}"',
-        '/usr/sbin/ip -n "${WORKER_NAMESPACE}" link set dev lo up',
-        '"egressConfigured":false',
+        'readonly TOPOLOGY_MANAGER="/usr/local/libexec/coding-agent/network-topology"',
+        f'readonly EXPECTED_TOPOLOGY_MANAGER_SHA256="{EXPECTED_RUNTIME_MANAGER_SHA256}"',
+        'output="$(/usr/bin/python3 -B "${TOPOLOGY_MANAGER}" "${action}")"',
+        'require_topology_manager\nrequire_input_manifest',
+        '  run_topology verify-absent\n  if [[ ! -e "${NETNS_ROOT}" && ! -L "${NETNS_ROOT}" ]]; then',
+        '  run_topology apply\n  run_topology verify\n  trap - EXIT INT TERM',
+        '      run_topology verify\n      run_topology remove\n    else\n      run_topology verify-absent',
+        started_receipt,
+        stopped_receipt,
     ):
-        _require_once(manager, fragment, "network namespace fail-closed baseline")
-    for forbidden in (" veth ", " route add ", " default via ", "nft ", "iptables ", "MASQUERADE", "ip_forward"):
-        if forbidden in manager:
-            raise ContractError("network namespace manager must remain loopback-only until topology runtime review")
+        _require_once(manager, fragment, "network namespace topology binding")
+    forbidden_fragments = (
+        "iptables ",
+        "MASQUERADE",
+        "ip_forward=1",
+    )
+    forbidden_patterns = (
+        r'(?m)^[ \t]*/usr/sbin/ip(?: -n "[^"\n]+")? (?:link (?:add|delete)|(?:address|addr|route) (?:add|delete|replace))\b',
+        r'(?m)^[ \t]*/usr/sbin/nft[ \t]+(?:add|delete|insert|replace|flush)\b',
+        r'(?m)^[^#\n]*run_topology[ \t]+(?:apply|verify|verify-absent|remove)[ \t]*(?:\|\||;)[ \t]*(?:true|:)(?:[ \t]|$)',
+    )
+    if any(fragment in manager for fragment in forbidden_fragments) or any(
+        re.search(pattern, manager) for pattern in forbidden_patterns
+    ):
+        raise ContractError("network namespace manager bypasses the hash-pinned topology helper")
 
     units = {
         "api": _read_bounded_text(root, API_UNIT_PATH, "API systemd unit"),
@@ -279,8 +311,9 @@ def validate(root: Path) -> None:
         VALIDATOR_COMMAND,
         TEST_COMMAND,
         RUNTIME_TEST_COMMAND,
-        "reviewed but not installed or invoked by the current namespace lifecycle",
-        "does not create veth links, routes, relays, firewall rules or live acceptance evidence",
+        "the hash-pinned helper only after exact input admission",
+        "Repository validation does not create veth",
+        "The updated first-install bundle has not been installed on the current Guest",
         "Worker model traffic must use the application's explicit CONNECT proxy contract",
     ):
         _require_once(readme, fragment, "local network topology documentation")

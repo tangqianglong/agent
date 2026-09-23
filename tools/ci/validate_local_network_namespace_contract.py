@@ -14,17 +14,19 @@ from pathlib import Path
 
 MAX_SOURCE_BYTES = 65536
 MANAGER_RELATIVE = Path("tools/ci/manage_local_network_namespaces.sh")
+TOPOLOGY_MANAGER_RELATIVE = Path("tools/ci/manage_local_network_topology.py")
 SERVICE_RELATIVE = Path("deploy/local-systemd/coding-agent-network-namespaces.service")
 INSTALLER_RELATIVE = Path("tools/ci/install_local_network_namespace_lifecycle.sh")
 RUNTIME_VERIFIER_RELATIVE = Path("tools/ci/verify_local_network_namespace_runtime.sh")
 RUNTIME_CYCLE_RELATIVE = Path("tools/ci/validate_local_network_namespace_runtime_cycle.sh")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
 SHELL_LINT_RELATIVE = Path("tools/ci/lint_shell_scripts.sh")
-EXPECTED_MANAGER_SHA256 = "7e8098f0c3ee89adf4f8a8c7d139dac5c2de8471538a26b8d35ebc7b968a0479"
+EXPECTED_MANAGER_SHA256 = "15fe1299f8f57ce1abbbc5adf66dc85abda72ca844589a91304e8d4cebbb9f00"
+EXPECTED_TOPOLOGY_MANAGER_SHA256 = "9f32b0b08b6c58fcd853e3548f066b8aac294cffb28a2ac284adee665f37960b"
 EXPECTED_SERVICE_SHA256 = "e5c176dcd3eae8cff905cefe01d961a2836254aab382fadbdb211b515343737b"
-EXPECTED_INSTALLER_SHA256 = "ca62c2805ea828993c158e0e82fb7475540dff920ea10cc2050c01408d944900"
-EXPECTED_RUNTIME_VERIFIER_SHA256 = "72f2286ef0701433e046d0f2b6816f8995de1564cdb25f47c2d1ebb8af9c12cf"
-EXPECTED_RUNTIME_CYCLE_SHA256 = "359d56c4136e77730a6562f2c8cdfdca14277fc8a0e10dfe91035aefafe1f865"
+EXPECTED_INSTALLER_SHA256 = "c2a10a2e4c5f02890374a686e194d2525be2612ab7ce08b6736a7ae798119580"
+EXPECTED_RUNTIME_VERIFIER_SHA256 = "ccc06df3e834bfde19d6d4860a62921d247c68c01db01e2514730aa297fd3ee4"
+EXPECTED_RUNTIME_CYCLE_SHA256 = "12a0e9d8b9a176da4fd14efcec09002800efa5149076255cbcd5b3fee0433a5d"
 
 
 class ContractError(ValueError):
@@ -118,10 +120,16 @@ def validate_manager(raw: bytes) -> None:
         'readonly API_NAMESPACE="agent-api"',
         'readonly WORKER_NAMESPACE="agent-worker"',
         'readonly INPUT_MANIFEST="/etc/coding-agent/network-namespace-inputs.sha256"',
+        'readonly TOPOLOGY_MANAGER="/usr/local/libexec/coding-agent/network-topology"',
+        'readonly TOPOLOGY_CONFIG="/etc/coding-agent/network-topology.json"',
+        'readonly TOPOLOGY_STATE="${TOPOLOGY_STATE_ROOT}/state.json"',
+        f'readonly EXPECTED_TOPOLOGY_MANAGER_SHA256="{EXPECTED_TOPOLOGY_MANAGER_SHA256}"',
         '[[ "$(/usr/bin/id -u)" == "0" ]] || fail "root is required for network namespace lifecycle"',
         'resolved="$(/usr/bin/readlink --canonicalize-existing -- "${path}")"',
         '[[ -f "${resolved}" && ! -L "${resolved}" && -x "${resolved}" ]]',
+        'output="$(/usr/bin/python3 -B "${TOPOLOGY_MANAGER}" "${action}")"',
         '/usr/bin/sha256sum --check --strict --status -- "${INPUT_MANIFEST}"',
+        '    "${TOPOLOGY_CONFIG}"',
         'namespace_identity /proc/self/ns/net',
         'inventory="$(/usr/sbin/ip netns list)" || fail "cannot enumerate named network namespaces"',
         'trap cleanup_created_on_exit EXIT',
@@ -133,49 +141,107 @@ def validate_manager(raw: bytes) -> None:
         '/usr/sbin/ip netns add "${WORKER_NAMESPACE}"',
         '/usr/sbin/ip -n "${API_NAMESPACE}" link set dev lo up',
         '/usr/sbin/ip -n "${WORKER_NAMESPACE}" link set dev lo up',
-        '"egressConfigured":false',
+        '  run_topology verify-absent\n  if [[ ! -e "${NETNS_ROOT}"',
+        '  run_topology apply\n  run_topology verify\n  trap - EXIT INT TERM',
+        '      run_topology verify\n      run_topology remove\n    else\n      run_topology verify-absent',
         'start) start_namespaces ;;',
         'stop) stop_namespaces ;;',
     ))
+    if (text.count('"networkPolicyConfigured":true') != 1
+            or text.count('"networkPolicyConfigured":false') != 1
+            or text.count('"relayConfigured":false') != 2
+            or text.count('"egressConfigured":false') != 2
+            or text.count('"liveProductionAcceptance":"pending"') != 2):
+        raise ContractError("network namespace manager receipts lost their fail-closed/pending boundary")
+    forbidden_patterns = (
+        r'(?m)^[ \t]*/usr/sbin/ip(?: -n "[^"\n]+")? (?:link (?:add|delete)|(?:address|addr|route) (?:add|delete|replace))\b',
+        r'(?m)^[ \t]*/usr/sbin/nft[ \t]+(?:add|delete|insert|replace|flush)\b',
+        r'(?m)^[^#\n]*run_topology[ \t]+(?:apply|verify|verify-absent|remove)[ \t]*(?:\|\||;)[ \t]*(?:true|:)(?:[ \t]|$)',
+    )
+    if any(re.search(pattern, text) for pattern in forbidden_patterns):
+        raise ContractError("network namespace manager bypasses the hash-pinned topology helper")
     forbidden = (
-        " veth ", " bridge ", " route add", " address add", " addr add", "iptables", "nft ",
-        "masquerade", "sysctl", "systemctl", "curl ", "wget ", "sudo ", "eval ", "rm -rf",
-        "unshare ", "nsenter ", "PrivateNetwork", "enable --now", "restart ",
+        " bridge ", "iptables", "masquerade", "sysctl", "systemctl", "curl ",
+        "wget ", "sudo ", "eval ", "rm -rf", "unshare ", "nsenter ",
+        "PrivateNetwork", "enable --now", "restart ",
     )
     lowered = text.lower()
     for fragment in forbidden:
         if fragment.lower() in lowered:
-            raise ContractError("network namespace manager expanded beyond isolated loopback lifecycle")
+            raise ContractError("network namespace manager expanded beyond the reviewed lifecycle")
     if hashlib.sha256(raw).hexdigest() != EXPECTED_MANAGER_SHA256:
         raise ContractError("network namespace manager SHA-256 differs")
+
+
+def validate_topology_manager(raw: bytes) -> None:
+    text = decode_source(raw, "network topology manager")
+    require_fragments(text, "network topology manager", (
+        'STATE_DIRECTORY = Path("/run/coding-agent-network-topology")',
+        'parser.add_argument("action", choices=("apply", "verify", "verify-absent", "remove"))',
+        'failures = _rollback(runner, list(config.roles))',
+        'STATE_PATH.unlink()\n    os.rmdir(STATE_DIRECTORY)\n    verify_absent_topology(runner, config, config_sha256)',
+        '"networkPolicyConfigured": action in ("apply", "verify")',
+        '"relayConfigured": False',
+        '"egressConfigured": False',
+        '"liveProductionAcceptance": "pending"',
+    ))
+    for forbidden in ("shell=True", "os.system(", "subprocess.Popen("):
+        if forbidden in text:
+            raise ContractError("network topology manager contains an unreviewed command path")
+    if hashlib.sha256(raw).hexdigest() != EXPECTED_TOPOLOGY_MANAGER_SHA256:
+        raise ContractError("network topology manager SHA-256 differs")
 
 
 def validate_installer(raw: bytes) -> None:
     text = decode_source(raw, "network namespace lifecycle installer")
     require_fragments(text, "network namespace lifecycle installer", (
         f'EXPECTED_MANAGER_SHA256="{EXPECTED_MANAGER_SHA256}"',
+        f'EXPECTED_TOPOLOGY_MANAGER_SHA256="{EXPECTED_TOPOLOGY_MANAGER_SHA256}"',
         f'EXPECTED_SERVICE_SHA256="{EXPECTED_SERVICE_SHA256}"',
         'readonly MANAGER_TARGET="/usr/local/libexec/coding-agent/network-namespaces"',
+        'readonly TOPOLOGY_MANAGER_TARGET="/usr/local/libexec/coding-agent/network-topology"',
         'readonly INPUT_MANIFEST="/etc/coding-agent/network-namespace-inputs.sha256"',
+        'readonly TOPOLOGY_CONFIG_TARGET="/etc/coding-agent/network-topology.json"',
+        'if (( $# != 7 )); then',
+        'TOPOLOGY_CONFIG_SHA256"',
         '[[ "$(/usr/bin/id -u)" == "0" ]] || fail "root is required for first-install network namespace lifecycle admission"',
         'resolved="$(/usr/bin/readlink --canonicalize-existing -- "${path}")"',
         '[[ -f "${resolved}" && ! -L "${resolved}" && -x "${resolved}" ]]',
+        '(( ${#asset_entries[@]} == 3 ))',
+        'topology_manager_source="${asset_staging}/network-topology"',
+        '(( ${#config_entries[@]} == 3 ))',
+        'topology_config_source="${config_staging}/network-topology.json"',
+        'require_path_absent "${EXEC_DIRECTORY}" "network namespace executable directory"',
+        'require_path_absent "${TOPOLOGY_CONFIG_TARGET}" "network topology input target"',
         'trap cleanup EXIT\nservice_stage="$(/usr/bin/mktemp "${UNIT_DIRECTORY}/.coding-agent-netns-unit.XXXXXX")" || fail "cannot stage lifecycle unit"',
+        'topology_manager_stage="$(/usr/bin/mktemp "${EXEC_DIRECTORY}/.network-topology.XXXXXX")"',
+        'topology_config_stage="$(/usr/bin/mktemp "${CONFIG_ROOT}/.network-topology.XXXXXX")"',
+        '/usr/bin/install --owner=root --group=root --mode=0644 --no-target-directory -- "${topology_manager_source}" "${topology_manager_stage}"',
+        '/usr/bin/install --owner=root --group=root --mode=0600 --no-target-directory -- "${topology_config_source}" "${topology_config_stage}"',
+        '${topology_config_sha256}" "${TOPOLOGY_CONFIG_TARGET}" > "${manifest_stage}"',
         '/usr/bin/ln --no-target-directory -- "${service_stage}" "${service_target}"',
         '/usr/bin/ln --no-target-directory -- "${manager_stage}" "${MANAGER_TARGET}"',
+        '/usr/bin/ln --no-target-directory -- "${topology_manager_stage}" "${TOPOLOGY_MANAGER_TARGET}"',
+        '/usr/bin/ln --no-target-directory -- "${topology_config_stage}" "${TOPOLOGY_CONFIG_TARGET}"',
         '/usr/bin/ln --symbolic --no-target-directory -- "../${LIFECYCLE_UNIT}" "${api_requirement}"',
         '/usr/bin/ln --symbolic --no-target-directory -- "../${LIFECYCLE_UNIT}" "${worker_requirement}"',
+        'require_exact_file "${TOPOLOGY_MANAGER_TARGET}" 644 "${EXPECTED_TOPOLOGY_MANAGER_SHA256}" "installed topology manager"',
+        'require_exact_file "${TOPOLOGY_CONFIG_TARGET}" 600 "${topology_config_sha256}" "installed network topology input"',
+        '/usr/bin/sha256sum --check --strict --status -- "${INPUT_MANIFEST}"',
         '/usr/bin/systemctl daemon-reload',
         '/usr/bin/systemd-analyze verify "${service_target}"',
         'require_dependency "coding-agent-api.service" Requires "${LIFECYCLE_UNIT}"',
         'require_dependency "coding-agent-worker.service" Requires "${LIFECYCLE_UNIT}"',
         'require_dependency "coding-agent-api.service" After "${LIFECYCLE_UNIT}"',
         'require_dependency "coding-agent-worker.service" After "${LIFECYCLE_UNIT}"',
+        '"topologyManagerSha256":"%s"',
+        '"topologyConfigSha256":"%s"',
         '"unitFileState":"enabled"',
         '"bootTargetWanted":false',
         '--property=WantedBy --value "${LIFECYCLE_UNIT}"',
         '--property=RequiredBy --value "${LIFECYCLE_UNIT}"',
         '"namespaceMutation":"none"',
+        '"networkPolicyConfigured":false',
         '"egressConfigured":false',
         '"liveProductionAcceptance":"pending"',
     ))
@@ -202,12 +268,22 @@ def validate_runtime_verifier(raw: bytes) -> None:
         'fail "usage: $0 stopped | $0 started --validation-anchor"',
         'elif [[ $# == 2 && "$1" == "started" && "$2" == "--validation-anchor" ]]; then',
         '[[ "$(/usr/bin/id -u)" == "0" ]]',
-        'require_installed_file "${MANAGER}" 755 "${EXPECTED_MANAGER_SHA256}"',
-        'require_installed_file "${LIFECYCLE_UNIT}" 644 "${EXPECTED_SERVICE_SHA256}"',
+        f'readonly EXPECTED_MANAGER_SHA256="{EXPECTED_MANAGER_SHA256}"',
+        f'readonly EXPECTED_TOPOLOGY_MANAGER_SHA256="{EXPECTED_TOPOLOGY_MANAGER_SHA256}"',
+        'readonly TOPOLOGY_CONFIG="/etc/coding-agent/network-topology.json"',
+        'require_installed_file "${MANAGER}" 755 "${EXPECTED_MANAGER_SHA256}" "network namespace manager"',
+        'require_installed_file "${TOPOLOGY_MANAGER}" 644 "${EXPECTED_TOPOLOGY_MANAGER_SHA256}" "network topology manager"',
+        'require_input_manifest\nrequire_installed_file "${TOPOLOGY_CONFIG}" 600',
+        '    "${TOPOLOGY_CONFIG}"',
+        '(( ${#lines[@]} == ${#expected_paths[@]} ))',
+        '/usr/bin/sha256sum --check --strict --status -- "${INPUT_MANIFEST}"',
+        'require_installed_file "${TOPOLOGY_CONFIG}" 600 "$(sha256_file "${TOPOLOGY_CONFIG}")" "network topology input"',
+        'require_installed_file "${LIFECYCLE_UNIT}" 644 "${EXPECTED_SERVICE_SHA256}" "network namespace lifecycle unit"',
+        'output="$(/usr/bin/python3 -B "${TOPOLOGY_MANAGER}" "${action}")"',
+        '    verify)\n      expected="{\\"action\\":\\"verify\\"',
+        '    verify-absent)\n      expected="{\\"action\\":\\"verify-absent\\"',
         'mapfile -t namespaces < <(namespace_inventory)',
         '/usr/sbin/ip netns pids "${name}"',
-        '/usr/sbin/ip -n "${name}" -o link show',
-        '/usr/sbin/ip -n "${name}" route show table all',
         'namespace_identity /proc/1/ns/net',
         'require_unit_state coding-agent-network-namespaces.service active exited',
         'require_unit_state coding-agent-network-namespaces.service inactive dead',
@@ -217,20 +293,26 @@ def validate_runtime_verifier(raw: bytes) -> None:
         'require_unit_state "${VALIDATION_ANCHOR}" active exited',
         'systemctl_value "${VALIDATION_ANCHOR}" Transient',
         'systemctl_value "${VALIDATION_ANCHOR}" Upholds',
+        '  run_topology_verification verify\n  printf',
+        '  run_topology_verification verify-absent\n  printf',
         '"validationAnchor":"transient-upholds"',
         '"validationAnchorAbsent":true',
-        '"egressConfigured":false',
     ))
     if (text.count('"serviceMutation":"none"') != 2
             or text.count('"liveProductionAcceptance":"pending"') != 2
             or text.count('"lifecycleUnitFileState":"enabled"') != 2
-            or text.count('"bootTargetWanted":false') != 2):
-        raise ContractError("network namespace runtime receipts lost their relationship/non-mutation/pending boundary")
+            or text.count('"bootTargetWanted":false') != 2
+            or text.count('"relayConfigured":false') != 2
+            or text.count('"egressConfigured":false') != 2
+            or text.count('"networkPolicyConfigured":true') != 1
+            or text.count('"networkPolicyConfigured":false') != 1):
+        raise ContractError("network namespace runtime receipts lost their topology/non-mutation/pending boundary")
     forbidden = (
         "systemctl start", "systemctl stop", "systemctl restart", "systemctl enable",
         "systemctl disable", "ip netns add", "ip netns delete", "ip link add",
-        "ip route add", "iptables", "nft ", "mount ", "umount ", "rm ",
+        "ip route add", "iptables", "mount ", "umount ", "rm ",
         "curl ", "wget ", "apt-get ", "sudo ", "eval ",
+        'run_topology_verification apply', 'run_topology_verification remove',
     )
     for fragment in forbidden:
         if fragment in text:
@@ -245,6 +327,8 @@ def validate_runtime_cycle(raw: bytes) -> None:
         f'EXPECTED_VERIFIER_SHA256="{EXPECTED_RUNTIME_VERIFIER_SHA256}"',
         '(( $# == 0 )) || fail "this bounded validation cycle accepts no arguments"',
         '[[ "$(/usr/bin/id -u)" == "0" ]]',
+        'SCRIPT_PATH="$(/usr/bin/readlink -e -- "${BASH_SOURCE[0]}")" || fail "cannot resolve validation cycle path"\nreadonly SCRIPT_PATH',
+        'SCRIPT_DIRECTORY="$(/usr/bin/dirname -- "${SCRIPT_PATH}")" || fail "cannot resolve validation cycle directory"\nreadonly SCRIPT_DIRECTORY',
         'trap cleanup_on_exit EXIT',
         '/usr/bin/systemd-run \\\n  --quiet \\\n  --collect',
         '--unit="${ANCHOR}"',
@@ -263,6 +347,8 @@ def validate_runtime_cycle(raw: bytes) -> None:
         '"cleanupVerified":true',
         '"liveProductionAcceptance":"pending"',
     ))
+    if text.count('  for _ in {1..100}; do') != 2:
+        raise ContractError("runtime cycle polling loops must remain bounded and ShellCheck-clean")
     if text.count('/bin/bash "${VERIFIER}" stopped') != 2:
         raise ContractError("runtime cycle must verify both initial and final stopped states")
     if text.count('/bin/bash "${VERIFIER}" started --validation-anchor') != 1:
@@ -295,24 +381,27 @@ def validate_documentation(readme_raw: bytes, shell_lint_raw: bytes) -> None:
         raise ContractError("network namespace runtime verification command must remain documented exactly once")
     command = ("sudo bash tools/ci/install_local_network_namespace_lifecycle.sh "
                "/absolute/root-owned/netns-assets /absolute/root-owned/netns-config "
-               "<api-resolv-sha256> <api-hosts-sha256> <worker-resolv-sha256> <worker-hosts-sha256>\n")
+               "<api-resolv-sha256> <api-hosts-sha256> <worker-resolv-sha256> <worker-hosts-sha256> "
+               "<topology-config-sha256>\n")
     if readme.count(command) != 1:
         raise ContractError("network namespace first-install command must remain documented exactly once")
     normalized = re.sub(r"[ \t\n]+", " ", readme)
     for statement in (
         "installs an inert namespace lifecycle and exact Requires dependencies without enabling or starting any service",
-        "creates only isolated loopback interfaces and records egressConfigured=false",
+        "creates isolated namespaces plus exactly two reviewed filtered role links with no default route",
         "partial installation is preserved for exact operator inspection rather than overwritten or broadly cleaned",
-        "does not configure veth pairs, routes, NAT, firewall policy, SQL/model connectivity or production readiness",
+        "does not configure relays, NAT, default routes, SQL/model connectivity or production readiness",
     ):
         if normalized.count(statement) != 1:
             raise ContractError("README lost the namespace lifecycle/runtime boundary")
 
 
-def validate_contract(manager_raw: bytes, service_raw: bytes, installer_raw: bytes,
+def validate_contract(manager_raw: bytes, topology_manager_raw: bytes,
+                      service_raw: bytes, installer_raw: bytes,
                       runtime_verifier_raw: bytes, runtime_cycle_raw: bytes,
                       readme_raw: bytes, shell_lint_raw: bytes) -> None:
     validate_manager(manager_raw)
+    validate_topology_manager(topology_manager_raw)
     validate_service(service_raw)
     validate_installer(installer_raw)
     validate_runtime_verifier(runtime_verifier_raw)
@@ -323,6 +412,7 @@ def validate_contract(manager_raw: bytes, service_raw: bytes, installer_raw: byt
 def validate_repository(root: Path) -> None:
     validate_contract(
         read_bounded_regular(root / MANAGER_RELATIVE, "network namespace manager"),
+        read_bounded_regular(root / TOPOLOGY_MANAGER_RELATIVE, "network topology manager"),
         read_bounded_regular(root / SERVICE_RELATIVE, "network namespace lifecycle unit"),
         read_bounded_regular(root / INSTALLER_RELATIVE, "network namespace lifecycle installer"),
         read_bounded_regular(root / RUNTIME_VERIFIER_RELATIVE, "network namespace runtime verifier"),
