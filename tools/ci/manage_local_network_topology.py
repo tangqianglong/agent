@@ -631,13 +631,13 @@ def _runtime_state(runner: CommandRunner, config: TopologyConfig, config_sha256:
     for role in config.roles:
         definition = role.definition
         host_link = _single_link(
-            runner.json(_ip("-j", "link", "show", "dev", definition.host_interface), "host veth inventory"),
+            runner.json(_ip("-details", "-j", "link", "show", "dev", definition.host_interface), "host veth inventory"),
             definition.host_interface,
             "host veth inventory",
         )
         namespace_link = _single_link(
             runner.json(
-                _ip("-n", definition.namespace, "-j", "link", "show", "dev", definition.namespace_interface),
+                _ip("-n", definition.namespace, "-details", "-j", "link", "show", "dev", definition.namespace_interface),
                 "namespace veth inventory",
             ),
             definition.namespace_interface,

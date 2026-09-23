@@ -29,7 +29,7 @@ PRODUCTION_CONFIG_PATH = Path("src/CodingAgent.Api/appsettings.Production.json")
 VALIDATOR_COMMAND = "python -B tools/ci/validate_local_network_topology_policy.py"
 TEST_COMMAND = "python -B -m unittest tools.ci.tests.test_local_network_topology_policy -v"
 RUNTIME_TEST_COMMAND = "python -B -m unittest tools.ci.tests.test_manage_local_network_topology -v"
-EXPECTED_RUNTIME_MANAGER_SHA256 = "9f32b0b08b6c58fcd853e3548f066b8aac294cffb28a2ac284adee665f37960b"
+EXPECTED_RUNTIME_MANAGER_SHA256 = "6853dece09207403345e140ac40ce1c9dd05bdf8088880213f974daae517756c"
 
 
 class ContractError(ValueError):

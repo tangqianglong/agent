@@ -7,7 +7,7 @@ readonly ANCHOR="coding-agent-netns-validation-anchor.service"
 readonly LIFECYCLE="coding-agent-network-namespaces.service"
 readonly API="coding-agent-api.service"
 readonly WORKER="coding-agent-worker.service"
-readonly EXPECTED_VERIFIER_SHA256="ccc06df3e834bfde19d6d4860a62921d247c68c01db01e2514730aa297fd3ee4"
+readonly EXPECTED_VERIFIER_SHA256="81d9470e76963d49408d89ba51c2938176caf2845d4e7cbc572bc39bf31f3826"
 
 fail() {
   printf 'Local network namespace runtime cycle failed: %s\n' "$*" >&2

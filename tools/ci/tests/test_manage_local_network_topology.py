@@ -219,6 +219,50 @@ class LocalNetworkTopologyRuntimeTests(unittest.TestCase):
                 with self.assertRaises(self.helper.TopologyError):
                     self.helper._single_link(candidate, "ca-api-h", "host")
 
+    def test_runtime_state_requests_detailed_veth_inventory(self) -> None:
+        helper = self.helper
+        config = self.parse()
+        links = {
+            "ca-api-h": {"ifname": "ca-api-h", "ifindex": 10, "link_index": 11, "flags": ["BROADCAST", "UP"], "linkinfo": {"info_kind": "veth"}},
+            "ca-api-n": {"ifname": "ca-api-n", "ifindex": 11, "link_index": 10, "flags": ["BROADCAST", "UP"], "linkinfo": {"info_kind": "veth"}},
+            "ca-wkr-h": {"ifname": "ca-wkr-h", "ifindex": 12, "link_index": 13, "flags": ["BROADCAST", "UP"], "linkinfo": {"info_kind": "veth"}},
+            "ca-wkr-n": {"ifname": "ca-wkr-n", "ifindex": 13, "link_index": 12, "flags": ["BROADCAST", "UP"], "linkinfo": {"info_kind": "veth"}},
+        }
+
+        class RuntimeRunner:
+            def __init__(self) -> None:
+                self.calls: list[tuple[str, ...]] = []
+
+            def json(self, arguments, _label):
+                command = tuple(arguments)
+                self.calls.append(command)
+                if "link" in command:
+                    return [copy.deepcopy(links[command[-1]])]
+                if "address" in command:
+                    return []
+                raise AssertionError(f"unexpected runtime inventory command: {command}")
+
+        runner = RuntimeRunner()
+        with (
+            mock.patch.object(helper, "_require_forwarding_disabled", return_value={"ipv4": 0, "ipv6": 0}),
+            mock.patch.object(helper, "_require_exact_interface_address"),
+            mock.patch.object(helper, "_require_exact_namespace_route"),
+            mock.patch.object(helper, "_nft_ruleset_digest", return_value="d" * 64),
+        ):
+            state = helper._runtime_state(runner, config, "1" * 64)
+
+        self.assertEqual(2, len(state["roles"]))
+        link_calls = [command for command in runner.calls if "link" in command]
+        self.assertEqual(
+            [
+                helper._ip("-details", "-j", "link", "show", "dev", "ca-api-h"),
+                helper._ip("-n", "agent-api", "-details", "-j", "link", "show", "dev", "ca-api-n"),
+                helper._ip("-details", "-j", "link", "show", "dev", "ca-wkr-h"),
+                helper._ip("-n", "agent-worker", "-details", "-j", "link", "show", "dev", "ca-wkr-n"),
+            ],
+            link_calls,
+        )
+
     def test_interface_address_rejects_ipv6_or_extra_address(self) -> None:
         role = self.parse().role("api")
         valid = [{"ifname": "ca-api-h", "addr_info": [{"family": "inet", "local": "10.240.0.1", "prefixlen": 30}]}]
