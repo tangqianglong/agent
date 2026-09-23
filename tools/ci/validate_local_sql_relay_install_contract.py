@@ -24,7 +24,7 @@ WORKER_UNIT_RELATIVE = Path("deploy/local-systemd/coding-agent-worker.service")
 LIFECYCLE_UNIT_RELATIVE = Path("deploy/local-systemd/coding-agent-network-namespaces.service")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
 SHELL_LINT_RELATIVE = Path("tools/ci/lint_shell_scripts.sh")
-EXPECTED_INSTALLER_SHA256 = "6e8ae91942db34e57671a29873b1cdb668b5faa76d3dfddcf815087da27010c9"
+EXPECTED_INSTALLER_SHA256 = "20b7913f14cbc1b151bc3365fb0366540716b80ce391b00b57293ccb660567a6"
 MAX_SOURCE_BYTES = 131_072
 TEST_COMMAND = "python -B -m unittest tools.ci.tests.test_local_sql_relay_install_contract -v"
 INSTALL_COMMAND = (
@@ -34,6 +34,12 @@ INSTALL_COMMAND = (
     "/absolute/root-owned/render_local_sql_relay_units.py"
 )
 BOUNDARY = "Installation does not start, stop, restart or enable any Agent or relay unit."
+ROLLBACK_DOCUMENTATION = (
+    "A failed process-level invocation rolls back the seven admitted hard links and two role-service drop-in directories created by that invocation",
+    "The SQL-relay success receipt is synchronously written while the EXIT rollback trap and private staging identity links remain active",
+    "This SQL-relay installation process-level ordering cannot recover from SIGKILL, host power loss or a kernel crash",
+    'SQL-relay receipt records `"rollbackOnFailure":true`',
+)
 
 
 class ContractError(ValueError):
@@ -166,28 +172,70 @@ def validate_install_contract(
          '"/run/systemd/system" "/run/systemd/system.attached" '
          '"/run/systemd/generator" "/usr/local/lib/systemd/system" '
          '"/usr/lib/systemd/system" "/run/systemd/generator.late")'),
-        'refusing a pre-existing SQL relay alias or dependency link',
         'SQL relay unit name is already known to systemd',
         'require_path_absent "${unit_root}/${role_dropin_name}" "pre-existing ${role} role service drop-in directory"',
         "Requires=coding-agent-api-sql-relay.socket",
         "After=coding-agent-api-sql-relay.socket",
         "Requires=coding-agent-worker-sql-relay.socket",
         "After=coding-agent-worker-sql-relay.socket",
-        '/usr/bin/ln --no-target-directory -- "${manifest_stage}" "${PROXY_MANIFEST_TARGET}"',
-        'first installation is incomplete and remains inert',
-        '/usr/bin/systemctl daemon-reload',
+        "daemon_reload_attempted=0",
+        "install_committed=0",
+        "cleanup_install() {",
+        "create_tracked_exact_directory() {",
+        "identity=\"$(/usr/bin/stat --format='%d:%i' -- \"${path}\")\"",
+        "admit_hard_link() {",
+        '[[ -f "${target}" && ! -L "${target}" && "${target}" -ef "${source}" ]]',
+        "rollback_admitted_hard_link() {",
+        '[[ ! -f "${target}" || -L "${target}" || ! "${target}" -ef "${source}" ]]',
+        "rollback_created_directory() {",
+        "[[ \"$(/usr/bin/stat --format='%d:%i' -- \"${path}\")\" != \"${identity}\" ]]",
+        'for ((index=${#admitted_hard_link_targets[@]} - 1; index >= 0; index--)); do',
+        'for ((index=${#created_directory_paths[@]} - 1; index >= 0; index--)); do',
+        "if (( daemon_reload_attempted == 1 && rollback_failed == 0 )); then",
+        "Local SQL relay installation failed closed with incomplete automatic rollback.",
+        "trap cleanup_on_exit EXIT",
+        'create_tracked_exact_directory "${api_dropin_directory}" 755 "API SQL relay dependency drop-in directory"',
+        'create_tracked_exact_directory "${worker_dropin_directory}" 755 "Worker SQL relay dependency drop-in directory"',
+        'admit_hard_link "${manifest_stage}" "${PROXY_MANIFEST_TARGET}" "SQL relay proxy manifest"',
+        'for artifact_name in "${ARTIFACT_NAMES[@]:0:4}"; do',
+        '"${api_dropin_directory}/50-sql-relay.conf"',
+        '"${worker_dropin_directory}/50-sql-relay.conf"',
+        'daemon_reload_attempted=1\n/usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"',
         '/usr/bin/systemd-analyze --recursive-errors=yes verify',
         'require_unit_static "${unit_name}"',
         'require_unit_inactive "${unit_name}"',
         'require_dependency "coding-agent-api.service" Requires "coding-agent-api-sql-relay.socket"',
         'require_dependency "coding-agent-worker.service" Requires "coding-agent-worker-sql-relay.socket"',
         '"schema":"coding-agent-local-sql-relay-installation/v1"',
-        '"unitFileState":"static","active":false,"startStopMutation":"none"',
+        '"unitFileState":"static","active":false,"startStopMutation":"none","rollbackOnFailure":true',
         '"sqlConnectivity":"unverified","sqlTlsIdentity":"application-contract-pending","liveProductionAcceptance":"pending"',
+        "install_committed=1\ntrap - EXIT\ncleanup_install || true\ncleanup_render || true",
     )
     for fragment in required_fragments:
         if fragment not in installer:
             fail(f"SQL relay installer is missing reviewed fragment: {fragment}")
+
+    if installer.count("admit_hard_link ") != 4:
+        fail("SQL relay installer must retain four admission call sites for exactly seven hard-link targets")
+    if installer.count('create_tracked_exact_directory "') != 2:
+        fail("SQL relay installer must track exactly two invocation-created drop-in directories")
+    if installer.count("/usr/bin/systemctl daemon-reload") != 2:
+        fail("SQL relay installer must reload systemd on admission and after complete rollback")
+    ordered = (
+        "trap cleanup_on_exit EXIT",
+        'install_directory="$(/usr/bin/mktemp',
+        'create_tracked_exact_directory "${api_dropin_directory}"',
+        'admit_hard_link "${manifest_stage}" "${PROXY_MANIFEST_TARGET}"',
+        '/usr/bin/cmp --silent -- "${PROXY_MANIFEST_TARGET}" "${staging}/sql-relay-proxyd.sha256"',
+        "daemon_reload_attempted=1\n/usr/bin/systemctl daemon-reload",
+        '/usr/bin/systemd-analyze --recursive-errors=yes verify',
+        '/usr/bin/sha256sum --check --strict --status -- "${PROXY_MANIFEST_TARGET}"',
+        'printf \'{"schema":"coding-agent-local-sql-relay-installation/v1"',
+        "install_committed=1\ntrap - EXIT\ncleanup_install || true\ncleanup_render || true",
+    )
+    positions = [installer.index(fragment) for fragment in ordered]
+    if positions != sorted(positions):
+        fail("SQL relay installer transaction ordering drifted")
 
     forbidden_fragments = (
         "/usr/bin/systemctl enable",
@@ -211,6 +259,10 @@ def validate_install_contract(
     for required in (TEST_COMMAND, INSTALL_COMMAND, BOUNDARY):
         if readme.count(required) != 1:
             fail(f"SQL relay installation documentation must contain exactly one reviewed statement: {required}")
+    normalized_readme = " ".join(readme.split())
+    for required in ROLLBACK_DOCUMENTATION:
+        if normalized_readme.count(required) != 1:
+            fail(f"SQL relay installation documentation lost rollback boundary: {required}")
     if "static and inactive" not in readme:
         fail("SQL relay installation documentation must distinguish static/inactive from runtime acceptance")
 
@@ -240,6 +292,7 @@ def validate_repository(root: Path) -> dict[str, Any]:
         "firstInstallOnly": True,
         "unitFileState": "static",
         "mutation": "none",
+        "rollbackOnFailure": True,
         "installed": False,
         "sqlConnectivity": "unverified",
         "sqlTlsIdentity": "application-contract-pending",

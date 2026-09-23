@@ -4,7 +4,11 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -63,6 +67,7 @@ class LocalSqlRelayInstallContractTests(unittest.TestCase):
         self.assertEqual(5, receipt["stagedArtifacts"])
         self.assertTrue(receipt["roleDependencyDropIns"])
         self.assertEqual("static", receipt["unitFileState"])
+        self.assertTrue(receipt["rollbackOnFailure"])
         self.assertFalse(receipt["installed"])
         self.assertEqual("pending", receipt["liveProductionAcceptance"])
 
@@ -88,19 +93,152 @@ class LocalSqlRelayInstallContractTests(unittest.TestCase):
     def test_rejects_weakened_or_side_effect_expanded_installer(self) -> None:
         mutations = (
             (b'[[ "$(/usr/bin/id -u)" == "0" ]]', b"/usr/bin/true"),
-            (b'PROXY_MANIFEST_TARGET="/etc/coding-agent/sql-relay-proxyd.sha256"', b'PROXY_MANIFEST_TARGET="/tmp/proxy.sha256"'),
+            (b'PROXY_MANIFEST_TARGET="/etc/coding-agent/sql-relay-proxyd.sha256"',
+             b'PROXY_MANIFEST_TARGET="/tmp/proxy.sha256"'),
             (b'/usr/bin/cmp --silent -- "${rendered_path}" "${staging}/${artifact_name}"', b'/usr/bin/true'),
-            (b'/usr/bin/ln --no-target-directory -- "${manifest_stage}" "${PROXY_MANIFEST_TARGET}"', b'/usr/bin/cp --force "${manifest_stage}" "${PROXY_MANIFEST_TARGET}"'),
-            (b'/usr/bin/systemctl daemon-reload', b'/usr/bin/systemctl enable --now coding-agent-api-sql-relay.socket'),
+            (b'admit_hard_link "${manifest_stage}" "${PROXY_MANIFEST_TARGET}" "SQL relay proxy manifest"',
+             b'/usr/bin/cp --force "${manifest_stage}" "${PROXY_MANIFEST_TARGET}"'),
+            (b'daemon_reload_attempted=1\n/usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"',
+             b'/usr/bin/systemctl enable --now coding-agent-api-sql-relay.socket'),
+            (b'trap cleanup_on_exit EXIT\n\ninstall_directory="$(/usr/bin/mktemp',
+             b'install_directory="$(/usr/bin/mktemp'),
             (b'require_unit_static "${unit_name}"', b'/usr/bin/true'),
             (b'"active":false,"startStopMutation":"none"', b'"active":true,"startStopMutation":"start"'),
-            (b'first installation is incomplete and remains inert', b'partial installation accepted'),
+            (b'"rollbackOnFailure":true', b'"rollbackOnFailure":false'),
+            (b'"liveProductionAcceptance":"pending"', b'"liveProductionAcceptance":"passed"'),
         )
         for before, after in mutations:
             with self.subTest(before=before):
                 self.assertGreaterEqual(self.installer.count(before), 1)
                 with self.assertRaises(self.validator.ContractError):
                     self.validate(installer_raw=self.installer.replace(before, after, 1))
+
+    def test_installer_keeps_identity_bound_rollback_until_receipt_publication(self) -> None:
+        text = self.installer.decode("utf-8", errors="strict")
+        for fragment in (
+            "install_committed=0",
+            "daemon_reload_attempted=0",
+            "rollback_admitted_hard_link() {",
+            "rollback_created_directory() {",
+            "trap cleanup_on_exit EXIT",
+            '[[ ! -f "${target}" || -L "${target}" || ! "${target}" -ef "${source}" ]]',
+            "[[ \"$(/usr/bin/stat --format='%d:%i' -- \"${path}\")\" != \"${identity}\" ]]",
+            'if (( daemon_reload_attempted == 1 && rollback_failed == 0 )); then',
+            '"rollbackOnFailure":true',
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, text)
+
+        self.assertEqual(4, text.count("admit_hard_link "))
+        self.assertEqual(2, text.count('create_tracked_exact_directory "'))
+        self.assertEqual(2, text.count("/usr/bin/systemctl daemon-reload"))
+        receipt = text.index('printf \'{"schema":"coding-agent-local-sql-relay-installation/v1"')
+        commit = text.index("install_committed=1")
+        trap_disable = text.index("trap - EXIT", commit)
+        install_cleanup = text.index("cleanup_install || true", trap_disable)
+        render_cleanup = text.index("cleanup_render || true", install_cleanup)
+        post_admission_validation = text.index(
+            '/usr/bin/sha256sum --check --strict --status -- "${PROXY_MANIFEST_TARGET}"'
+        )
+        self.assertLess(post_admission_validation, receipt)
+        self.assertLess(receipt, commit)
+        self.assertLess(commit, trap_disable)
+        self.assertLess(trap_disable, install_cleanup)
+        self.assertLess(install_cleanup, render_cleanup)
+
+    def test_identity_bound_hard_link_and_directory_rollback_execute_on_temp_paths(self) -> None:
+        bash = shutil.which("bash")
+        if bash is None and os.name == "nt":
+            for candidate in (
+                Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/bin/bash.exe",
+                Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/usr/bin/bash.exe",
+            ):
+                if candidate.is_file():
+                    bash = str(candidate)
+                    break
+        if bash is None:
+            self.fail("Bash is required to execute the rollback contract")
+
+        source = self.installer.decode("utf-8", errors="strict")
+        hard_start = source.index("rollback_admitted_hard_link() {")
+        hard_end = source.index("\n}\n\nrollback_created_directory()", hard_start) + 2
+        hard_function = source[hard_start:hard_end]
+        directory_start = source.index("rollback_created_directory() {")
+        directory_end = source.index("\n}\n\ncleanup_on_exit()", directory_start) + 2
+        directory_function = source[directory_start:directory_end]
+
+        def run(command: str, **environment: str):
+            return subprocess.run(
+                [bash, "-c", command],
+                env={**os.environ, **environment},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        with tempfile.TemporaryDirectory(prefix="coding-agent-sql-relay-install-rollback-") as temporary:
+            root = Path(temporary)
+            admitted_source = root / "admitted-source"
+            admitted_target = root / "admitted-target"
+            admitted_source.write_bytes(b"reviewed-input")
+            os.link(admitted_source, admitted_target)
+            result = run(
+                hard_function + '\nrollback_admitted_hard_link "$SOURCE" "$TARGET" "test hard link"',
+                SOURCE=str(admitted_source), TARGET=str(admitted_target),
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertTrue(admitted_source.is_file())
+            self.assertFalse(admitted_target.exists())
+
+            drift_source = root / "drift-source"
+            drift_target = root / "drift-target"
+            drift_source.write_bytes(b"reviewed-input")
+            drift_target.write_bytes(b"unknown-input")
+            result = run(
+                hard_function + '\nrollback_admitted_hard_link "$SOURCE" "$TARGET" "test hard link"',
+                SOURCE=str(drift_source), TARGET=str(drift_target),
+            )
+            self.assertEqual(1, result.returncode)
+            self.assertIn("identity drift", result.stderr)
+            self.assertEqual(b"unknown-input", drift_target.read_bytes())
+
+            empty_directory = root / "empty-directory"
+            empty_directory.mkdir()
+            command = (
+                directory_function
+                + "\nIDENTITY=\"$(/usr/bin/stat --format='%d:%i' -- \"$TARGET\")\""
+                + '\nrollback_created_directory "$TARGET" "$IDENTITY" "test directory"'
+            )
+            result = run(command, TARGET=str(empty_directory))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertFalse(empty_directory.exists())
+
+            drift_directory = root / "drift-directory"
+            identity_source = root / "identity-source"
+            drift_directory.mkdir()
+            identity_source.mkdir()
+            command = (
+                directory_function
+                + "\nIDENTITY=\"$(/usr/bin/stat --format='%d:%i' -- \"$IDENTITY_SOURCE\")\""
+                + '\nrollback_created_directory "$TARGET" "$IDENTITY" "test directory"'
+            )
+            result = run(command, TARGET=str(drift_directory), IDENTITY_SOURCE=str(identity_source))
+            self.assertEqual(1, result.returncode)
+            self.assertIn("inode drift", result.stderr)
+            self.assertTrue(drift_directory.is_dir())
+
+            nonempty_directory = root / "nonempty-directory"
+            nonempty_directory.mkdir()
+            (nonempty_directory / "unknown").write_bytes(b"preserve")
+            command = (
+                directory_function
+                + "\nIDENTITY=\"$(/usr/bin/stat --format='%d:%i' -- \"$TARGET\")\""
+                + '\nrollback_created_directory "$TARGET" "$IDENTITY" "test directory"'
+            )
+            result = run(command, TARGET=str(nonempty_directory))
+            self.assertEqual(1, result.returncode)
+            self.assertIn("could not remove empty", result.stderr)
+            self.assertEqual(b"preserve", (nonempty_directory / "unknown").read_bytes())
 
     def test_rejects_policy_dependency_downgrade(self) -> None:
         value = json.loads(self.policy)
@@ -131,6 +269,7 @@ class LocalSqlRelayInstallContractTests(unittest.TestCase):
         receipt = json.loads(output.getvalue())
         self.assertEqual("passed", receipt["status"])
         self.assertFalse(receipt["installed"])
+        self.assertTrue(receipt["rollbackOnFailure"])
         self.assertEqual("unverified", receipt["sqlConnectivity"])
         self.assertEqual("application-contract-pending", receipt["sqlTlsIdentity"])
         self.assertEqual("pending", receipt["liveProductionAcceptance"])

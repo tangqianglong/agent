@@ -202,12 +202,33 @@ render_directory="$(/usr/bin/mktemp --directory /run/coding-agent-sql-relay-rend
 rendered_paths=()
 cleanup_render() {
   local rendered_path
+  local cleanup_failed=0
   for rendered_path in "${rendered_paths[@]}"; do
-    /usr/bin/rm --force -- "${rendered_path}" 2>/dev/null || true
+    if [[ ! -e "${rendered_path}" && ! -L "${rendered_path}" ]]; then
+      continue
+    fi
+    if ! /usr/bin/rm --force -- "${rendered_path}"; then
+      printf 'Local SQL relay installation could not remove render staging path %s; manual recovery is required.\n' \
+        "${rendered_path}" >&2
+      cleanup_failed=1
+    fi
   done
-  /usr/bin/rmdir -- "${render_directory}" 2>/dev/null || true
+  if [[ -n "${render_directory}" && ( -e "${render_directory}" || -L "${render_directory}" ) ]]; then
+    if ! /usr/bin/rmdir -- "${render_directory}"; then
+      printf 'Local SQL relay installation could not remove render staging directory %s; manual recovery is required.\n' \
+        "${render_directory}" >&2
+      cleanup_failed=1
+    fi
+  fi
+  return "${cleanup_failed}"
 }
-trap cleanup_render EXIT
+cleanup_render_on_exit() {
+  local exit_code=$?
+  trap - EXIT
+  cleanup_render || true
+  exit "${exit_code}"
+}
+trap cleanup_render_on_exit EXIT
 for artifact_name in "${ARTIFACT_NAMES[@]}"; do
   rendered_path="${render_directory}/${artifact_name}"
   rendered_paths+=("${rendered_path}")
@@ -277,17 +298,160 @@ for role in api worker; do
 done
 require_path_absent "${PROXY_MANIFEST_TARGET}" "SQL relay proxy manifest"
 
-install_directory="$(/usr/bin/mktemp --directory "${UNIT_DIRECTORY}/.coding-agent-sql-relay-install.XXXXXX")" \
-  || fail "cannot create private SQL relay installation staging"
+install_directory=""
 install_paths=()
+admitted_hard_link_sources=()
+admitted_hard_link_targets=()
+admitted_hard_link_labels=()
+created_directory_paths=()
+created_directory_identities=()
+created_directory_labels=()
+daemon_reload_attempted=0
+install_committed=0
+
 cleanup_install() {
   local install_path
+  local cleanup_failed=0
   for install_path in "${install_paths[@]}"; do
-    /usr/bin/rm --force -- "${install_path}" 2>/dev/null || true
+    if [[ ! -e "${install_path}" && ! -L "${install_path}" ]]; then
+      continue
+    fi
+    if ! /usr/bin/rm --force -- "${install_path}"; then
+      printf 'Local SQL relay installation could not remove install staging path %s; manual recovery is required.\n' \
+        "${install_path}" >&2
+      cleanup_failed=1
+    fi
   done
-  /usr/bin/rmdir -- "${install_directory}" 2>/dev/null || true
+  if [[ -n "${install_directory}" && ( -e "${install_directory}" || -L "${install_directory}" ) ]]; then
+    if ! /usr/bin/rmdir -- "${install_directory}"; then
+      printf 'Local SQL relay installation could not remove install staging directory %s; manual recovery is required.\n' \
+        "${install_directory}" >&2
+      cleanup_failed=1
+    fi
+  fi
+  return "${cleanup_failed}"
 }
-trap 'cleanup_install; cleanup_render' EXIT
+
+create_tracked_exact_directory() {
+  local path="$1"
+  local mode="$2"
+  local label="$3"
+  local identity
+  local index
+
+  /usr/bin/mkdir --mode="${mode}" -- "${path}" || fail "cannot create ${label}"
+  created_directory_paths+=("${path}")
+  created_directory_identities+=("")
+  created_directory_labels+=("${label}")
+  index=$((${#created_directory_paths[@]} - 1))
+  identity="$(/usr/bin/stat --format='%d:%i' -- "${path}")" || fail "cannot record ${label} identity"
+  created_directory_identities[${index}]="${identity}"
+  require_exact_directory "${path}" "${mode}" "${label}"
+}
+
+admit_hard_link() {
+  local source="$1"
+  local target="$2"
+  local label="$3"
+
+  /usr/bin/ln --no-target-directory -- "${source}" "${target}" \
+    || fail "cannot admit ${label} without replacement"
+  admitted_hard_link_sources+=("${source}")
+  admitted_hard_link_targets+=("${target}")
+  admitted_hard_link_labels+=("${label}")
+  [[ -f "${target}" && ! -L "${target}" && "${target}" -ef "${source}" ]] \
+    || fail "admitted ${label} identity drifted"
+}
+
+rollback_admitted_hard_link() {
+  local source="$1"
+  local target="$2"
+  local label="$3"
+
+  if [[ ! -e "${target}" && ! -L "${target}" ]]; then
+    return 0
+  fi
+  if [[ ! -f "${target}" || -L "${target}" || ! "${target}" -ef "${source}" ]]; then
+    printf 'Local SQL relay installation rollback refused %s identity drift; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  fi
+  if ! /usr/bin/rm --force -- "${target}"; then
+    printf 'Local SQL relay installation rollback could not remove admitted %s; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  fi
+}
+
+rollback_created_directory() {
+  local path="$1"
+  local identity="$2"
+  local label="$3"
+
+  if [[ ! -e "${path}" && ! -L "${path}" ]]; then
+    return 0
+  fi
+  if [[ ! -d "${path}" || -L "${path}" || -z "${identity}" ]]; then
+    printf 'Local SQL relay installation rollback refused %s identity drift; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  fi
+  if [[ "$(/usr/bin/stat --format='%d:%i' -- "${path}")" != "${identity}" ]]; then
+    printf 'Local SQL relay installation rollback refused %s inode drift; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  fi
+  if ! /usr/bin/rmdir -- "${path}"; then
+    printf 'Local SQL relay installation rollback could not remove empty %s; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  fi
+}
+
+cleanup_on_exit() {
+  local exit_code=$?
+  local rollback_failed=0
+  local index
+  trap - EXIT
+
+  if (( exit_code != 0 && install_committed == 0 )); then
+    for ((index=${#admitted_hard_link_targets[@]} - 1; index >= 0; index--)); do
+      rollback_admitted_hard_link \
+        "${admitted_hard_link_sources[${index}]}" \
+        "${admitted_hard_link_targets[${index}]}" \
+        "${admitted_hard_link_labels[${index}]}" || rollback_failed=1
+    done
+    if (( rollback_failed == 0 )); then
+      cleanup_install || rollback_failed=1
+    fi
+    if (( rollback_failed == 0 )); then
+      for ((index=${#created_directory_paths[@]} - 1; index >= 0; index--)); do
+        rollback_created_directory \
+          "${created_directory_paths[${index}]}" \
+          "${created_directory_identities[${index}]}" \
+          "${created_directory_labels[${index}]}" || rollback_failed=1
+      done
+    fi
+    if (( daemon_reload_attempted == 1 && rollback_failed == 0 )); then
+      if ! /usr/bin/systemctl daemon-reload; then
+        printf 'Local SQL relay installation rollback could not reload systemd; manual recovery is required.\n' >&2
+        rollback_failed=1
+      fi
+    fi
+    if (( rollback_failed == 0 )); then
+      cleanup_render || rollback_failed=1
+    fi
+  fi
+
+  if (( rollback_failed == 1 )); then
+    printf 'Local SQL relay installation failed closed with incomplete automatic rollback.\n' >&2
+  fi
+  exit "${exit_code}"
+}
+trap cleanup_on_exit EXIT
+
+install_directory="$(/usr/bin/mktemp --directory "${UNIT_DIRECTORY}/.coding-agent-sql-relay-install.XXXXXX")" \
+  || fail "cannot create private SQL relay installation staging"
 for artifact_name in "${ARTIFACT_NAMES[@]:0:4}"; do
   install_path="${install_directory}/${artifact_name}"
   install_paths+=("${install_path}")
@@ -308,12 +472,8 @@ install_paths+=("${manifest_stage}")
 
 api_dropin_directory="${UNIT_DIRECTORY}/coding-agent-api.service.d"
 worker_dropin_directory="${UNIT_DIRECTORY}/coding-agent-worker.service.d"
-/usr/bin/mkdir --mode=0755 -- "${api_dropin_directory}" \
-  || fail "cannot create API SQL relay dependency drop-in directory"
-/usr/bin/mkdir --mode=0755 -- "${worker_dropin_directory}" \
-  || fail "first installation is incomplete and remains inert"
-require_exact_directory "${api_dropin_directory}" 755 "API SQL relay dependency drop-in directory"
-require_exact_directory "${worker_dropin_directory}" 755 "Worker SQL relay dependency drop-in directory"
+create_tracked_exact_directory "${api_dropin_directory}" 755 "API SQL relay dependency drop-in directory"
+create_tracked_exact_directory "${worker_dropin_directory}" 755 "Worker SQL relay dependency drop-in directory"
 api_dropin_stage="${install_directory}/50-sql-relay-api.conf"
 worker_dropin_stage="${install_directory}/50-sql-relay-worker.conf"
 install_paths+=("${api_dropin_stage}" "${worker_dropin_stage}")
@@ -322,16 +482,21 @@ printf '[Unit]\nRequires=coding-agent-worker-sql-relay.socket\nAfter=coding-agen
 /usr/bin/chown root:root "${api_dropin_stage}" "${worker_dropin_stage}"
 /usr/bin/chmod 0644 "${api_dropin_stage}" "${worker_dropin_stage}"
 
-/usr/bin/ln --no-target-directory -- "${manifest_stage}" "${PROXY_MANIFEST_TARGET}" \
-  || fail "cannot atomically admit SQL relay proxy manifest without replacement"
+admit_hard_link "${manifest_stage}" "${PROXY_MANIFEST_TARGET}" "SQL relay proxy manifest"
 for artifact_name in "${ARTIFACT_NAMES[@]:0:4}"; do
-  /usr/bin/ln --no-target-directory -- "${install_directory}/${artifact_name}" "${UNIT_DIRECTORY}/${artifact_name}" \
-    || fail "first installation is incomplete and remains inert"
+  admit_hard_link \
+    "${install_directory}/${artifact_name}" \
+    "${UNIT_DIRECTORY}/${artifact_name}" \
+    "${artifact_name}"
 done
-/usr/bin/ln --no-target-directory -- "${api_dropin_stage}" "${api_dropin_directory}/50-sql-relay.conf" \
-  || fail "first installation is incomplete and remains inert"
-/usr/bin/ln --no-target-directory -- "${worker_dropin_stage}" "${worker_dropin_directory}/50-sql-relay.conf" \
-  || fail "first installation is incomplete and remains inert"
+admit_hard_link \
+  "${api_dropin_stage}" \
+  "${api_dropin_directory}/50-sql-relay.conf" \
+  "API SQL relay dependency drop-in"
+admit_hard_link \
+  "${worker_dropin_stage}" \
+  "${worker_dropin_directory}/50-sql-relay.conf" \
+  "Worker SQL relay dependency drop-in"
 
 for artifact_name in "${ARTIFACT_NAMES[@]:0:4}"; do
   /usr/bin/cmp --silent -- "${UNIT_DIRECTORY}/${artifact_name}" "${staging}/${artifact_name}" \
@@ -339,10 +504,8 @@ for artifact_name in "${ARTIFACT_NAMES[@]:0:4}"; do
 done
 /usr/bin/cmp --silent -- "${PROXY_MANIFEST_TARGET}" "${staging}/sql-relay-proxyd.sha256" \
   || fail "installed SQL relay proxy manifest drifted"
-cleanup_install
-cleanup_render
-trap - EXIT
 
+daemon_reload_attempted=1
 /usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"
 verify_output="$(/usr/bin/systemd-analyze --recursive-errors=yes verify \
   "${UNIT_DIRECTORY}/coding-agent-api.service" \
@@ -373,7 +536,7 @@ require_dependency "coding-agent-worker-sql-relay.service" PartOf "coding-agent-
 /usr/bin/sha256sum --check --strict --status -- "${PROXY_MANIFEST_TARGET}" \
   || fail "installed SQL relay proxy manifest does not verify"
 
-printf '{"schema":"coding-agent-local-sql-relay-installation/v1","status":"installed-inert-relays","relayInputSha256":"%s","topologySha256":"%s","apiSocketSha256":"%s","apiServiceSha256":"%s","workerSocketSha256":"%s","workerServiceSha256":"%s","proxyManifestSha256":"%s","roleDependencyDropIns":true,"unitFileState":"static","active":false,"startStopMutation":"none","sqlConnectivity":"unverified","sqlTlsIdentity":"application-contract-pending","liveProductionAcceptance":"pending"}\n' \
+printf '{"schema":"coding-agent-local-sql-relay-installation/v1","status":"installed-inert-relays","relayInputSha256":"%s","topologySha256":"%s","apiSocketSha256":"%s","apiServiceSha256":"%s","workerSocketSha256":"%s","workerServiceSha256":"%s","proxyManifestSha256":"%s","roleDependencyDropIns":true,"unitFileState":"static","active":false,"startStopMutation":"none","rollbackOnFailure":true,"sqlConnectivity":"unverified","sqlTlsIdentity":"application-contract-pending","liveProductionAcceptance":"pending"}\n' \
   "${relay_input_sha256}" \
   "${topology_sha256}" \
   "$(sha256_file "${UNIT_DIRECTORY}/coding-agent-api-sql-relay.socket")" \
@@ -381,3 +544,7 @@ printf '{"schema":"coding-agent-local-sql-relay-installation/v1","status":"insta
   "$(sha256_file "${UNIT_DIRECTORY}/coding-agent-worker-sql-relay.socket")" \
   "$(sha256_file "${UNIT_DIRECTORY}/coding-agent-worker-sql-relay.service")" \
   "$(sha256_file "${PROXY_MANIFEST_TARGET}")"
+install_committed=1
+trap - EXIT
+cleanup_install || true
+cleanup_render || true

@@ -384,9 +384,20 @@ role-service drop-in per role so starting that role later pulls in only its matc
 relay socket. It then runs `daemon-reload` and recursive `systemd-analyze verify`,
 requires all four relay units to report `UnitFileState=static`, and verifies that the
 API, Worker, lifecycle, relay sockets and relay services remain inactive.
-Installation does not start, stop, restart or enable any Agent or relay unit. A
-partial first installation emits no success receipt, remains inert and must be
-inspected precisely rather than overwritten or broadly cleaned.
+Installation does not start, stop, restart or enable any Agent or relay unit.
+
+A failed process-level invocation rolls back the seven admitted hard links and two
+role-service drop-in directories created by that invocation. Files must still share
+the private staging inode; directories must retain their recorded device/inode and
+be empty. It reverses admissions, removes staging and directories, then reloads
+systemd only after complete removal. Drift, a non-empty directory, removal failure
+or rollback reload failure fails closed, emits no receipt and preserves the
+remainder. The SQL-relay success receipt is synchronously written while the EXIT
+rollback trap and private staging identity links remain active; a stdout write
+failure triggers rollback even though partial bytes may escape. This SQL-relay
+installation process-level ordering cannot recover from SIGKILL, host power loss or
+a kernel crash. A successfully published SQL-relay receipt records
+`"rollbackOnFailure":true`; an incomplete run requires exact inspection.
 
 This installation proves only immutable admission and systemd dependency/syntax
 state. It does not prove that Windows SQL listens on TCP 1433, that either role can
