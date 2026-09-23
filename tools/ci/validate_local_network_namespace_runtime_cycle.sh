@@ -135,7 +135,7 @@ wait_load_state() {
 cleanup_on_exit() {
   local status=$?
   local cleanup_failed=0
-  trap - EXIT
+  trap - EXIT HUP INT TERM
   set +e
   /usr/bin/systemctl stop -- "${ANCHOR}" >/dev/null 2>&1
   if [[ "$(systemctl_value "${ANCHOR}" LoadState 2>/dev/null)" != "not-found" \
@@ -164,6 +164,7 @@ require_traffic_validator_source
 /bin/bash "${VERIFIER}" stopped
 
 trap cleanup_on_exit EXIT
+trap 'exit 1' HUP INT TERM
 /usr/bin/systemd-run \
   --quiet \
   --collect \
@@ -185,5 +186,5 @@ wait_state "${LIFECYCLE}" inactive dead
 /usr/bin/systemctl reset-failed -- "${ANCHOR}" >/dev/null 2>&1 || true
 wait_load_state "${ANCHOR}" not-found
 /bin/bash "${VERIFIER}" stopped
-trap - EXIT
-printf '%s\n' '{"schema":"coding-agent-local-network-namespace-runtime-cycle/v1","status":"passed","anchorUnit":"coding-agent-netns-validation-anchor.service","anchorTransient":true,"anchorRuntimeLimitSeconds":30,"trafficValidation":"passed","trafficCases":10,"allowedTrafficCases":4,"deniedTrafficCases":6,"apiWorkerMutation":"none","lifecycleStopWhenUnneededPreserved":true,"cleanupVerified":true,"liveProductionAcceptance":"pending"}'
+printf '%s\n' '{"schema":"coding-agent-local-network-namespace-runtime-cycle/v1","status":"passed","anchorUnit":"coding-agent-netns-validation-anchor.service","anchorTransient":true,"anchorRuntimeLimitSeconds":30,"trafficValidation":"passed","trafficCases":10,"allowedTrafficCases":4,"deniedTrafficCases":6,"apiWorkerMutation":"none","lifecycleStopWhenUnneededPreserved":true,"cleanupVerified":true,"rollbackOnFailure":true,"liveProductionAcceptance":"pending"}'
+trap - EXIT HUP INT TERM

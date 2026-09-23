@@ -363,6 +363,32 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
                 with self.assertRaises(self.policy.ContractError):
                     self.validate(runtime_cycle=self.runtime_cycle.replace(before, after))
 
+    def test_runtime_cycle_keeps_signal_cleanup_armed_through_receipt(self) -> None:
+        text = self.runtime_cycle.decode("utf-8", errors="strict")
+        cleanup_start = "cleanup_on_exit() {"
+        cleanup_disarm = "  trap - EXIT HUP INT TERM"
+        exit_trap = "trap cleanup_on_exit EXIT"
+        signal_trap = "trap 'exit 1' HUP INT TERM"
+        receipt = '"schema":"coding-agent-local-network-namespace-runtime-cycle/v1"'
+        rollback_receipt = '"rollbackOnFailure":true'
+        final_disarm = "\ntrap - EXIT HUP INT TERM\n"
+
+        self.assertEqual(1, text.count(cleanup_disarm))
+        self.assertEqual(1, text.count(signal_trap))
+        self.assertEqual(1, text.count(rollback_receipt))
+        self.assertEqual(1, text.count(final_disarm))
+
+        positions = (
+            text.index(cleanup_start),
+            text.index(cleanup_disarm),
+            text.index(exit_trap),
+            text.index(signal_trap),
+            text.index(receipt),
+            text.index(rollback_receipt),
+            text.index(final_disarm),
+        )
+        self.assertEqual(tuple(sorted(positions)), positions)
+
     def test_rejects_documentation_or_shell_gate_removal(self) -> None:
         lint_entries = (
             b'  "tools/ci/verify_local_network_namespace_runtime.sh"\n',

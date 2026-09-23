@@ -28,7 +28,7 @@ EXPECTED_SERVICE_SHA256 = "e5c176dcd3eae8cff905cefe01d961a2836254aab382fadbdb211
 EXPECTED_INSTALLER_SHA256 = "2bd9bc2d4eabd439c9069fdcaa8448e9efb3747db040e75ce0a53bb8a985a507"
 EXPECTED_RUNTIME_VERIFIER_SHA256 = "d9261f85e75b97d0a90d8522f65334e33f2781e775de6045e34930a071e01423"
 EXPECTED_TRAFFIC_VALIDATOR_SHA256 = "855517fa2ca8e29267171496eb82713115305c513b36e35d886db3228e1142b3"
-EXPECTED_RUNTIME_CYCLE_SHA256 = "41206c4f90f7ab52ede4920e0fcafc10850343503bd46ccc20edfd2bad4be6b7"
+EXPECTED_RUNTIME_CYCLE_SHA256 = "63b693909ff6019c3bc35a45fbff0a2779e23bd556a3a4ba25ee3de720d3434a"
 
 
 class ContractError(ValueError):
@@ -431,7 +431,8 @@ def validate_runtime_cycle(raw: bytes) -> None:
         'SCRIPT_DIRECTORY="$(/usr/bin/dirname -- "${SCRIPT_PATH}")" || fail "cannot resolve validation cycle directory"\nreadonly SCRIPT_DIRECTORY',
         'readonly TRAFFIC_VALIDATOR="${SCRIPT_DIRECTORY}/validate_local_network_topology_traffic.py"',
         'require_verifier_source\nrequire_traffic_validator_source\n[[',
-        'trap cleanup_on_exit EXIT',
+        '  trap - EXIT HUP INT TERM',
+        "trap cleanup_on_exit EXIT\ntrap 'exit 1' HUP INT TERM",
         '/usr/bin/systemd-run \\\n  --quiet \\\n  --collect',
         '--unit="${ANCHOR}"',
         '--property="Description=Coding Agent network namespace validation anchor"',
@@ -452,8 +453,22 @@ def validate_runtime_cycle(raw: bytes) -> None:
         '"deniedTrafficCases":6',
         '"apiWorkerMutation":"none"',
         '"cleanupVerified":true',
+        '"rollbackOnFailure":true',
         '"liveProductionAcceptance":"pending"',
     ))
+    cleanup_disarm = text.index('  trap - EXIT HUP INT TERM')
+    exit_trap = text.index('trap cleanup_on_exit EXIT')
+    signal_trap = text.index("trap 'exit 1' HUP INT TERM")
+    receipt = text.index('"schema":"coding-agent-local-network-namespace-runtime-cycle/v1"')
+    rollback_receipt = text.index('"rollbackOnFailure":true', receipt)
+    final_disarm = text.index('\ntrap - EXIT HUP INT TERM\n', rollback_receipt)
+    if not cleanup_disarm < exit_trap < signal_trap < receipt < rollback_receipt < final_disarm:
+        raise ContractError("runtime cycle cleanup escaped cancellation or receipt ordering")
+    if (text.count('  trap - EXIT HUP INT TERM') != 1
+            or text.count("trap 'exit 1' HUP INT TERM") != 1
+            or text.count('"rollbackOnFailure":true') != 1
+            or text.count('\ntrap - EXIT HUP INT TERM\n') != 1):
+        raise ContractError("runtime cycle cancellation cleanup must remain single and non-reentrant")
     if text.count('  for _ in {1..100}; do') != 2:
         raise ContractError("runtime cycle polling loops must remain bounded and ShellCheck-clean")
     if text.count('/bin/bash "${VERIFIER}" stopped') != 2:
@@ -508,6 +523,10 @@ def validate_documentation(readme_raw: bytes, shell_lint_raw: bytes) -> None:
         "This network-namespace installation process-level ordering cannot recover from SIGKILL, host power loss or a kernel crash",
         'network-namespace receipt records `"rollbackOnFailure":true`',
         "executes ten synthetic TCP probes across the admitted host-peer and no-route boundaries",
+        "HUP, INT and TERM are converted to a failing exit while EXIT cleanup remains armed",
+        "The success receipt is synchronously written while the runtime-cycle cleanup trap remains active",
+        'that receipt records `"rollbackOnFailure":true`',
+        "This runtime-cycle process-level cleanup cannot recover from SIGKILL, host power loss or a kernel crash",
         "does not configure relays, NAT, default routes, SQL/model connectivity or production readiness",
     ):
         if normalized.count(statement) != 1:

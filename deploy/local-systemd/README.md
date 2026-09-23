@@ -498,6 +498,13 @@ never changes persistent unit files and does not start either role. The started-
 and traffic receipts prove only the admitted veth/address/nftables lifecycle plus the
 synthetic allow/drop/no-route decisions on the inspected Guest. They do not prove real
 DNS, SQL, model, OTLP, sandbox, ingress relay, external egress or application readiness.
+During this bounded validation cycle, HUP, INT and TERM are converted to a failing exit
+while EXIT cleanup remains armed; cleanup first disarms EXIT/HUP/INT/TERM to prevent
+re-entry and then restores the anchor and lifecycle to inert state. The success receipt
+is synchronously written while the runtime-cycle cleanup trap remains active, so a
+stdout publication failure enters the same cleanup path; that receipt records
+`"rollbackOnFailure":true`. This runtime-cycle process-level cleanup cannot recover
+from SIGKILL, host power loss or a kernel crash.
 This source contract configures only the reviewed role links and namespace-local
 firewall boundary. It does not configure relays, NAT, default routes,
 SQL/model connectivity or production readiness. It does not enable,
