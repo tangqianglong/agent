@@ -174,9 +174,28 @@ class LocalBuildBudgetTests(unittest.TestCase):
         self.assertEqual('unexpected-root-entry', report['reason'])
         self.assertEqual([self.root], self.tree.scanned)
 
-    def test_loose_root_file_is_not_a_valid_role(self):
-        self.tree.add('build', 1)
-        self.assertEqual('unexpected-root-entry', self.inspect()['reason'])
+    def test_safe_root_file_is_charged_to_evidence_role(self):
+        self.tree.add('local-vm-verification.json', 17)
+        report = self.inspect()
+        self.assertEqual('continue', report['status'])
+        self.assertTrue(report['measurementComplete'])
+        self.assertEqual(17, report['observedBytes'])
+        self.assertEqual(17, report['roles']['evidence']['observedBytes'])
+        self.assertEqual(1, report['filesObserved'])
+
+    def test_root_file_shares_the_evidence_cap(self):
+        self.tree.add('evidence/build.log', self.policy.ROLE_LIMITS['evidence'] - 1)
+        self.tree.add('local-vm-verification.json', 1)
+        report = self.inspect()
+        self.assertEqual('stop', report['status'])
+        self.assertEqual('role-limit', report['reason'])
+        self.assertEqual(self.policy.ROLE_LIMITS['evidence'],
+                         report['roles']['evidence']['observedBytes'])
+
+    def test_reparse_root_file_is_rejected(self):
+        self.tree.add('local-vm-verification.json', 3,
+                      stat.FILE_ATTRIBUTE_REPARSE_POINT)
+        self.assertEqual('unavailable', self.inspect()['status'])
 
     def test_symlink_directory_is_rejected_before_traversal(self):
         self.tree.add('build', mode=stat.S_IFLNK)

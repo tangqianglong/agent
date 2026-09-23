@@ -93,11 +93,19 @@ def inspect_budget(root: Path) -> dict:
                     kind = _kind(info)
                     child_role = role
                     if role is None:
-                        if (kind != "directory" or entry.name not in ROOT_DIRECTORY_ROLES
-                                or entry.name in seen_root_entries):
+                        if kind == "file":
+                            # Canonical deployment receipts and diagnostics are
+                            # intentionally stored as regular files at this root.
+                            # Count them against the bounded evidence role rather
+                            # than silently excluding or rejecting valid evidence.
+                            child_role = "evidence"
+                        elif (kind == "directory"
+                              and entry.name in ROOT_DIRECTORY_ROLES
+                              and entry.name not in seen_root_entries):
+                            child_role = ROOT_DIRECTORY_ROLES[entry.name]
+                            seen_root_entries.add(entry.name)
+                        else:
                             raise _Unavailable("unexpected-root-entry")
-                        child_role = ROOT_DIRECTORY_ROLES[entry.name]
-                        seen_root_entries.add(entry.name)
                     if kind == "directory":
                         pending.append((directory / entry.name, child_role, depth + 1))
                         continue
