@@ -413,7 +413,7 @@ cleanup_on_exit() {
   local exit_code=$?
   local rollback_failed=0
   local index
-  trap - EXIT
+  trap - EXIT HUP INT TERM
 
   if (( exit_code != 0 && install_committed == 0 )); then
     for ((index=${#admitted_symbolic_link_targets[@]} - 1; index >= 0; index--)); do
@@ -454,6 +454,7 @@ cleanup_on_exit() {
   exit "${exit_code}"
 }
 trap cleanup_on_exit EXIT
+trap 'exit 1' HUP INT TERM
 
 create_tracked_exact_directory "${EXEC_PARENT}" 755 "local libexec root"
 create_tracked_exact_directory "${NETNS_CONFIG_ROOT}" 755 "network namespace configuration root"
@@ -561,5 +562,5 @@ require_dependency "coding-agent-worker.service" After "${LIFECYCLE_UNIT}"
 printf '{"schema":"coding-agent-local-network-namespace-installation/v1","status":"installed-inert-lifecycle","managerSha256":"%s","topologyManagerSha256":"%s","serviceSha256":"%s","apiResolvSha256":"%s","apiHostsSha256":"%s","workerResolvSha256":"%s","workerHostsSha256":"%s","topologyConfigSha256":"%s","apiRequired":true,"workerRequired":true,"unitFileState":"enabled","bootTargetWanted":false,"active":false,"namespaceMutation":"none","networkPolicyConfigured":false,"egressConfigured":false,"rollbackOnFailure":true,"liveProductionAcceptance":"pending"}\n' \
   "${EXPECTED_MANAGER_SHA256}" "${EXPECTED_TOPOLOGY_MANAGER_SHA256}" "${EXPECTED_SERVICE_SHA256}" "${api_resolv_sha256}" "${api_hosts_sha256}" "${worker_resolv_sha256}" "${worker_hosts_sha256}" "${topology_config_sha256}"
 install_committed=1
-trap - EXIT
+trap - EXIT HUP INT TERM
 cleanup_staging || true

@@ -142,8 +142,8 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
              b'/usr/bin/true'),
             (b'daemon_reload_attempted=1\n/usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"',
              b'/usr/bin/systemctl enable --now coding-agent-api.service'),
-            (b'trap cleanup_on_exit EXIT\n\ncreate_tracked_exact_directory "${EXEC_PARENT}"',
-             b'create_tracked_exact_directory "${EXEC_PARENT}"\ntrap cleanup_on_exit EXIT'),
+            (b"trap cleanup_on_exit EXIT\ntrap 'exit 1' HUP INT TERM\n\ncreate_tracked_exact_directory \"${EXEC_PARENT}\"",
+             b"create_tracked_exact_directory \"${EXEC_PARENT}\"\ntrap cleanup_on_exit EXIT\ntrap 'exit 1' HUP INT TERM"),
             (b'"rollbackOnFailure":true', b'"rollbackOnFailure":false'),
             (b'"namespaceMutation":"none"', b'"namespaceMutation":"created"'),
             (b'"liveProductionAcceptance":"pending"', b'"liveProductionAcceptance":"passed"'),
@@ -182,6 +182,29 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
         self.assertLess(receipt, commit)
         self.assertLess(commit, trap_disable)
         self.assertLess(trap_disable, staging_cleanup)
+
+    def test_installer_cancellation_keeps_rollback_armed_through_receipt(self) -> None:
+        text = self.installer.decode("utf-8", errors="strict")
+        cleanup_disarm = "  trap - EXIT HUP INT TERM"
+        exit_trap = "trap cleanup_on_exit EXIT"
+        signal_trap = "trap 'exit 1' HUP INT TERM"
+        first_mutation = 'create_tracked_exact_directory "${EXEC_PARENT}"'
+        receipt = '"schema":"coding-agent-local-network-namespace-installation/v1"'
+        commit_and_disarm = "install_committed=1\ntrap - EXIT HUP INT TERM"
+
+        self.assertEqual(1, text.count(cleanup_disarm))
+        self.assertEqual(1, text.count(signal_trap))
+        self.assertEqual(1, text.count(commit_and_disarm))
+        positions = (
+            text.index("cleanup_on_exit() {"),
+            text.index(cleanup_disarm),
+            text.index(exit_trap),
+            text.index(signal_trap),
+            text.index(first_mutation),
+            text.index(receipt),
+            text.index(commit_and_disarm),
+        )
+        self.assertEqual(tuple(sorted(positions)), positions)
 
     def test_identity_bound_hard_link_and_directory_rollback_execute_on_temp_paths(self) -> None:
         bash = shutil.which("bash")

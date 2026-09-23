@@ -25,7 +25,7 @@ SHELL_LINT_RELATIVE = Path("tools/ci/lint_shell_scripts.sh")
 EXPECTED_MANAGER_SHA256 = "93ba3e2ab8af45f54ee5dac882a5b192396754dc50c935ca771e07b8a887d1fa"
 EXPECTED_TOPOLOGY_MANAGER_SHA256 = "6853dece09207403345e140ac40ce1c9dd05bdf8088880213f974daae517756c"
 EXPECTED_SERVICE_SHA256 = "e5c176dcd3eae8cff905cefe01d961a2836254aab382fadbdb211b515343737b"
-EXPECTED_INSTALLER_SHA256 = "2bd9bc2d4eabd439c9069fdcaa8448e9efb3747db040e75ce0a53bb8a985a507"
+EXPECTED_INSTALLER_SHA256 = "6277e04201f43393a6529086ccca0473331aa50406f932de82d9290800f8e300"
 EXPECTED_RUNTIME_VERIFIER_SHA256 = "d9261f85e75b97d0a90d8522f65334e33f2781e775de6045e34930a071e01423"
 EXPECTED_TRAFFIC_VALIDATOR_SHA256 = "855517fa2ca8e29267171496eb82713115305c513b36e35d886db3228e1142b3"
 EXPECTED_RUNTIME_CYCLE_SHA256 = "63b693909ff6019c3bc35a45fbff0a2779e23bd556a3a4ba25ee3de720d3434a"
@@ -245,7 +245,8 @@ def validate_installer(raw: bytes) -> None:
         '[[ "$(/usr/bin/stat --format=\'%d:%i\' -- "${path}")" != "${identity}" ]]',
         'if (( daemon_reload_attempted == 1 && rollback_failed == 0 )); then',
         'Local network namespace lifecycle installation failed closed with incomplete automatic rollback.',
-        'trap cleanup_on_exit EXIT',
+        '  trap - EXIT HUP INT TERM',
+        "trap cleanup_on_exit EXIT\ntrap 'exit 1' HUP INT TERM",
         'create_tracked_exact_directory "${EXEC_PARENT}" 755 "local libexec root"',
         'create_tracked_exact_directory "${worker_requires}" 755 "Worker requirement directory"',
         'service_stage="$(/usr/bin/mktemp "${UNIT_DIRECTORY}/.coding-agent-netns-unit.XXXXXX")"',
@@ -281,7 +282,7 @@ def validate_installer(raw: bytes) -> None:
         '"egressConfigured":false',
         '"rollbackOnFailure":true',
         '"liveProductionAcceptance":"pending"',
-        'install_committed=1\ntrap - EXIT\ncleanup_staging',
+        'install_committed=1\ntrap - EXIT HUP INT TERM\ncleanup_staging',
     ))
     if text.count('require_unit_inert "coding-agent-api.service"') != 2:
         raise ContractError("network namespace installer lost API pre/post inert checks")
@@ -294,18 +295,22 @@ def validate_installer(raw: bytes) -> None:
     if text.count('/usr/bin/systemctl daemon-reload') != 2:
         raise ContractError("network namespace installer must reload systemd on admission and complete rollback")
     ordered = (
-        'trap cleanup_on_exit EXIT',
+        "trap cleanup_on_exit EXIT\ntrap 'exit 1' HUP INT TERM",
         'create_tracked_exact_directory "${EXEC_PARENT}"',
         'service_stage="$(/usr/bin/mktemp',
         'admit_hard_link "${service_stage}" "${service_target}" "lifecycle unit"',
         'require_exact_file "${service_target}" 644 "${EXPECTED_SERVICE_SHA256}" "installed lifecycle unit"',
         'daemon_reload_attempted=1\n/usr/bin/systemctl daemon-reload',
         'printf \'{"schema":"coding-agent-local-network-namespace-installation/v1"',
-        'install_committed=1\ntrap - EXIT\ncleanup_staging',
+        'install_committed=1\ntrap - EXIT HUP INT TERM\ncleanup_staging',
     )
     positions = [text.index(fragment) for fragment in ordered]
     if positions != sorted(positions):
         raise ContractError("network namespace installer transaction ordering drifted")
+    if (text.count('  trap - EXIT HUP INT TERM') != 1
+            or text.count("trap 'exit 1' HUP INT TERM") != 1
+            or text.count('install_committed=1\ntrap - EXIT HUP INT TERM') != 1):
+        raise ContractError("network namespace installer cancellation rollback must remain single and non-reentrant")
     forbidden = (
         "systemctl enable", "systemctl start", "systemctl restart", "systemctl stop",
         "systemctl disable", "systemctl preset", "--now", "ip netns add", "ip netns delete",
@@ -520,6 +525,8 @@ def validate_documentation(readme_raw: bytes, shell_lint_raw: bytes) -> None:
         "failed process-level invocation rolls back only hard links, dependency symlinks and directories created by that invocation",
         "The success receipt is synchronously written while the EXIT rollback trap and private staging identity links remain active",
         "stdout publication failure therefore enters the same rollback path",
+        "HUP, INT and TERM are converted to a failing exit while lifecycle rollback remains armed",
+        "Cleanup disarms EXIT/HUP/INT/TERM before lifecycle identity-bound rollback to prevent re-entry",
         "This network-namespace installation process-level ordering cannot recover from SIGKILL, host power loss or a kernel crash",
         'network-namespace receipt records `"rollbackOnFailure":true`',
         "executes ten synthetic TCP probes across the admitted host-peer and no-route boundaries",

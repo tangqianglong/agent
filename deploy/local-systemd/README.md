@@ -471,7 +471,9 @@ failure fails closed, emits no success receipt and preserves the remainder for e
 manual recovery. The success receipt is synchronously written while the EXIT rollback
 trap and private staging identity links remain active; stdout publication failure
 therefore enters the same rollback path, although a sink may already have observed a
-partial line. This network-namespace installation process-level ordering cannot
+partial line. HUP, INT and TERM are converted to a failing exit while lifecycle rollback
+remains armed. Cleanup disarms EXIT/HUP/INT/TERM before lifecycle identity-bound rollback
+to prevent re-entry. This network-namespace installation process-level ordering cannot
 recover from SIGKILL, host power loss or a kernel crash. A successfully published
 network-namespace receipt records `"rollbackOnFailure":true`; an incomplete run must
 not be retried blindly.
