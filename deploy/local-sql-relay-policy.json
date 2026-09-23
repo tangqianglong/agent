@@ -1,0 +1,85 @@
+{
+  "schema": "coding-agent-local-sql-relay-policy/v1",
+  "policyId": "hyperv-guest-role-dedicated-sql-relay",
+  "reviewedAsOf": "2026-09-23",
+  "scope": {
+    "deployment": "single-ubuntu-hyperv-guest",
+    "roles": ["api", "worker"],
+    "sourceContractOnly": true,
+    "liveProductionAcceptance": "pending"
+  },
+  "listener": {
+    "protocol": "tcp",
+    "port": 1433,
+    "addressSource": "network-topology-role-host-address",
+    "wildcardForbidden": true,
+    "socketActivation": true,
+    "acceptPerConnection": false,
+    "backlog": 64
+  },
+  "backend": {
+    "targetSource": "operator-supplied-root-owned-hash-bound-input",
+    "protocol": "tcp",
+    "port": 1433,
+    "literalIpv4Required": true,
+    "rfc1918Required": true,
+    "loopbackForbidden": true,
+    "roleSpecificTargetRequired": true
+  },
+  "proxy": {
+    "binary": "/usr/lib/systemd/systemd-socket-proxyd",
+    "binarySha256Manifest": "/etc/coding-agent/sql-relay-proxyd.sha256",
+    "binaryHashCheckRequired": true,
+    "connectionsMax": 64,
+    "exitIdleTimeSeconds": 30
+  },
+  "identity": {
+    "roleDedicatedUnits": true,
+    "dynamicUser": true,
+    "credentials": false,
+    "secretValues": false
+  },
+  "lifecycle": {
+    "networkNamespaceLifecycleRequired": true,
+    "roleServiceRequiresSocket": true,
+    "roleStopPropagatesToRelay": true,
+    "firstInstallState": "disabled-inactive",
+    "automaticEnable": false
+  },
+  "hardening": {
+    "noNewPrivileges": true,
+    "emptyCapabilitySet": true,
+    "privateDevices": true,
+    "privateTmp": true,
+    "protectSystem": "strict",
+    "protectHome": true,
+    "memoryMaxBytes": 67108864,
+    "tasksMax": 64,
+    "cpuQuotaPercent": 25
+  },
+  "transportSecurity": {
+    "tcpPassthroughOnly": true,
+    "sqlTlsAndIdentityValidation": "application-contract",
+    "relayDoesNotTerminateTls": true,
+    "relayDoesNotProveSqlAcceptance": true
+  },
+  "runtimeAcceptance": {
+    "status": "pending",
+    "requiredChecks": [
+      "installed-proxy-binary-matches-root-owned-sha256-manifest",
+      "each-listener-binds-only-its-admitted-role-host-veth-address",
+      "wildcard-and-cross-role-listeners-are-absent",
+      "connection-and-idle-bounds-are-effective",
+      "role-service-stop-removes-its-relay-listener",
+      "unconfigured-targets-fail-closed",
+      "api-and-worker-sql-identities-connect-over-application-validated-tls",
+      "restart-recovery-preserves-the-same-role-and-target-isolation"
+    ]
+  },
+  "interpretationConstraints": [
+    "This policy and renderer do not install, enable, start or stop a service.",
+    "A source pass is not SQL connectivity, SQL TLS identity or production acceptance evidence.",
+    "The relay is a bounded TCP transport only and must not inspect or terminate SQL TLS.",
+    "repository/local contract passed; live production acceptance pending"
+  ]
+}

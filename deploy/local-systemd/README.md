@@ -307,6 +307,37 @@ python -B -m unittest tools.ci.tests.test_manage_local_network_topology -v
 A pass protects the design boundary only. It neither makes the current loopback-only
 namespaces usable by the Agent nor proves DNS, SQL, model, OTLP, sandbox, ingress or
 recovery acceptance.
+
+### Role-dedicated SQL TCP relay source contract
+
+`deploy/local-sql-relay-policy.json` and
+`tools/ci/render_local_sql_relay_units.py` define the first bounded relay slice: one
+API socket/service pair and one Worker socket/service pair using the Guest's existing
+`systemd-socket-proxyd`. Each listener address is derived from that role's admitted
+network-topology role host address, while the exact RFC1918 backend and proxy binary
+SHA-256 come from a separate root-owned, hash-bound relay input. No secret is accepted.
+No wildcard listener is rendered, the two role units use independent `DynamicUser`
+identities, and the renderer fixes port 1433, backlog 64, 64 concurrent connections,
+a 30-second idle exit, memory/task/CPU bounds, no capabilities and no `[Install]`
+section. A later first-install admission must add exact role-service dependencies and
+leave all units disabled/inactive before any runtime cycle.
+
+The relay is TCP pass-through only. It neither terminates nor inspects SQL TLS and
+does not prove SQL connectivity or TLS/server/user identity. Application connection
+policy remains responsible for encrypted SQL, server-name validation and separate API,
+Worker and operator database identities. The current Windows SQL instance still has
+TCP disabled, so an inert source or systemd syntax pass cannot be reported as a live
+1433 connection.
+
+Repository-only validation is deterministic and does not write generated units:
+
+```powershell
+python -B tools/ci/validate_local_sql_relay_contract.py
+python -B -m unittest tools.ci.tests.test_local_sql_relay_contract -v
+```
+
+**repository/local contract passed; live production acceptance pending**
+
 ### Restart-safe network namespace lifecycle
 
 The API and Worker units refer to volatile `/run/netns/agent-api` and
