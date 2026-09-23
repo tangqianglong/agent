@@ -18,7 +18,7 @@ INSTALLER_RELATIVE = Path("tools/ci/install_local_systemd_units.sh")
 VERIFIER_RELATIVE = Path("tools/ci/verify_local_systemd_guest.sh")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
 SHELL_LINT_RELATIVE = Path("tools/ci/lint_shell_scripts.sh")
-EXPECTED_INSTALLER_SHA256 = "13bc97fe7b03c8159e46201994d619121cb26ec4ee5fa775c2d117b738f56104"
+EXPECTED_INSTALLER_SHA256 = "d2a8cf33361922e2559e2fbed99de31f376115cc3bbf9bd86a83e566fffeddcf"
 MAX_SOURCE_BYTES = 32_768
 MAX_README_BYTES = 48_000
 
@@ -112,7 +112,8 @@ def validate_install_contract(installer_raw: bytes, verifier_raw: bytes,
         'rollback_admitted_target "${api_admitted}" "${staged_api}" "${target_api}" "API unit"',
         "if (( daemon_reload_attempted == 1 && rollback_failed == 0 )); then",
         "if ! /usr/bin/systemctl daemon-reload; then",
-        "trap cleanup_on_exit EXIT",
+        "  trap - EXIT HUP INT TERM",
+        "trap cleanup_on_exit EXIT\ntrap 'exit 1' HUP INT TERM",
         '/usr/bin/install --owner=root --group=root --mode=0644 --no-target-directory -- "${api_unit}" "${staged_api}"',
         '/usr/bin/install --owner=root --group=root --mode=0644 --no-target-directory -- "${worker_unit}" "${staged_worker}"',
         '/usr/bin/ln --no-target-directory -- "${staged_api}" "${target_api}"',
@@ -125,7 +126,7 @@ def validate_install_contract(installer_raw: bytes, verifier_raw: bytes,
         '/usr/bin/systemctl is-enabled "${unit_name}"',
         '/usr/bin/systemctl is-active "${unit_name}"',
         "printf '{\"schema\":\"coding-agent-local-systemd-unit-installation/v1\"",
-        "install_committed=1\ntrap - EXIT\ncleanup_staging",
+        "install_committed=1\ntrap - EXIT HUP INT TERM\ncleanup_staging",
         '"enabled":false,"active":false,"daemonReloadExitCode":0,"rollbackOnFailure":true',
         '"liveProductionAcceptance":"pending"',
     )
@@ -134,7 +135,7 @@ def validate_install_contract(installer_raw: bytes, verifier_raw: bytes,
             fail("Installer lost a required fail-closed first-install step")
 
     ordered_fragments = (
-        "trap cleanup_on_exit EXIT",
+        "trap cleanup_on_exit EXIT\ntrap 'exit 1' HUP INT TERM",
         '/usr/bin/ln --no-target-directory -- "${staged_api}" "${target_api}"',
         "api_admitted=1",
         '/usr/bin/ln --no-target-directory -- "${staged_worker}" "${target_worker}"',
@@ -145,7 +146,7 @@ def validate_install_contract(installer_raw: bytes, verifier_raw: bytes,
         '/usr/bin/systemctl is-active "${unit_name}"',
         "printf '{\"schema\":\"coding-agent-local-systemd-unit-installation/v1\"",
         "install_committed=1",
-        "trap - EXIT",
+        "trap - EXIT HUP INT TERM",
         "cleanup_staging",
     )
     cursor = -1
@@ -154,6 +155,11 @@ def validate_install_contract(installer_raw: bytes, verifier_raw: bytes,
         if position < 0:
             fail("Installer transactional admission order drifted")
         cursor = position
+
+    if (installer.count("  trap - EXIT HUP INT TERM") != 1
+            or installer.count("trap 'exit 1' HUP INT TERM") != 1
+            or installer.count("install_committed=1\ntrap - EXIT HUP INT TERM") != 1):
+        fail("Installer cancellation rollback must remain single and non-reentrant")
 
     forbidden = (
         "systemctl enable", "systemctl start", "systemctl restart", "systemctl stop",
@@ -185,6 +191,8 @@ def validate_install_contract(installer_raw: bytes, verifier_raw: bytes,
         ("stdout publication failure therefore enters the same identity-bound "
          "rollback path."),
         "a downstream sink may already have observed a partial receipt line.",
+        "HUP, INT and TERM are converted to a failing exit while unit rollback remains armed.",
+        "Cleanup disarms EXIT/HUP/INT/TERM before unit identity-bound rollback to prevent re-entry.",
         "does not recover from SIGKILL, host power loss or a kernel crash.",
         "Service enablement and startup have not yet been executed on the Guest.",
     ):

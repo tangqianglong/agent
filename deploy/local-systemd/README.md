@@ -186,6 +186,8 @@ The installer writes the success receipt while the rollback trap and private sta
 identity links are still present. A stdout publication failure therefore enters the same
 identity-bound rollback path. This protects the admitted files when publication reports a
 synchronous error, but a downstream sink may already have observed a partial receipt line.
+HUP, INT and TERM are converted to a failing exit while unit rollback remains armed.
+Cleanup disarms EXIT/HUP/INT/TERM before unit identity-bound rollback to prevent re-entry.
 It does not recover from SIGKILL, host power loss or a kernel crash.
 This entrypoint has now run once on the fixed Ubuntu Guest. The retained receipts
 prove only inert unit admission: both exact fragments are loaded, disabled,

@@ -136,7 +136,7 @@ rollback_admitted_target() {
 cleanup_on_exit() {
   local exit_code=$?
   local rollback_failed=0
-  trap - EXIT
+  trap - EXIT HUP INT TERM
 
   if (( exit_code != 0 && install_committed == 0 )); then
     rollback_admitted_target "${worker_admitted}" "${staged_worker}" "${target_worker}" "Worker unit" \
@@ -158,6 +158,7 @@ cleanup_on_exit() {
   exit "${exit_code}"
 }
 trap cleanup_on_exit EXIT
+trap 'exit 1' HUP INT TERM
 
 /usr/bin/install --owner=root --group=root --mode=0644 --no-target-directory -- "${api_unit}" "${staged_api}" \
   || fail "cannot stage the API unit"
@@ -191,5 +192,5 @@ done
 printf '{"schema":"coding-agent-local-systemd-unit-installation/v1","status":"installed-frozen-units","apiUnitSha256":"%s","workerUnitSha256":"%s","enabled":false,"active":false,"daemonReloadExitCode":0,"rollbackOnFailure":true,"liveProductionAcceptance":"pending"}\n' \
   "${EXPECTED_API_SHA256}" "${EXPECTED_WORKER_SHA256}"
 install_committed=1
-trap - EXIT
+trap - EXIT HUP INT TERM
 cleanup_staging

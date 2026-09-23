@@ -93,6 +93,32 @@ class LocalSystemdInstallContractTests(unittest.TestCase):
         self.assertLess(commit, trap_disabled)
         self.assertLess(trap_disabled, cleanup)
 
+    def test_cancellation_signals_keep_unit_rollback_armed_through_receipt(self) -> None:
+        source = self.installer.decode("utf-8", errors="strict")
+        cleanup_disarm = "  trap - EXIT HUP INT TERM"
+        exit_trap = "trap cleanup_on_exit EXIT"
+        signal_trap = "trap 'exit 1' HUP INT TERM"
+        first_staging_write = (
+            '/usr/bin/install --owner=root --group=root --mode=0644 '
+            '--no-target-directory -- "${api_unit}" "${staged_api}"'
+        )
+        publication = '"schema":"coding-agent-local-systemd-unit-installation/v1"'
+        commit_and_disarm = "install_committed=1\ntrap - EXIT HUP INT TERM"
+
+        self.assertEqual(1, source.count(cleanup_disarm))
+        self.assertEqual(1, source.count(signal_trap))
+        self.assertEqual(1, source.count(commit_and_disarm))
+        positions = (
+            source.index("cleanup_on_exit() {"),
+            source.index(cleanup_disarm),
+            source.index(exit_trap),
+            source.index(signal_trap),
+            source.index(first_staging_write),
+            source.index(publication),
+            source.index(commit_and_disarm),
+        )
+        self.assertEqual(tuple(sorted(positions)), positions)
+
     def test_transactional_rollback_is_identity_bound_and_ordered(self) -> None:
         source = self.installer.decode("utf-8", errors="strict")
         unique_fragments = (
@@ -117,7 +143,7 @@ class LocalSystemdInstallContractTests(unittest.TestCase):
             'daemon_reload_attempted=1',
             '/usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"',
             "printf '{\"schema\":\"coding-agent-local-systemd-unit-installation/v1\"",
-            'install_committed=1\ntrap - EXIT\ncleanup_staging',
+            'install_committed=1\ntrap - EXIT HUP INT TERM\ncleanup_staging',
         )
         positions = [source.index(fragment) for fragment in ordered_fragments]
         self.assertEqual(sorted(positions), positions)
