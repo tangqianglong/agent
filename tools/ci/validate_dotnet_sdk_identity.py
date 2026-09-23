@@ -5,7 +5,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -89,6 +92,11 @@ FORBIDDEN_WORKFLOW_TOKENS = (
     "dotnet_msbuild_sdk_resolver_sdk_dir",
     "msbuildsdkspath",
 )
+WINDOWS_PROCESSOR_ARCHITECTURES = frozenset({"AMD64", "ARM64", "X86", "ARM"})
+WINDOWS_MACHINE_ENVIRONMENT_KEY = (
+    r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"
+)
+HOST_PROBE_TIMEOUT_SECONDS = 30
 
 
 class DuplicateJsonKey(ValueError):
@@ -406,12 +414,166 @@ def validate(repository_root: Path) -> dict[str, int | str]:
     }
 
 
+def _normalize_windows_processor_architecture(value: str | None, source: str) -> str:
+    if value is None:
+        raise ValueError(f"{source} PROCESSOR_ARCHITECTURE is unavailable")
+    normalized = value.strip().upper()
+    if normalized not in WINDOWS_PROCESSOR_ARCHITECTURES:
+        raise ValueError(f"{source} PROCESSOR_ARCHITECTURE is unsupported")
+    return normalized
+
+
+def _prepare_windows_dotnet_environment(
+    environment: dict[str, str],
+    machine_architecture: str | None,
+) -> tuple[dict[str, str], str, str]:
+    matches = [
+        (name, value)
+        for name, value in environment.items()
+        if name.casefold() == "processor_architecture"
+    ]
+    if len(matches) > 1:
+        normalized_values = {
+            _normalize_windows_processor_architecture(value, "process")
+            for _, value in matches
+        }
+        if len(normalized_values) != 1:
+            raise ValueError("process PROCESSOR_ARCHITECTURE aliases conflict")
+
+    if matches:
+        architecture = _normalize_windows_processor_architecture(matches[0][1], "process")
+        source = "process"
+    else:
+        architecture = _normalize_windows_processor_architecture(machine_architecture, "machine")
+        source = "machine"
+
+    child_environment = {
+        name: value
+        for name, value in environment.items()
+        if name.casefold() != "processor_architecture"
+    }
+    child_environment["PROCESSOR_ARCHITECTURE"] = architecture
+    return child_environment, source, architecture
+
+
+def _read_windows_machine_processor_architecture() -> str:
+    if os.name != "nt":
+        raise ValueError("the Windows dotnet host probe is only available on Windows")
+    try:
+        import winreg
+
+        access = winreg.KEY_READ
+        if hasattr(winreg, "KEY_WOW64_64KEY"):
+            access |= winreg.KEY_WOW64_64KEY
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            WINDOWS_MACHINE_ENVIRONMENT_KEY,
+            0,
+            access,
+        ) as key:
+            value, value_type = winreg.QueryValueEx(key, "PROCESSOR_ARCHITECTURE")
+        if value_type not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ) or not isinstance(value, str):
+            raise ValueError("machine PROCESSOR_ARCHITECTURE has an invalid registry type")
+        return value
+    except ValueError:
+        raise
+    except OSError as exc:
+        raise ValueError("machine PROCESSOR_ARCHITECTURE could not be read") from exc
+
+
+def _run_dotnet_probe(
+    executable: Path,
+    arguments: list[str],
+    repository_root: Path,
+    environment: dict[str, str],
+) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            [str(executable), *arguments],
+            cwd=repository_root,
+            env=environment,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=HOST_PROBE_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise ValueError("dotnet host probe could not complete") from exc
+
+
+def probe_windows_host_dotnet(
+    repository_root: Path,
+    *,
+    environment: dict[str, str] | None = None,
+    machine_architecture: str | None = None,
+    dotnet_executable: Path | None = None,
+) -> dict[str, str]:
+    if os.name != "nt":
+        raise ValueError("the Windows dotnet host probe is only available on Windows")
+    root = repository_root.resolve(strict=True)
+    if not root.is_dir() or root.is_symlink():
+        raise ValueError("repository root must be a physical directory")
+
+    current_environment = dict(os.environ if environment is None else environment)
+    has_process_architecture = any(
+        name.casefold() == "processor_architecture" for name in current_environment
+    )
+    machine_value = machine_architecture
+    if not has_process_architecture and machine_value is None:
+        machine_value = _read_windows_machine_processor_architecture()
+    child_environment, source, architecture = _prepare_windows_dotnet_environment(
+        current_environment,
+        machine_value,
+    )
+
+    if dotnet_executable is None:
+        located = shutil.which("dotnet", path=child_environment.get("PATH"))
+        if located is None:
+            raise ValueError("dotnet host is unavailable on PATH")
+        dotnet_executable = Path(located)
+    try:
+        executable = dotnet_executable.resolve(strict=True)
+    except OSError as exc:
+        raise ValueError("dotnet host could not be resolved") from exc
+    if not executable.is_file() or executable.is_symlink():
+        raise ValueError("dotnet host must resolve to a physical file")
+
+    version = _run_dotnet_probe(executable, ["--version"], root, child_environment)
+    if version.returncode != 0 or version.stderr or version.stdout.strip() != EXPECTED_SDK_VERSION:
+        raise ValueError("dotnet host did not select the repository-pinned SDK")
+    information = _run_dotnet_probe(executable, ["--info"], root, child_environment)
+    if information.returncode != 0 or information.stderr:
+        raise ValueError("dotnet --info failed under the effective Windows child environment")
+    return {
+        "sdkVersion": EXPECTED_SDK_VERSION,
+        "processorArchitecture": architecture,
+        "processorArchitectureSource": source,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("repository_root", nargs="?", default=".")
+    parser.add_argument(
+        "--probe-windows-host",
+        action="store_true",
+        help=(
+            "run bounded dotnet --version/--info probes in a child environment; when the "
+            "process variable is absent, recover only PROCESSOR_ARCHITECTURE from HKLM"
+        ),
+    )
     args = parser.parse_args(argv)
     try:
         result = validate(Path(args.repository_root))
+        host_probe = (
+            probe_windows_host_dotnet(Path(args.repository_root))
+            if args.probe_windows_host
+            else None
+        )
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
@@ -423,6 +585,13 @@ def main(argv: list[str] | None = None) -> int:
         f"base images={result['baseImages']}, offline build RUNs={result['offlineBuildRuns']}, "
         f"setup-dotnet steps={result['setupDotnetSteps']}."
     )
+    if host_probe is not None:
+        print(
+            "Validated bounded Windows dotnet host execution: "
+            f"version={host_probe['sdkVersion']}, "
+            f"processor architecture={host_probe['processorArchitecture']}, "
+            f"source={host_probe['processorArchitectureSource']}."
+        )
     return 0
 
 

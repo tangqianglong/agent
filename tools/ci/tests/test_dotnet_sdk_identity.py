@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 MODULE_PATH = REPOSITORY_ROOT / "tools" / "ci" / "validate_dotnet_sdk_identity.py"
@@ -54,6 +57,78 @@ class DotnetSdkIdentityTests(unittest.TestCase):
         self.assertEqual(8, result["baseImages"])
         self.assertEqual(7, result["offlineBuildRuns"])
         self.assertEqual(6, result["setupDotnetSteps"])
+
+    def test_windows_child_environment_preserves_valid_process_architecture(self) -> None:
+        environment, source, architecture = validator._prepare_windows_dotnet_environment(
+            {"Path": r"C:\Program Files\dotnet", "processor_architecture": "amd64"},
+            "ARM64",
+        )
+
+        self.assertEqual("process", source)
+        self.assertEqual("AMD64", architecture)
+        self.assertEqual("AMD64", environment["PROCESSOR_ARCHITECTURE"])
+        self.assertNotIn("processor_architecture", environment)
+        self.assertEqual(r"C:\Program Files\dotnet", environment["Path"])
+
+    @unittest.skipUnless(os.name == "nt", "Windows-only dotnet host probe")
+    def test_windows_probe_does_not_read_machine_value_when_process_value_is_valid(self) -> None:
+        completed = [
+            subprocess.CompletedProcess([str(MODULE_PATH), "--version"], 0, "10.0.400\n", ""),
+            subprocess.CompletedProcess([str(MODULE_PATH), "--info"], 0, ".NET SDK information\n", ""),
+        ]
+        with (
+            mock.patch.object(
+                validator,
+                "_read_windows_machine_processor_architecture",
+                side_effect=AssertionError("machine scope must not be read"),
+            ),
+            mock.patch.object(validator, "_run_dotnet_probe", side_effect=completed),
+        ):
+            result = validator.probe_windows_host_dotnet(
+                REPOSITORY_ROOT,
+                environment={"PATH": os.environ.get("PATH", ""), "PROCESSOR_ARCHITECTURE": "AMD64"},
+                dotnet_executable=MODULE_PATH,
+            )
+
+        self.assertEqual("10.0.400", result["sdkVersion"])
+        self.assertEqual("AMD64", result["processorArchitecture"])
+        self.assertEqual("process", result["processorArchitectureSource"])
+
+    def test_windows_child_environment_recovers_missing_process_architecture(self) -> None:
+        environment, source, architecture = validator._prepare_windows_dotnet_environment(
+            {"PATH": r"C:\Program Files\dotnet"},
+            "AMD64",
+        )
+
+        self.assertEqual("machine", source)
+        self.assertEqual("AMD64", architecture)
+        self.assertEqual("AMD64", environment["PROCESSOR_ARCHITECTURE"])
+
+    def test_windows_child_environment_rejects_missing_machine_architecture(self) -> None:
+        with self.assertRaisesRegex(ValueError, "machine PROCESSOR_ARCHITECTURE is unavailable"):
+            validator._prepare_windows_dotnet_environment({"PATH": "safe"}, None)
+
+    def test_windows_child_environment_rejects_unsupported_architecture(self) -> None:
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            validator._prepare_windows_dotnet_environment(
+                {"PROCESSOR_ARCHITECTURE": "private-value"},
+                "AMD64",
+            )
+
+    def test_windows_child_environment_rejects_conflicting_aliases(self) -> None:
+        with self.assertRaisesRegex(ValueError, "aliases conflict"):
+            validator._prepare_windows_dotnet_environment(
+                {"PROCESSOR_ARCHITECTURE": "AMD64", "processor_architecture": "ARM64"},
+                "AMD64",
+            )
+
+    @unittest.skipUnless(os.name == "nt", "Windows-only dotnet host probe")
+    def test_current_windows_host_dotnet_probe_passes(self) -> None:
+        result = validator.probe_windows_host_dotnet(REPOSITORY_ROOT)
+
+        self.assertEqual("10.0.400", result["sdkVersion"])
+        self.assertIn(result["processorArchitecture"], validator.WINDOWS_PROCESSOR_ARCHITECTURES)
+        self.assertIn(result["processorArchitectureSource"], {"process", "machine"})
 
     def test_rejects_previous_sdk_servicing_version(self) -> None:
         self.assertNotEqual("10.0.302", validator.EXPECTED_SDK_VERSION)
