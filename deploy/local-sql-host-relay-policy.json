@@ -1,0 +1,128 @@
+{
+  "schema": "coding-agent-local-sql-host-relay-policy/v1",
+  "policyId": "windows-default-switch-loopback-sql-relay",
+  "reviewedAsOf": "2026-09-23",
+  "scope": {
+    "deployment": "single-ubuntu-hyperv-guest",
+    "sourceContractOnly": true,
+    "sharedSqlMutationPerformed": false,
+    "firewallMutationPerformed": false,
+    "serviceMutationPerformed": false,
+    "liveProductionAcceptance": "pending"
+  },
+  "sqlEndpoint": {
+    "instanceName": "MSSQLSERVER",
+    "instanceId": "MSSQL16.MSSQLSERVER",
+    "protocol": "tcp",
+    "address": "127.0.0.1",
+    "port": 1433,
+    "listenOnAllIPs": false,
+    "dynamicPortsForbidden": true,
+    "onlyLoopbackIpEntryEnabled": true,
+    "configurationProvider": "sql-server-configuration-manager-or-wmi",
+    "directRegistryWriteForbidden": true,
+    "restartBoundary": "separate-explicit-approval",
+    "serverCertificateIdentity": "application-contract-pending"
+  },
+  "hostRelay": {
+    "provider": "netsh-interface-portproxy-v4tov4",
+    "listenAddressSource": "default-switch-preferred-ipv4-exact-runtime-input",
+    "listenPort": 1433,
+    "connectAddress": "127.0.0.1",
+    "connectPort": 1433,
+    "protocol": "tcp",
+    "wildcardForbidden": true,
+    "unrelatedRulesPreserved": true,
+    "ipHelperService": {
+      "name": "iphlpsvc",
+      "requiredState": "Running",
+      "requiredStartMode": "Auto"
+    }
+  },
+  "firewall": {
+    "provider": "NetSecurity",
+    "ruleName": "CodingAgent.LocalSqlRelay.DefaultSwitch.1433",
+    "displayName": "Coding Agent local SQL relay (Default Switch TCP 1433)",
+    "group": "Coding Agent Local Runtime",
+    "direction": "Inbound",
+    "action": "Allow",
+    "enabled": true,
+    "profile": "Any",
+    "interfaceAlias": "vEthernet (Default Switch)",
+    "protocol": "TCP",
+    "localAddressSource": "same-as-host-relay-listen-address",
+    "localPort": 1433,
+    "remoteAddressSource": "exact-guest-ipv4-runtime-input",
+    "remotePrefixLength": 32,
+    "remotePort": "Any",
+    "program": "Any",
+    "service": "Any",
+    "edgeTraversal": "Block",
+    "looseSourceMapping": false,
+    "localOnlyMapping": false
+  },
+  "admission": {
+    "hostAndGuestAddressesMustBeCanonicalRfc1918Ipv4": true,
+    "guestMustBelongToObservedDefaultSwitchPrefix": true,
+    "guestMustDifferFromHostNetworkAndBroadcast": true,
+    "sqlLoopbackListenerMustBeOwnedByExactInstanceServicePid": true,
+    "nonLoopbackSql1433ListenersForbidden": true,
+    "wildcardSql1433ListenersForbidden": true,
+    "hostRelayListenerMayExistOnlyWithExactPortproxyRule": true,
+    "conflictingPortproxyRuleForbidden": true,
+    "duplicateFirewallRuleForbidden": true,
+    "firewallDriftForbidden": true,
+    "unclassifiedObservationStopsWithoutFallback": true
+  },
+  "reconciliation": {
+    "absentState": "reviewable-create-plan",
+    "exactState": "already-converged-no-mutation",
+    "partialState": "failed-stopped-no-automatic-repair",
+    "driftedState": "failed-stopped-no-automatic-repair",
+    "fallbackAllowed": false
+  },
+  "applySequence": [
+    "revalidate-read-only-admission",
+    "create-exact-firewall-rule",
+    "add-exact-v4tov4-portproxy-rule",
+    "verify-exact-firewall-and-portproxy-state",
+    "verify-loopback-and-host-relay-listeners",
+    "verify-guest-source-deny-and-allow-boundary"
+  ],
+  "rollbackSequence": [
+    "disable-or-remove-exact-firewall-rule-first",
+    "delete-exact-v4tov4-portproxy-rule",
+    "verify-relay-listener-absent",
+    "preserve-unrelated-firewall-and-portproxy-rules",
+    "do-not-change-sql-listener-without-separate-approval"
+  ],
+  "transportSecurity": {
+    "tcpPassthroughOnly": true,
+    "relayDoesNotTerminateTls": true,
+    "applicationMustRequireEncryptedSqlTransport": true,
+    "applicationMustValidateSqlServerIdentity": true,
+    "trustServerCertificateForbidden": true,
+    "relayDoesNotProveSqlConnectivityOrIdentity": true
+  },
+  "runtimeAcceptance": {
+    "status": "pending",
+    "requiredChecks": [
+      "shared-sql-change-approved-applied-and-independently-verified",
+      "sql-listens-only-on-127.0.0.1-1433",
+      "portproxy-listens-only-on-observed-default-switch-address-1433",
+      "firewall-allows-only-the-exact-observed-guest-ipv4-32",
+      "non-guest-source-is-denied",
+      "api-and-worker-use-distinct-application-sql-identities",
+      "application-validates-encrypted-sql-server-identity",
+      "host-and-guest-restart-reconciliation-preserves-exact-state",
+      "rollback-removes-only-owned-relay-and-firewall-state"
+    ]
+  },
+  "interpretationConstraints": [
+    "This source policy does not change SQL Server, firewall, portproxy or service state.",
+    "The shared SQL restart remains a separately controlled high-risk boundary.",
+    "A source pass is not SQL connectivity, SQL TLS identity or production acceptance evidence.",
+    "No wildcard listener, subnet-wide firewall allow rule or automatic partial-state repair is admitted.",
+    "repository/local contract passed; live production acceptance pending"
+  ]
+}
