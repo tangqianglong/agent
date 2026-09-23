@@ -159,8 +159,8 @@ and security exit status and the threshold; it
 does not install, enable, start, stop or query an Agent service, access credentials,
 use the network or write an evidence file. The script's static contract and inclusion
 in the mandatory ShellCheck gate are checked by the Windows source tests, but only a
-real guest execution supplies Linux/systemd evidence. Inspect effective installed
-units/drop-ins later when installation is separately approved.
+real guest execution supplies Linux/systemd evidence. Keep effective installed
+unit/drop-in evidence separate from this source-only validation.
 
 For a first installation only, the reviewed root entrypoint below re-runs that pinned
 Guest verifier and checks every systemd v255 system-unit load root. It refuses existing
@@ -178,8 +178,12 @@ sudo bash tools/ci/install_local_systemd_units.sh /absolute/root-owned/unit-stag
 A failure after the first no-replacement link can leave one or both inert unit files
 present; the script emits no success receipt, does not enable/start either role and does
 not automatically delete the partial admission. Treat that as a failed first installation
-requiring exact operator review rather than retrying with overwrite. This entrypoint has
-not yet been executed on the Guest.
+requiring exact operator review rather than retrying with overwrite.
+This entrypoint has now run once on the fixed Ubuntu Guest. The retained receipts
+prove only inert unit admission: both exact fragments are loaded, disabled,
+inactive/dead and have no effective drop-ins, while the fixed transfer/staging
+paths are absent.
+Service enablement and startup have not yet been executed on the Guest.
 
 Then, only in the approved test window, exercise
 missing namespace/credential failure, namespace inode separation, real UID/ACL and

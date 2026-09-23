@@ -140,10 +140,10 @@ def validate_install_contract(installer_raw: bytes, verifier_raw: bytes,
     for statement in (
         "never creates identities or namespaces",
         "enables, starts, stops or restarts a service",
-        "has not yet been executed on the Guest",
+        "Service enablement and startup have not yet been executed on the Guest.",
     ):
         if normalized_readme.count(statement) != 1:
-            fail("README lost the first-install execution boundary")
+            fail("README lost the inert-admission/runtime execution boundary")
 
 
 def validate_repository(root: Path) -> None:
@@ -172,7 +172,7 @@ def main(argv=None) -> int:
     except (OSError, ContractError, UnicodeError) as error:
         print(f"Local systemd INSTALL contract failed ({type(error).__name__}).", file=sys.stderr)
         return 1
-    print("Local systemd INSTALL contract passed; installation NOT executed.")
+    print("Local systemd INSTALL contract passed; static validation does not infer Guest runtime state.")
     return 0
 
 

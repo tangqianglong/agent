@@ -83,6 +83,10 @@ class LocalSystemdInstallContractTests(unittest.TestCase):
         self.assertEqual(1, self.readme.count(command))
         with self.assertRaises(self.policy.ContractError):
             self.validate(readme=self.readme.replace(command, b""))
+        boundary = b"Service enablement and startup have not yet been executed on the Guest."
+        self.assertEqual(1, self.readme.count(boundary))
+        with self.assertRaises(self.policy.ContractError):
+            self.validate(readme=self.readme.replace(boundary, b"Services were started."))
 
     def test_cli_reports_contract_only(self) -> None:
         import contextlib
@@ -90,7 +94,7 @@ class LocalSystemdInstallContractTests(unittest.TestCase):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
             self.assertEqual(0, self.policy.main([str(ROOT)]))
-        self.assertIn("installation NOT executed", output.getvalue())
+        self.assertIn("static validation does not infer Guest runtime state", output.getvalue())
 
 
 if __name__ == "__main__":
