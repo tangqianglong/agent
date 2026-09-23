@@ -107,7 +107,8 @@ internal static class TrajectoryExporter
                 var elapsedMilliseconds = CalculateElapsedMilliseconds(
                     initialJob.CreatedAt,
                     progress.Timestamp);
-                if (previousElapsedMilliseconds is not null &&
+                if (progress.Timestamp < initialJob.CreatedAt ||
+                    previousElapsedMilliseconds is not null &&
                     elapsedMilliseconds < previousElapsedMilliseconds.Value)
                 {
                     timestampRegressions++;

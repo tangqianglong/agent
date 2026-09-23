@@ -106,6 +106,34 @@ public sealed class TrajectoryExportCommandTests
     }
 
     [Fact]
+    public async Task EventTimestampBeforeJobCreation_IsIntegrityFailure()
+    {
+        using var directory = new TemporaryDirectory();
+        var storePath = System.IO.Path.Combine(directory.Path, "jobs");
+        var outputPath = System.IO.Path.Combine(directory.Path, "trajectory.json");
+        var jobId = Guid.NewGuid();
+        var earlyEvent = CreateEvent(jobId, 1, "job.completed", "done");
+        earlyEvent.Progress.Timestamp = BaseTime.AddMilliseconds(-1);
+        await SaveSnapshotAsync(storePath, CreateSnapshot(
+            jobId,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            [earlyEvent]));
+
+        var exitCode = await TrajectoryExportCommand.RunAsync(
+            BuildFileArguments(storePath, jobId, outputPath),
+            new StringWriter(),
+            new StringWriter(),
+            CancellationToken.None);
+
+        Assert.Equal(TrajectoryExportCommand.IntegrityFailureExitCode, exitCode);
+        using var document = JsonDocument.Parse(await File.ReadAllTextAsync(outputPath));
+        var integrity = document.RootElement.GetProperty("integrity");
+        Assert.Equal(1, integrity.GetProperty("timestampRegressions").GetInt32());
+        Assert.False(integrity.GetProperty("isClean").GetBoolean());
+    }
+
+    [Fact]
     public async Task MaxEvents_TruncatesExplicitlyAndCannotReturnSuccess()
     {
         using var directory = new TemporaryDirectory();
