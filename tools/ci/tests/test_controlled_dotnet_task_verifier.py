@@ -70,7 +70,7 @@ def valid_document() -> dict[str, object]:
         event(6, "Developing", "Development"),
         event(7, "Reviewing", "Review"),
         event(8, "Validating", "Validation"),
-        event(9, "Integrating", "Integration"),
+        event(9, "Integrating", "Approval", True),
         event(10, "Succeeded", "Approval", True),
     ]
     count = len(events)
@@ -203,11 +203,15 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
         def repair_status_mismatch(value):
             value["events"][5]["status"] = "Reviewing"
 
+        def approval_integration_category_mismatch(value):
+            value["events"][8]["category"] = "Integration"
+
         mutations.extend([
             no_repair_event,
             approval_before_integration,
             planning_status_mismatch,
             repair_status_mismatch,
+            approval_integration_category_mismatch,
         ])
         for mutation in mutations:
             with self.subTest(mutation=mutation.__name__):

@@ -274,7 +274,9 @@ def _lifecycle(events: list[dict[str, Any]]) -> None:
     repair = _next(events, "Development", "Developing", initial_validation)
     repair_review = _next(events, "Review", "Reviewing", repair)
     final_validation = _next(events, "Validation", "Validating", repair_review)
-    integration = _next(events, "Integration", "Integrating", final_validation)
+    # CherryPick approval-side integration is emitted as approval.* and the exporter
+    # classifies that prefix as Approval before considering the Integrating status.
+    integration = _next(events, "Approval", "Integrating", final_validation)
     approval = next((i for i in range(integration + 1, len(events)) if events[i]["category"] == "Approval" and events[i]["approved"] is True and events[i]["status"] == "Succeeded"), None)
     if approval is None:
         _fail("trajectory lacks final successful human approval after integration")
