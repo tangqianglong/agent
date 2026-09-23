@@ -1,6 +1,6 @@
 # Agent 本机生产交付计划
 
-Updated 2026-09-23; single delivery index. Branch `codex/sql-fixture-cleanup-reliability`, committed baseline through `0155fcb` (`fix bind local release writer identity`); the current owned working checkpoint closes the post-hash artifact replacement window in the local-native release custody validator while the live Ubuntu installer remains at the recorded SSH configuration page. The continuing Goal is active. Routine Agent architecture, source, tests, audits, documentation, and local commits are delegated to MAIN without command-by-command approval; reserved boundaries remain billing, formal release, user/CRM data, private keys/PFX/certificate stores, and irreversible system operations. The fixed private runtime root, pinned Ubuntu media, fixed VM and dedicated VHDX exist; Ubuntu installation is in progress at the SSH configuration page, but no guest Agent or live deployment has been accepted. Affected Release tests and current repository contracts are verified as recorded below; complete Unit/Integration, controlled live SQL/model execution, reviewed Windows OTLP identity, completed guest/provider execution, recovery drills and final user acceptance remain pending.
+Updated 2026-09-23; single delivery index. Branch `codex/sql-fixture-cleanup-reliability`, committed baseline through `88bbec6` (`fix close local release hash snapshot race`), ahead of the GitHub version-management remote by 25 commits. The continuing Goal is active. Routine Agent architecture, source, tests, audits, documentation, local commits and ordinary reversible local-deployment decisions are delegated to MAIN without command-by-command approval; reserved boundaries remain billing, formal release, user/CRM data, private keys/PFX/certificate stores and unknown-provenance deletion. The fixed Hyper-V VM is installed and booted from its dedicated VHDX; strict pinned-host-key SSH works, the guest root LV is expanded, the repository-pinned .NET SDK/runtime is installed, and the reviewed API/Worker units have passed an actual Ubuntu `systemd-analyze verify`. No Agent service, SQL identity/database, model credential/call, TLS material, sandbox daemon, live readiness/recovery drill or controlled end-to-end C#/.NET task has yet been accepted.
 
 **repository/local contract passed; live production acceptance pending**
 
@@ -425,7 +425,18 @@ $common = @('-p:ArtifactsPath=F:/kakou/artifacts/current/build', '-p:UseSharedCo
 - 最新完整预算测量为577,033,673字节，measurementComplete=true、status=continue，低于1,610,612,736停止线。`py_compile`曾生成三个明确自有`.pyc`，合计110,841字节；一次精确删除被执行层`blocked by policy`拒绝，实际删除0，不换工具或拆分绕过，后续不再运行会生成`.pyc`的编译命令。它们不是生产源码，也不阻塞继续开发；旧归档和运行根均未恢复。
 - 本节关闭“正式VM入口没有强介质接线”的源码/离线合同缺口，不代表ISO、VM、guest OS、systemd或真实Agent任务现场通过。下一主线先整合、Gate、选择性版本提交，再在保留系统边界内推进本机实际运行；不再因现场尚未执行而停止所有源码工作。repository/local contract passed; live production acceptance pending。
 
-## 3. 具体最小本地运行候选 L1（R9/R10最小组件步骤已执行，正式bootstrap已实现，现场运行设施仍未执行）
+### 2.29 固定Ubuntu guest、.NET与systemd现场验收（2026-09-23，局部LIVE-PASSED）
+
+- 固定VM身份：名称`CodingAgentLocal`，ID=`c769a838-7075-42e8-94c8-262ec8e391a0`，VHDX=F:/kakou-agent-runtime/disks/agent.vhdx，Ubuntu 24.04.5 ISO已从虚拟DVD卸载；console已显示`Ubuntu 24.04.5 LTS coding-agent-local tty1`。固定网卡MAC=`00-15-5D-00-01-00`，当前可达IPv4=`172.19.211.17`，TCP/22与SSH banner实测通过；旧邻居`172.19.223.140`的22端口不通，未被误选。
+- SSH连接固定`curve25519-sha256`与`ssh-ed25519`，之后全部使用`StrictHostKeyChecking=yes`；known_hosts及askpass/root runner在使用前校验固定hash。DPAPI bootstrap密码只在调用进程内解密并写入SSH stdin，未写明文文件、未进入参数或证据。
+- guest LVM在固定`ubuntu-vg/ubuntu-lv`上使用全部既有free extent并在线`resize2fs`：LV由11,244,929,024扩至22,489,858,048字节，未新增/扩展VHDX，未重启；扩容回执F:/kakou/artifacts/current/local-vm-root-lv-expand-20260923.stdout.txt SHA-256=`152D23D289B2FF1FAC8FEB17A37B03E821322E3165BF5DCE8477B99B53226981`。
+- 仓库`global.json`保持10.0.400/rollForward=disable。第一次固定URL下载得到的内容与旧交接摘要SHA-512不符，安装脚本以exit20停止并删除archive/staging；未放宽摘要。重新读取微软官方10.0 release metadata后使用精确SHA-512=`1033977dd837150e0814cf0c5d5b17ceb63925fda7ba2158b47258a4bd7c048cf82eac3bc1166f3146f53124a3f5fba09db1de1260d2ce96399860303b404b48`，验证5,631个tar成员、640,105,059字节展开regular-file预算后原子安装到`/opt/dotnet`。SDK=10.0.400，Microsoft.NETCore.App/Microsoft.AspNetCore.App=10.0.11，`ldd`无`not found`，最终root free=16,882,164 KiB。
+- 初始自有链接`/usr/local/bin/dotnet`与既有unit/validator固定的`/usr/bin/dotnet`不一致；已在验证目标/version/runtime后原子建立`/usr/bin/dotnet -> /opt/dotnet/dotnet`并删除旧自有链接。随后仅暂存两份unit及独立verifier，按固定SHA执行真实Ubuntu入口；receipt显示Ubuntu 24.04、x86_64、systemd 255、SDK/runtime匹配、API unit SHA-256=`c61baabb30bb64a5100805421bf65a9d71178562e54ecf7d8109174b645e246c`、Worker unit SHA-256=`bae05b431d30de4f828bbe384bb6e29ddbcbd4b733e649f5a734ad182e9c4488`、verifyExitCode=0，stderr空。guest staging/verifier在退出时已删除。
+- 此处仅将M0中的固定VM/guest、SDK身份和systemd语法现场子项从PENDING改为局部LIVE-PASSED。尚未publish/install/start API/Worker，未创建角色、namespace、完整配置、SQL、证书、sandbox或模型调用，也未完成ready、重启恢复和真实受控C#/.NET任务。因此总体结论保持：**repository/local contract passed; live production acceptance pending**。
+- 当前输出根F:/kakou/artifacts/current只读复测为12,802文件/2,258,621,618逻辑字节，已高于1,610,612,736停止线。已精确确认11个2026-09-20已闭环OTLP helper/validator构建目录共5,669文件/831,777,333字节、0 reparse point且无活动进程引用；递归删除在PowerShell进程创建前被执行策略`blocked by policy`拒绝，实际删除0。未换工具、拆分或绕过，正式evidence、shared bin/obj、NuGet cache、runtime及未闭环夹具均未触碰。在该子项解除前不向当前根新增publish/repro构建；这不暂停不生成新产物的源码、计划、只读验证及guest工作。
+- 关联回归：`python -B -m unittest tools.ci.tests.test_local_systemd_contract -v`于本轮实际执行66 passed / 0 failed / 0 skipped；`git diff --check`通过。它们与guest live receipt相互补充，但仍不代表服务启动或完整production acceptance。
+
+## 3. 具体最小本地运行候选 L1（固定VM、guest与systemd语法现场证据已完成；服务安装及真实任务仍待执行）
 
 **推荐一台本机 Linux 隔离运行虚拟机，而不是云平台/Kubernetes集群；Windows继续作为用户入口与现有SQL候选宿主。** VM内API/Worker采用分身份、分网络命名空间的systemd服务；只保留一个专用rootless沙箱Docker daemon，collector为独立服务。此为待适配核验的具体方案，不是已有一键部署脚本。虚拟机启用/创建必须另获批准，不声称原生Windows双进程已可直接上线，也不通过更换平台给历史Windows TLS问题洗绿。
 
@@ -509,15 +520,15 @@ Multiple Active Result Sets=False;Enlist=False;Persist Security Info=False;
 | 管理接口身份 | 2.18实测Default Switch对应vEthernet (Default Switch)，MAC与Hyper-V记录相同，Virtual=true，ifIndex25及非空GUID；正式修复函数非提权实测通过 | 子项已关闭，不再以未知映射/只读UAC权限暂停；旧Win32零匹配仍保留历史 |
 | 当前地址 | 11:58同一接口IPv4=172.19.208.1/20、IPv6 link-local两条；读取无修改 | 不是静态分配/跨重启稳定性或VM连通验收；不直接据此配置SQL/防火墙 |
 | Chrome及既有数据 | 保留重启前快照，重启后未访问注册表；用户/CRM未改 | 不清理或重新检查Chrome记录，不把旧快照当当前状态 |
-| 运行设施 | 私有运行根与固定Ubuntu ISO已完成现场创建、ACL/容量/摘要验证；尚无VM/VHD、guest、专库/身份/证书或真实模型任务 | 下一关键动作仅为固定VM bootstrap；当前提升启动被执行层在进程创建前明确拒绝，不以其他工具/身份绕过 |
+| 运行设施 | 固定VM `CodingAgentLocal`、专用VHDX、Ubuntu 24.04 guest、严格SSH主机密钥、扩容后的root LV及固定.NET 10.0.400/10.0.11已现场完成；两份unit已在guest通过真实`systemd-analyze verify` | 仅关闭VM/SDK/systemd语法子项；仍无Agent服务安装/启动、专库/身份、证书、模型调用或真实任务验收 |
 
 正式探针单次路径为精确NetAdapter别名加Hyper-V MAC联合校验，不保留“Win32失败就自动换工具”的fallback。0/多匹配、别名/MAC/索引/GUID不符、真实拒绝或超界均停，不选第一项、不扩查用户网卡；主调用仍受45秒截止/32KiB输出界限。加载源码不执行查询；只需核验已记录管理接口时使用正式Resolve函数、普通令牌和明确的原始观察身份，不再次索取管理员UAC或将旧证据当永久身份。
 
-**该源码子项已交付：** 第2.19节双角色service及56项源码回归已完成；第2.20节修复控制台webroot接线，同一2项真实.NET框架测试RED→GREEN及受影响62项源码回归通过。仍不是Linux systemd/完整Agent运行证据，不重复探针/静态清单。**下一单一关键交付项：** 将这些同hash服务接到获准的Linux运行设施与完整role-specific生产配置，首先运行systemd-analyze verify并验证缺namespace/credential确实失败、两namespace inode互异；随后才进行ready及受控.NET任务。当前宿主没有已验收可用的该Linux/systemd设施，未执行这些命令。所缺是第3.2的有限VM/当前运行存储及网络接线实施边界（非又一次管理网卡UAC）；提交一份精确整体差异，不把创建28GiB运行根/安装软件/证书/SQL写入捆绑进已批准2GiB源码构建根，不擅自实施或新建输出根。服务源码内已列定目录、身份、端口与资源限制，私有完整JSON、DNS/TLS和SQL状态按第3.1/3.3.1逐一接线；配置许可与真实模型/演练窗口不能靠静态56项代替。Linux环境及所需私有配置具备后预计30–60分钟首轮语法/启动归属，真实任务工时另见M2；M0整体/M2仍PENDING。
+**该源码子项及首轮guest语法子项已交付：** 第2.19节双角色service及第2.20节控制台webroot回归保持有效；第2.29节已在固定Ubuntu guest上以两份同hash unit执行真实`systemd-analyze --recursive-errors=yes verify`，返回0且无诊断。该结果仍不代表服务已安装/启动或production accepted。**下一单一关键交付项：** 使用同一候选SHA和现有受控输出根生成最小framework-dependent发布制品，完成本地原生release合同/成员树及复现构建证据；随后只把必要运行制品和已审unit传入guest，先以Frozen admission验证缺namespace/credential的fail-closed启动，再配置两namespace、角色身份和完整role-specific生产配置。SQL、证书、模型和sandbox仍按各自边界逐项接线，不以当前systemd语法绿灯替代。M0整体/M2仍PENDING。
 
-### 3.3.3 下一单一现场批次：一台本机Linux VM到真实systemd语法验收（运行根入口已实现；介质/VM现场未执行）
+### 3.3.3 固定本机Linux VM到真实systemd语法验收（已现场通过；服务运行仍待执行）
 
-**不是重复申请R13只读UAC，也不是要求选择平台。** 常规开发与同根验证由R14及用户后续全权委托持续授权；本批仍须区分已实现的运行根/VM入口与未执行的ISO、VM/VHD、guest安装。正式运行根初始化、bootstrap及强介质门禁均已有离线合同，现场证据仍必须来自实际执行，不能以源码通过替代。
+**当前事实：** 固定VM、Ubuntu安装/重启、SSH、root LV扩容、.NET安装及只读systemd语法验证均已实际完成，不再把介质/VM/guest写成未执行，也不重复申请同项UAC。常规开发与同根验证由R14及用户后续全权委托持续授权；后续必须继续区分“unit在真实guest可解析”与“服务已安装、配置、启动并完成真实任务”。
 
 **范围与预算：** 仅 F:/kakou-agent-runtime，一个Generation 2 VM `CodingAgentLocal`，4 vCPU、固定8GiB RAM、一块最大虚拟容量24GiB的动态VHDX；仅接已有Default Switch。无物理磁盘直通、宿主目录共享、新switch/NAT/端口转发/主机防火墙修改；禁止自动checkpoint、自动启动及自动保存状态，宿主关机时guest正常shutdown。安装期间guest只获取Ubuntu/.NET官方软件，不探测用户/CRM。Windows/Chrome/共享SQL/证书存储不改，宿主不自动重启。
 
@@ -585,10 +596,10 @@ Multiple Active Result Sets=False;Enlist=False;Persist Security Info=False;
 
 1. 受保护发布公钥锚定、固定cosign/验证器身份、真实签名bundle和独立验真环境尚未实施；任何私钥、PFX、证书存储或外网透明日志操作仍需单独边界处理。
 2. 当前入口验证manifest和已有候选树合同，不等于已经执行fresh locked restore、两次隔离publish、原生运行依赖/SBOM/Trivy/许可证扫描、正式包封装或不可变版本槽安装。
-3. Ubuntu安装器已在专用24GiB Agent VHDX上确认分区/格式化并开始安装；profile已配置，Ubuntu Pro已跳过，OpenSSH server与密码认证已选择。当前仍在SSH configuration页，焦点位于`Back`；尚未提交该页，guest尚未完成安装/重启，也未验证SDK/systemd、SQL/模型、Agent API/Worker或真实C#/.NET闭环。截至当前三次UAC取消都发生在提升进程启动前，未向guest送入按键；它们只影响对应宿主调用，不暂停整个Goal或仓库工作。
+3. 固定VM `CodingAgentLocal` 已从专用24GiB动态VHDX启动Ubuntu 24.04.5；安装介质已从虚拟DVD移除，当前guest地址由固定MAC在宿主邻居表和SSH实连确定为`172.19.211.17`（动态观察，不承诺跨重启静态）。OpenSSH 9.6p1主机Ed25519指纹已钉住，known_hosts SHA-256=`C85F7CB3291CFFD06A5C20069A21E5EA9BB98FD76B2F162D7DA960C4526CC3EF`。root LV已在线扩展至22,489,858,048字节；固定SDK 10.0.400及.NET/ASP.NET运行时10.0.11安装到`/opt/dotnet`并通过`/usr/bin/dotnet`暴露。两份unit的live verifier receipt为F:/kakou/artifacts/current/local-systemd-guest-verification-20260923.stdout.json，SHA-256=`81F9C633979D0A0632DC13F416522D24797C56AEFC483623833A51390B1051AF`，stderr为空；这只关闭guest SDK/systemd语法子项，API/Worker仍未安装或启动。
 4. GitHub仅作版本管理；Actions、GHCR、Azure及Kubernetes只在相应支线实际适用时单独记录，不作为本机首发通用前置，也不把历史外部失败静默改成通过。
 
-本轮对受影响的Python合同和C# writer identity选择器执行了现有Release build/test，但没有restore/publish/install/sign、没有新增输出根/源码副本/归档、没有恢复已删除归档、没有修改workflow/SDK pin/锁文件/Replay tuple，也没有访问用户/CRM数据。下一决定性步骤是完成本地提交后继续固定VM的Ubuntu安装与guest内systemd/.NET验证；真正签名和live production acceptance仍保持pending。
+本轮继续保留受影响Python合同和C# writer identity选择器的既有Release证据，并新增固定guest实际安装/验证证据：首次下载因旧记录SHA-512不匹配被fail-closed阻止且自动删除临时包；随后按微软官方10.0 release metadata固定SHA-512=`1033977dd837150e0814cf0c5d5b17ceb63925fda7ba2158b47258a4bd7c048cf82eac3bc1166f3146f53124a3f5fba09db1de1260d2ce96399860303b404b48`重跑成功。安装后root可用16,882,164 KiB，guest验证临时staging已删除。没有改`global.json`/锁文件/Replay tuple，没有恢复已删除归档，没有修改workflow，没有访问用户/CRM数据。下一决定性步骤是生成并验证同一SHA的最小本机原生发布制品，再做Frozen服务安装/启动负例；签名、SQL/模型、恢复与live production acceptance仍保持pending。
 
 ## 4. 原验收要求逐项映射（不削弱安全目标）
 
