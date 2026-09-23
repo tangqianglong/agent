@@ -208,9 +208,18 @@ IDs; exact local-files entries must then round-trip uniquely through both name a
 numeric NSS lookups, so the installer neither pins host-specific IDs nor accepts an
 ambiguous collision. It does not create network namespaces, credentials, certificates
 or service configuration, and it does not enable or start either service.
-A partial failure emits no success receipt and may leave only the exact identities
-or directories already created; do not adopt, merge, overwrite or blindly retry
-that state without exact inspection.
+A failed process-level invocation rolls back only the exact identities and empty
+directories created by that invocation, in reverse admission order. Before deleting,
+it compares captured local passwd, shadow, primary-group and group-file state, exact
+directory device/inode identity and the absence of supplementary memberships. Identity
+drift, supplementary-group drift, non-empty directories or removal failure fails
+closed, emits no success receipt and preserves the remainder for exact manual recovery.
+The prerequisite success receipt is synchronously written while the EXIT rollback trap remains
+active; failure to publish the prerequisite receipt to stdout therefore enters the same rollback path, although
+a sink may already have observed a partial line. This prerequisite-installation process-level ordering cannot
+recover from SIGKILL, host power loss or a kernel crash. A successfully published
+prerequisite receipt records `"rollbackOnFailure":true`; an incomplete run must not be retried
+blindly.
 
 The application publish has a separate first-install-only admission entrypoint. It
 accepts only a canonical `coding-agent-local-release/v1` manifest and artifact tree

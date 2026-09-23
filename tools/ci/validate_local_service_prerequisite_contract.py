@@ -19,7 +19,7 @@ API_UNIT_RELATIVE = Path("deploy/local-systemd/coding-agent-api.service")
 WORKER_UNIT_RELATIVE = Path("deploy/local-systemd/coding-agent-worker.service")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
 SHELL_LINT_RELATIVE = Path("tools/ci/lint_shell_scripts.sh")
-EXPECTED_INSTALLER_SHA256 = "d2f473c7aacd005cf8e5080817fc0a4709e5e190df37c78fe6ea854bf838ed85"
+EXPECTED_INSTALLER_SHA256 = "6e1fbdc0d159f0c82816ec750b090c5ebae0ff5628908690727edd874dcaf324"
 MAX_SOURCE_BYTES = 48_000
 
 
@@ -97,10 +97,16 @@ def validate_prerequisite_contract(
         'require_path_absent "${APP_PARENT}"',
         'require_path_absent "${CONFIG_ROOT}"',
         'require_path_absent "${STATE_ROOT}"',
+        'rollback_created_directory() {',
+        'rollback_created_user() {',
+        'rollback_created_group() {',
+        'trap cleanup_on_exit EXIT',
         '/usr/sbin/groupadd --system -- "${API_GROUP}"',
         '/usr/sbin/groupadd --system -- "${WORKER_GROUP}"',
+        '/usr/sbin/groupdel -- "${group}"',
         '/usr/sbin/useradd --system --gid "${API_GROUP}" --home-dir "${API_HOME}" --no-create-home --shell /usr/sbin/nologin --comment "Coding Agent local API" -- "${API_USER}"',
         '/usr/sbin/useradd --system --gid "${WORKER_GROUP}" --home-dir "${WORKER_HOME}" --no-create-home --shell /usr/sbin/nologin --comment "Coding Agent local Worker" -- "${WORKER_USER}"',
+        '/usr/sbin/userdel -- "${user}"',
         '/usr/bin/passwd --lock "${API_USER}" >/dev/null',
         '/usr/bin/passwd --lock "${WORKER_USER}" >/dev/null',
         '/usr/bin/mkdir --mode=0755 -- "${APP_PARENT}"',
@@ -116,7 +122,18 @@ def validate_prerequisite_contract(
         'group_by_gid="$(/usr/bin/getent group "${gid}")" || fail "numeric GID ${gid} is not resolvable"',
         '[[ "${passwd_by_name}" == "${passwd_entry}" && "${passwd_by_uid}" == "${passwd_entry}" ]]',
         '[[ "${group_by_name}" == "${group_entry}" && "${group_by_gid}" == "${group_entry}" ]]',
+        '[[ "${observed_passwd}" == "${expected_passwd}" && "${observed_shadow}" == "${expected_shadow}" ]]',
+        '[[ "${observed_groups}" == "${expected_gid}" ]]',
+        '[[ "${observed_group}" == "${expected_group}" ]]',
+        '[[ "${observed_identity}" == "${expected_identity}" ]]',
+        'rollback_created_directory "${workspace_root_admitted}" "${WORKSPACE_ROOT}" "${workspace_root_identity}" "Worker workspace root"',
+        'rollback_created_directory "${app_parent_admitted}" "${APP_PARENT}" "${app_parent_identity}" "application parent"',
+        'rollback_created_user "${worker_user_admitted}" "${WORKER_USER}" "${worker_passwd_binding}" "${worker_shadow_binding}" "${worker_gid_binding}" "Worker user"',
+        'rollback_created_user "${api_user_admitted}" "${API_USER}" "${api_passwd_binding}" "${api_shadow_binding}" "${api_gid_binding}" "API user"',
+        'rollback_created_group "${worker_group_admitted}" "${WORKER_GROUP}" "${worker_group_binding}" "Worker group"',
+        'rollback_created_group "${api_group_admitted}" "${API_GROUP}" "${api_group_binding}" "API group"',
         'require_exact_directory "${WORKSPACE_ROOT}" "${worker_uid}" "${worker_gid}" 700 "Worker workspace root"',
+        '"rollbackOnFailure":true',
         '"serviceMutation":"none"',
         '"namespaceMutation":"none"',
         '"credentialMutation":"none"',
@@ -129,6 +146,25 @@ def validate_prerequisite_contract(
     for fragment in required_fragments:
         if installer.count(fragment) != repeated_fragments.get(fragment, 1):
             fail("Prerequisite installer lost a required fail-closed step")
+
+    ordered_fragments = (
+        'trap cleanup_on_exit EXIT',
+        '/usr/sbin/groupadd --system -- "${API_GROUP}"',
+        'api_group_admitted=1',
+        '/usr/sbin/groupadd --system -- "${WORKER_GROUP}"',
+        'worker_group_admitted=1',
+        '/usr/sbin/useradd --system --gid "${API_GROUP}"',
+        'api_user_admitted=1',
+        '/usr/sbin/useradd --system --gid "${WORKER_GROUP}"',
+        'worker_user_admitted=1',
+        '/usr/bin/mkdir --mode=0755 -- "${APP_PARENT}"',
+        'app_parent_admitted=1',
+        'printf \'{"schema":"coding-agent-local-service-prerequisites/v1"',
+        'install_committed=1\ntrap - EXIT',
+    )
+    positions = [installer.find(fragment) for fragment in ordered_fragments]
+    if any(position < 0 for position in positions) or positions != sorted(positions):
+        fail("Prerequisite installer transaction ordering drifted")
 
     forbidden = (
         "systemctl enable", "systemctl start", "systemctl restart", "systemctl stop",
@@ -155,9 +191,14 @@ def validate_prerequisite_contract(
         "exact local-files entries must then round-trip uniquely through both name and numeric NSS lookups",
         "does not create network namespaces, credentials, certificates or service configuration",
         "does not enable or start either service",
+        "rolls back only the exact identities and empty directories created by that invocation",
+        "compares captured local passwd, shadow, primary-group and group-file state",
+        "Identity drift, supplementary-group drift, non-empty directories or removal failure fails closed",
+        "This prerequisite-installation process-level ordering cannot recover from SIGKILL, host power loss or a kernel crash",
+        'prerequisite receipt records `"rollbackOnFailure":true`',
     ):
         if normalized_readme.count(statement) != 1:
-            fail("README lost the prerequisite/runtime boundary")
+            fail(f"README lost the prerequisite/runtime boundary: {statement}")
 
 
 def validate_repository(root: Path) -> None:

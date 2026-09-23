@@ -19,6 +19,7 @@ from pathlib import Path
 
 MAX_UNIT_BYTES = 32768
 MAX_GUEST_VERIFIER_BYTES = 32768
+MAX_README_BYTES = 48000
 GUEST_VERIFIER_RELATIVE = Path("tools/ci/verify_local_systemd_guest.sh")
 NETWORK_LIFECYCLE_NAME = "coding-agent-network-namespaces.service"
 EXPECTED_NETWORK_LIFECYCLE_SHA256 = "e5c176dcd3eae8cff905cefe01d961a2836254aab382fadbdb211b515343737b"
@@ -278,7 +279,7 @@ def validate_repository(root: Path) -> None:
         units["api"],
         units["worker"],
         read_bounded_regular(root / "tools/ci/lint_shell_scripts.sh", MAX_GUEST_VERIFIER_BYTES, "shell lint"),
-        read_bounded_regular(assets / "README.md", MAX_GUEST_VERIFIER_BYTES, "local systemd README"),
+        read_bounded_regular(assets / "README.md", MAX_README_BYTES, "local systemd README"),
     )
     project = ET.parse(root / "src/CodingAgent.Api/CodingAgent.Api.csproj").getroot()
     if project.findtext("PropertyGroup/TargetFramework") != "net10.0":

@@ -20,6 +20,7 @@ README_RELATIVE = Path("deploy/local-systemd/README.md")
 SHELL_LINT_RELATIVE = Path("tools/ci/lint_shell_scripts.sh")
 EXPECTED_INSTALLER_SHA256 = "13bc97fe7b03c8159e46201994d619121cb26ec4ee5fa775c2d117b738f56104"
 MAX_SOURCE_BYTES = 32_768
+MAX_README_BYTES = 48_000
 
 
 class ContractError(ValueError):
@@ -30,14 +31,14 @@ def fail(message: str) -> NoReturn:
     raise ContractError(message)
 
 
-def read_bounded_regular(path: Path, label: str) -> bytes:
+def read_bounded_regular(path: Path, label: str, max_bytes: int = MAX_SOURCE_BYTES) -> bytes:
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
             or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
-            or info.st_size <= 0 or info.st_size > MAX_SOURCE_BYTES):
+            or info.st_size <= 0 or info.st_size > max_bytes):
         fail(f"Unsafe {label} source")
     with path.open("rb") as stream:
-        raw = stream.read(MAX_SOURCE_BYTES + 1)
+        raw = stream.read(max_bytes + 1)
     if len(raw) != info.st_size:
         fail(f"{label} source drifted while reading")
     return raw
@@ -194,7 +195,7 @@ def validate_install_contract(installer_raw: bytes, verifier_raw: bytes,
 def validate_repository(root: Path) -> None:
     installer = read_bounded_regular(root / INSTALLER_RELATIVE, "installer")
     verifier = read_bounded_regular(root / VERIFIER_RELATIVE, "guest verifier")
-    readme = read_bounded_regular(root / README_RELATIVE, "local systemd README")
+    readme = read_bounded_regular(root / README_RELATIVE, "local systemd README", MAX_README_BYTES)
     shell_lint = read_bounded_regular(root / SHELL_LINT_RELATIVE, "shell quality gate")
     validate_install_contract(installer, verifier, readme, shell_lint)
 

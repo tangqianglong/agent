@@ -3,7 +3,11 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -24,6 +28,27 @@ def load_policy():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+def find_bash() -> str | None:
+    bash = shutil.which("bash")
+    if bash is None and os.name == "nt":
+        for candidate in (
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/bin/bash.exe",
+            Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/usr/bin/bash.exe",
+        ):
+            if candidate.is_file():
+                return str(candidate)
+    return bash
+
+
+def to_bash_path(path: Path) -> str:
+    resolved = path.resolve()
+    if os.name != "nt":
+        return resolved.as_posix()
+    drive = resolved.drive.rstrip(":").lower()
+    relative = resolved.as_posix()[len(resolved.drive):].lstrip("/")
+    return f"/{drive}/{relative}"
 
 
 class LocalServicePrerequisiteContractTests(unittest.TestCase):
@@ -83,6 +108,253 @@ class LocalServicePrerequisiteContractTests(unittest.TestCase):
         self.assertEqual(1, self.installer.count(required))
         with self.assertRaisesRegex(self.policy.ContractError, "lost a required fail-closed step"):
             self.validate(installer=self.installer.replace(required, b'/usr/bin/true', 1))
+
+    def test_success_receipt_publication_precedes_commit_and_trap_disable(self) -> None:
+        source = self.installer.decode("utf-8", errors="strict")
+        publication = source.index(
+            'printf \'{"schema":"coding-agent-local-service-prerequisites/v1"'
+        )
+        commit = source.index("install_committed=1")
+        trap_disabled = source.rindex("trap - EXIT")
+        self.assertLess(publication, commit)
+        self.assertLess(commit, trap_disabled)
+
+    def test_transactional_rollback_is_identity_bound_and_ordered(self) -> None:
+        source = self.installer.decode("utf-8", errors="strict")
+        unique_fragments = (
+            "rollback_created_directory() {",
+            "rollback_created_user() {",
+            "rollback_created_group() {",
+            '[[ "${observed_identity}" == "${expected_identity}" ]]',
+            '[[ "${observed_passwd}" == "${expected_passwd}" && "${observed_shadow}" == "${expected_shadow}" ]]',
+            '[[ "${observed_group}" == "${expected_group}" ]]',
+            'rollback_created_directory "${workspace_root_admitted}" "${WORKSPACE_ROOT}" "${workspace_root_identity}" "Worker workspace root"',
+            'rollback_created_directory "${app_parent_admitted}" "${APP_PARENT}" "${app_parent_identity}" "application parent"',
+            'rollback_created_user "${worker_user_admitted}" "${WORKER_USER}" "${worker_passwd_binding}" "${worker_shadow_binding}" "${worker_gid_binding}" "Worker user"',
+            'rollback_created_user "${api_user_admitted}" "${API_USER}" "${api_passwd_binding}" "${api_shadow_binding}" "${api_gid_binding}" "API user"',
+            'rollback_created_group "${worker_group_admitted}" "${WORKER_GROUP}" "${worker_group_binding}" "Worker group"',
+            'rollback_created_group "${api_group_admitted}" "${API_GROUP}" "${api_group_binding}" "API group"',
+            '"rollbackOnFailure":true',
+        )
+        for fragment in unique_fragments:
+            with self.subTest(fragment=fragment):
+                self.assertEqual(1, source.count(fragment))
+
+        ordered_fragments = (
+            "trap cleanup_on_exit EXIT",
+            '/usr/sbin/groupadd --system -- "${API_GROUP}"',
+            "api_group_admitted=1",
+            '/usr/sbin/groupadd --system -- "${WORKER_GROUP}"',
+            "worker_group_admitted=1",
+            '/usr/sbin/useradd --system --gid "${API_GROUP}"',
+            "api_user_admitted=1",
+            '/usr/sbin/useradd --system --gid "${WORKER_GROUP}"',
+            "worker_user_admitted=1",
+            '/usr/bin/mkdir --mode=0755 -- "${APP_PARENT}"',
+            "app_parent_admitted=1",
+            'printf \'{"schema":"coding-agent-local-service-prerequisites/v1"',
+            "install_committed=1\ntrap - EXIT",
+        )
+        positions = [source.index(fragment) for fragment in ordered_fragments]
+        self.assertEqual(sorted(positions), positions)
+
+    def test_transactional_directory_rollback_executes_only_for_matching_empty_inode(self) -> None:
+        bash = find_bash()
+        if bash is None:
+            self.fail("Bash is required to execute the rollback contract")
+
+        source = self.installer.decode("utf-8", errors="strict")
+        start = source.index("rollback_created_directory() {")
+        end = source.index("\n}\n\nrollback_created_user()", start) + 2
+        rollback_function = source[start:end]
+
+        def run_rollback(target: Path, identity: str | None = None):
+            identity_setup = (
+                'IDENTITY="$(/usr/bin/stat --format=\'%d:%i\' -- "$TARGET")"'
+                if identity is None else f'IDENTITY="{identity}"'
+            )
+            command = (
+                rollback_function
+                + f"\n{identity_setup}"
+                + '\nrollback_created_directory 1 "$TARGET" "$IDENTITY" "test directory"'
+            )
+            return subprocess.run(
+                [bash, "-c", command],
+                env={**os.environ, "TARGET": str(target)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        with tempfile.TemporaryDirectory(prefix="coding-agent-prerequisite-rollback-") as temporary:
+            root = Path(temporary)
+            admitted = root / "admitted"
+            admitted.mkdir()
+            result = run_rollback(admitted)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertFalse(admitted.exists())
+
+            drift = root / "drift"
+            drift.mkdir()
+            result = run_rollback(drift, "0:0")
+            self.assertEqual(1, result.returncode)
+            self.assertIn("identity drift", result.stderr)
+            self.assertTrue(drift.is_dir())
+
+            nonempty = root / "nonempty"
+            nonempty.mkdir()
+            (nonempty / "unknown").write_bytes(b"preserve")
+            result = run_rollback(nonempty)
+            self.assertEqual(1, result.returncode)
+            self.assertIn("could not remove empty", result.stderr)
+            self.assertEqual(b"preserve", (nonempty / "unknown").read_bytes())
+
+    def test_transactional_user_rollback_executes_only_for_matching_local_identity(self) -> None:
+        bash = find_bash()
+        if bash is None:
+            self.fail("Bash is required to execute the rollback contract")
+
+        source = self.installer.decode("utf-8", errors="strict")
+        start = source.index("rollback_created_user() {")
+        end = source.index("\n}\n\nrollback_created_group()", start) + 2
+        rollback_function = source[start:end]
+        rollback_function = rollback_function.replace("/usr/bin/getent", 'bash "${MOCK_ROOT}/getent"')
+        rollback_function = rollback_function.replace("/usr/bin/id", 'bash "${MOCK_ROOT}/id"')
+        rollback_function = rollback_function.replace("/usr/sbin/userdel", 'bash "${MOCK_ROOT}/userdel"')
+
+        passwd_binding = "coding-agent-worker:x:996:987:Coding Agent local Worker:/var/lib/coding-agent/worker:/usr/sbin/nologin"
+        shadow_binding = "coding-agent-worker:!:20719::::::"
+        gid_binding = "987"
+
+        with tempfile.TemporaryDirectory(prefix="coding-agent-prerequisite-user-rollback-") as temporary:
+            root = Path(temporary)
+            mock_root = to_bash_path(root)
+            (root / "getent").write_text(
+                '#!/usr/bin/env bash\nfile="${MOCK_ROOT}/$3"\n[[ -f "${file}" ]] || exit 2\ncat -- "${file}"\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+            (root / "id").write_text(
+                '#!/usr/bin/env bash\n[[ "$1" == "-G" ]] || exit 64\ncat -- "${MOCK_ROOT}/groups"\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+            (root / "userdel").write_text(
+                '#!/usr/bin/env bash\nrm -- "${MOCK_ROOT}/passwd" "${MOCK_ROOT}/shadow"\nprintf "%s\\n" "$2" >"${MOCK_ROOT}/userdel-called"\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            def reset(shadow: str = shadow_binding, groups: str = gid_binding) -> None:
+                (root / "passwd").write_text(passwd_binding + "\n", encoding="utf-8", newline="\n")
+                (root / "shadow").write_text(shadow + "\n", encoding="utf-8", newline="\n")
+                (root / "groups").write_text(groups + "\n", encoding="utf-8", newline="\n")
+                (root / "userdel-called").unlink(missing_ok=True)
+
+            def run(admitted: int):
+                command = (
+                    rollback_function
+                    + '\nrollback_created_user "$ADMITTED" coding-agent-worker "$EXPECTED_PASSWD" '
+                    + '"$EXPECTED_SHADOW" "$EXPECTED_GID" "Worker user"'
+                )
+                return subprocess.run(
+                    [bash, "-c", command],
+                    env={
+                        **os.environ,
+                        "MOCK_ROOT": mock_root,
+                        "ADMITTED": str(admitted),
+                        "EXPECTED_PASSWD": passwd_binding,
+                        "EXPECTED_SHADOW": shadow_binding,
+                        "EXPECTED_GID": gid_binding,
+                    },
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+            reset()
+            result = run(1)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertFalse((root / "passwd").exists())
+            self.assertFalse((root / "shadow").exists())
+            self.assertEqual("coding-agent-worker\n", (root / "userdel-called").read_text(encoding="utf-8"))
+
+            reset(shadow="coding-agent-worker:!!:20719::::::")
+            result = run(1)
+            self.assertEqual(1, result.returncode)
+            self.assertIn("identity drift", result.stderr)
+            self.assertTrue((root / "passwd").is_file())
+            self.assertFalse((root / "userdel-called").exists())
+
+            reset(groups="987 1000")
+            result = run(1)
+            self.assertEqual(1, result.returncode)
+            self.assertIn("supplementary-group drift", result.stderr)
+            self.assertTrue((root / "passwd").is_file())
+            self.assertFalse((root / "userdel-called").exists())
+
+            reset()
+            result = run(0)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertTrue((root / "passwd").is_file())
+            self.assertFalse((root / "userdel-called").exists())
+
+    def test_transactional_group_rollback_executes_only_for_matching_local_identity(self) -> None:
+        bash = find_bash()
+        if bash is None:
+            self.fail("Bash is required to execute the rollback contract")
+
+        source = self.installer.decode("utf-8", errors="strict")
+        start = source.index("rollback_created_group() {")
+        end = source.index("\n}\n\ncleanup_on_exit()", start) + 2
+        rollback_function = source[start:end]
+        rollback_function = rollback_function.replace("/usr/bin/getent", 'bash "${MOCK_ROOT}/getent"')
+        rollback_function = rollback_function.replace("/usr/sbin/groupdel", 'bash "${MOCK_ROOT}/groupdel"')
+        group_binding = "coding-agent-worker:x:987:"
+
+        with tempfile.TemporaryDirectory(prefix="coding-agent-prerequisite-group-rollback-") as temporary:
+            root = Path(temporary)
+            mock_root = to_bash_path(root)
+            (root / "getent").write_text(
+                '#!/usr/bin/env bash\n[[ -f "${MOCK_ROOT}/group" ]] || exit 2\ncat -- "${MOCK_ROOT}/group"\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+            (root / "groupdel").write_text(
+                '#!/usr/bin/env bash\nrm -- "${MOCK_ROOT}/group"\nprintf "%s\\n" "$2" >"${MOCK_ROOT}/groupdel-called"\n',
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            def reset(group: str = group_binding) -> None:
+                (root / "group").write_text(group + "\n", encoding="utf-8", newline="\n")
+                (root / "groupdel-called").unlink(missing_ok=True)
+
+            def run():
+                command = (
+                    rollback_function
+                    + '\nrollback_created_group 1 coding-agent-worker "$EXPECTED_GROUP" "Worker group"'
+                )
+                return subprocess.run(
+                    [bash, "-c", command],
+                    env={**os.environ, "MOCK_ROOT": mock_root, "EXPECTED_GROUP": group_binding},
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+
+            reset()
+            result = run()
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertFalse((root / "group").exists())
+            self.assertEqual("coding-agent-worker\n", (root / "groupdel-called").read_text(encoding="utf-8"))
+
+            reset(group="coding-agent-worker:x:987:unknown-user")
+            result = run()
+            self.assertEqual(1, result.returncode)
+            self.assertIn("identity drift", result.stderr)
+            self.assertTrue((root / "group").is_file())
+            self.assertFalse((root / "groupdel-called").exists())
 
     def test_rejects_shell_gate_or_documentation_removal(self) -> None:
         lint_entry = b'  "tools/ci/install_local_service_prerequisites.sh"\n'
