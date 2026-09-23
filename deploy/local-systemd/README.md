@@ -123,6 +123,8 @@ Within the existing Windows checkout (no generated fixtures/outputs needed):
 ```powershell
 python -B tools/ci/validate_local_systemd_contract.py
 python -B -m unittest tools.ci.tests.test_local_systemd_contract -v
+python -B tools/ci/validate_local_systemd_install_contract.py
+python -B -m unittest tools.ci.tests.test_local_systemd_install_contract -v
 ```
 
 The .NET `LocalSystemdWebRootTests` additionally reads the actual API unit argv
@@ -158,15 +160,36 @@ does not install, enable, start, stop or query an Agent service, access credenti
 use the network or write an evidence file. The script's static contract and inclusion
 in the mandatory ShellCheck gate are checked by the Windows source tests, but only a
 real guest execution supplies Linux/systemd evidence. Inspect effective installed
-units/drop-ins later when installation is separately approved. Then, only in the
-approved test window, exercise
+units/drop-ins later when installation is separately approved.
+
+For a first installation only, the reviewed root entrypoint below re-runs that pinned
+Guest verifier and checks every systemd v255 system-unit load root. It refuses existing
+units, aliases/target dependencies, and exact, dash-prefix or type-wide drop-ins that
+could alter either role, then admits the two unit files with no-replacement hard links
+from a private same-filesystem staging directory. It performs `daemon-reload`, then
+requires both units to remain `disabled` and `inactive`; it never creates identities or
+namespaces, copies application artifacts/configuration, enables, starts, stops or restarts
+a service, or reads secrets:
+
+```bash
+sudo bash tools/ci/install_local_systemd_units.sh /absolute/root-owned/unit-staging /absolute/root-owned/verify_local_systemd_guest.sh
+```
+
+A failure after the first no-replacement link can leave one or both inert unit files
+present; the script emits no success receipt, does not enable/start either role and does
+not automatically delete the partial admission. Treat that as a failed first installation
+requiring exact operator review rather than retrying with overwrite. This entrypoint has
+not yet been executed on the Guest.
+
+Then, only in the approved test window, exercise
 missing namespace/credential failure, namespace inode separation, real UID/ACL and
 socket isolation, cgroup enforcement, live readiness, termination/restart and the
 controlled .NET task. These commands/tests have **not** run on Windows. Do not use
 another user's service, CRM resources, or a host-network fallback to obtain a pass.
 
 Reference semantics reviewed against the upstream systemd **v255** primary source:
-`man/systemd.exec.xml` (NetworkNamespacePath, LoadCredential, ProtectSystem,
+`man/systemd.unit.xml` (system-unit load paths, aliases and exact/dash-prefix/type-wide
+drop-ins), `man/systemd.exec.xml` (NetworkNamespacePath, LoadCredential, ProtectSystem,
 TemporaryFileSystem) and `man/systemd.service.xml` (Type=exec), in the
 `systemd/systemd` GitHub repository. Review the actual installed version before use.
 

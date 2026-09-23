@@ -116,6 +116,7 @@ bash_script_paths=(
   "tools/ci/lint_github_actions.sh"
   "tools/ci/lint_shell_scripts.sh"
   "tools/ci/verify_local_systemd_guest.sh"
+  "tools/ci/install_local_systemd_units.sh"
   "tools/ci/validate_kubernetes_manifests.sh"
   "tools/ci/validate_kubernetes_cluster_admission.sh"
   "tools/container/install-ubuntu-snapshot-packages.sh"
