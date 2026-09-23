@@ -434,6 +434,22 @@ class LocalNativeReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(policy.ContractError, "identity drifted"):
                 policy.run(self.args())
 
+    def test_rejects_member_replacement_after_hash_before_final_tree_snapshot(self) -> None:
+        real_hash_file = policy.hash_file
+        replaced = False
+
+        def replacing_hash_file(path: Path, label: str, expected_size: int):
+            nonlocal replaced
+            result = real_hash_file(path, label, expected_size)
+            if label == "app/CodingAgent.Api.dll" and not replaced:
+                path.write_bytes(b"evil-bytes")
+                replaced = True
+            return result
+
+        with mock.patch.object(policy, "hash_file", side_effect=replacing_hash_file):
+            with self.assertRaisesRegex(policy.ContractError, "identity drifted during validation"):
+                policy.run(self.args())
+
     def test_cli_failure_is_fail_closed_without_stdout_receipt(self) -> None:
         result = subprocess.run([
             sys.executable, str(VALIDATOR), "--manifest", str(self.manifest_path),

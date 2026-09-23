@@ -404,7 +404,7 @@ def enumerate_tree(root: Path) -> list[tuple[str, Path]]:
     result.sort(key=lambda item: item[0])
     return result
 
-def hash_file(path: Path, label: str, expected_size: int) -> dict[str, Any]:
+def hash_file(path: Path, label: str, expected_size: int) -> tuple[dict[str, Any], FileSnapshot]:
     before = snapshot(path, label)
     if before.size != expected_size:
         fail(f"Artifact member size differs from manifest: {label!r}.")
@@ -435,19 +435,20 @@ def hash_file(path: Path, label: str, expected_size: int) -> dict[str, Any]:
     after = snapshot(path, label)
     if after != before:
         fail(f"Artifact member drifted while hashing: {label!r}.")
-    return {"path": label, "size": before.size, "sha256": digest.hexdigest()}
+    return {"path": label, "size": before.size, "sha256": digest.hexdigest()}, after
 
 def validate_artifact_tree(root: Path, members: Sequence[dict[str, Any]]) -> str:
     first = enumerate_tree(root)
     if [relative for relative, _ in first] != [member["path"] for member in members]:
         fail("Artifact tree membership differs from the manifest.")
-    observed = [hash_file(path, relative, member["size"]) for (relative, path), member in zip(first, members, strict=True)]
+    hashed = [hash_file(path, relative, member["size"]) for (relative, path), member in zip(first, members, strict=True)]
+    observed = [member for member, _ in hashed]
     if observed != list(members):
         fail("Artifact tree bytes differ from the manifest.")
-    first_snapshots = [(relative, snapshot(path, relative)) for relative, path in first]
-    second = enumerate_tree(root)
-    second_snapshots = [(relative, snapshot(path, relative)) for relative, path in second]
-    if second_snapshots != first_snapshots:
+    hashed_snapshots = [(relative, file_snapshot) for (relative, _), (_, file_snapshot) in zip(first, hashed, strict=True)]
+    final = enumerate_tree(root)
+    final_snapshots = [(relative, snapshot(path, relative)) for relative, path in final]
+    if final_snapshots != hashed_snapshots:
         fail("Artifact tree identity drifted during validation.")
     return member_tree_sha256(observed)
 def schema_sha256() -> str:
