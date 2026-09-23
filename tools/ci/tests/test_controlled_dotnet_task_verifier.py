@@ -212,6 +212,12 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
         def approval_integration_category_mismatch(value):
             value["events"][8]["category"] = "Integration"
 
+        def approval_integration_rejected(value):
+            value["events"][8]["approved"] = False
+
+        def approval_integration_decision_missing(value):
+            value["events"][8]["approved"] = None
+
         mutations.extend([
             no_queued_job_event,
             no_repair_event,
@@ -219,6 +225,8 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
             planning_status_mismatch,
             repair_status_mismatch,
             approval_integration_category_mismatch,
+            approval_integration_rejected,
+            approval_integration_decision_missing,
         ])
         for mutation in mutations:
             with self.subTest(mutation=mutation.__name__):

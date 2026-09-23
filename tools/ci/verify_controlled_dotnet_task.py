@@ -259,11 +259,23 @@ def _integrity(value: Any, count: int) -> None:
             _fail("integrity sequence/count fields must equal the exported event count")
 
 
-def _next(events: list[dict[str, Any]], category: str, status: str, after: int) -> int:
+def _next(
+    events: list[dict[str, Any]],
+    category: str,
+    status: str,
+    after: int,
+    approved: bool | None = None,
+) -> int:
     for index in range(after + 1, len(events)):
-        if events[index]["category"] == category and events[index]["status"] == status:
+        event = events[index]
+        if (
+            event["category"] == category
+            and event["status"] == status
+            and (approved is None or event["approved"] is approved)
+        ):
             return index
-    _fail(f"trajectory lacks ordered {category}/{status} evidence")
+    approval_requirement = "" if approved is None else f" with approved={str(approved).lower()}"
+    _fail(f"trajectory lacks ordered {category}/{status} evidence{approval_requirement}")
 
 
 def _lifecycle(events: list[dict[str, Any]]) -> None:
@@ -279,7 +291,7 @@ def _lifecycle(events: list[dict[str, Any]]) -> None:
     final_validation = _next(events, "Validation", "Validating", repair_review)
     # CherryPick approval-side integration is emitted as approval.* and the exporter
     # classifies that prefix as Approval before considering the Integrating status.
-    integration = _next(events, "Approval", "Integrating", final_validation)
+    integration = _next(events, "Approval", "Integrating", final_validation, approved=True)
     approval = next((i for i in range(integration + 1, len(events)) if events[i]["category"] == "Approval" and events[i]["approved"] is True and events[i]["status"] == "Succeeded"), None)
     if approval is None:
         _fail("trajectory lacks final successful human approval after integration")
