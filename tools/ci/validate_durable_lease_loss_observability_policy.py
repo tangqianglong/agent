@@ -66,7 +66,16 @@ def validate(root:Path)->None:
  require(diagnostics,'in-process telemetry observer fails synchronously','lease-loss telemetry wrapper')
  manager=read(root,MANAGER_PATH)
  if 'AgentDiagnostics.LeaseLosses.Add' in manager: fail("direct lease-loss metric publication bypasses wrapper")
- equal(manager.count('AgentDiagnostics.TryRecordLeaseLoss();'),4,"lease-loss wrapper call count")
+ reviewed_sites=(
+  ('AgentDiagnostics.TryRecordLeaseLoss();\n                _logger.LogWarning(exception,\n                    "Approval recovery worker lost lease',"approval recovery lease loss"),
+  ('AgentDiagnostics.TryRecordLeaseLoss();\n            activity?.SetStatus(ActivityStatusCode.Error, "lease_lost");',"worker execution lease loss"),
+  ('AgentDiagnostics.TryRecordLeaseLoss();\n                TryLog(() => notification.Manager._logger.LogWarning(\n                    "Durable lease deadline expired',"local lease deadline loss"),
+  ('AgentDiagnostics.TryRecordLeaseLoss();\n            _logger.LogWarning(\n                "Durable terminal snapshot superseded',"terminal authority reconciliation lease loss"),
+  ('AgentDiagnostics.TryRecordLeaseLoss();\n                _logger.LogWarning(\n                    "Cancellation reconciliation superseded',"cancellation reconciliation lease loss"),
+ )
+ equal(manager.count('AgentDiagnostics.TryRecordLeaseLoss();'),len(reviewed_sites),"lease-loss wrapper call count")
+ for fragment,label in reviewed_sites:
+  equal(manager.count(fragment),1,f"{label} wrapper authority")
  test=read(root,TEST_PATH)
  for fragment in ("CancellationReconciliation_HostileLeaseLossObserverCannotBlockAuthorityConvergence","simulated hostile durable lease-loss observer","AgentDiagnostics.LeaseLossMetricName","Assert.NotSame(staleState, cachedState)",'Assert.Null(GetProperty(staleState, "Lease"))'):
   require(test,fragment,"hostile-listener regression")
