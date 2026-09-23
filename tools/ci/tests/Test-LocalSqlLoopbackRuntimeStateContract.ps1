@@ -1,3 +1,5 @@
+#Requires -Version 7.0
+
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot '..\Test-LocalSqlLoopbackRuntimeState.ps1')
 $results=@()

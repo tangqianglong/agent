@@ -1,3 +1,5 @@
+#Requires -Version 7.0
+
 # Independent read-only runtime verifier for the fixed local SQL loopback endpoint.
 # This file deliberately does not reuse the change planner's classification logic.
 

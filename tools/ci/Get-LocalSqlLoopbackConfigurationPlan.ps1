@@ -1,3 +1,5 @@
+#Requires -Version 7.0
+
 # Read-only planning contract for the fixed local MSSQLSERVER loopback endpoint.
 # Dot-source this file, then call Invoke-LocalSqlLoopbackConfigurationPlan explicitly.
 # No function in this file mutates SQL Server, services, registry, firewall, or certificates.
