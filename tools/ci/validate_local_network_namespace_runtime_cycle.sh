@@ -7,7 +7,7 @@ readonly ANCHOR="coding-agent-netns-validation-anchor.service"
 readonly LIFECYCLE="coding-agent-network-namespaces.service"
 readonly API="coding-agent-api.service"
 readonly WORKER="coding-agent-worker.service"
-readonly EXPECTED_VERIFIER_SHA256="81d9470e76963d49408d89ba51c2938176caf2845d4e7cbc572bc39bf31f3826"
+readonly EXPECTED_VERIFIER_SHA256="d9261f85e75b97d0a90d8522f65334e33f2781e775de6045e34930a071e01423"
 readonly EXPECTED_TRAFFIC_VALIDATOR_SHA256="855517fa2ca8e29267171496eb82713115305c513b36e35d886db3228e1142b3"
 
 fail() {

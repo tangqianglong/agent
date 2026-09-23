@@ -22,13 +22,13 @@ TRAFFIC_VALIDATOR_RELATIVE = Path("tools/ci/validate_local_network_topology_traf
 RUNTIME_CYCLE_RELATIVE = Path("tools/ci/validate_local_network_namespace_runtime_cycle.sh")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
 SHELL_LINT_RELATIVE = Path("tools/ci/lint_shell_scripts.sh")
-EXPECTED_MANAGER_SHA256 = "565db1b93c9983c6e3805f7306e4cf7c0d8faf9a6a98fc07540545eff1138611"
+EXPECTED_MANAGER_SHA256 = "93ba3e2ab8af45f54ee5dac882a5b192396754dc50c935ca771e07b8a887d1fa"
 EXPECTED_TOPOLOGY_MANAGER_SHA256 = "6853dece09207403345e140ac40ce1c9dd05bdf8088880213f974daae517756c"
 EXPECTED_SERVICE_SHA256 = "e5c176dcd3eae8cff905cefe01d961a2836254aab382fadbdb211b515343737b"
-EXPECTED_INSTALLER_SHA256 = "861fb4ff452321d35b7b60716cd1266c5f071f160de59e6ea375d7a132fe485f"
-EXPECTED_RUNTIME_VERIFIER_SHA256 = "81d9470e76963d49408d89ba51c2938176caf2845d4e7cbc572bc39bf31f3826"
+EXPECTED_INSTALLER_SHA256 = "2bd9bc2d4eabd439c9069fdcaa8448e9efb3747db040e75ce0a53bb8a985a507"
+EXPECTED_RUNTIME_VERIFIER_SHA256 = "d9261f85e75b97d0a90d8522f65334e33f2781e775de6045e34930a071e01423"
 EXPECTED_TRAFFIC_VALIDATOR_SHA256 = "855517fa2ca8e29267171496eb82713115305c513b36e35d886db3228e1142b3"
-EXPECTED_RUNTIME_CYCLE_SHA256 = "da7b24fa446d40e7f46e784e5208a1947163510a049711b1ed7507705473661f"
+EXPECTED_RUNTIME_CYCLE_SHA256 = "41206c4f90f7ab52ede4920e0fcafc10850343503bd46ccc20edfd2bad4be6b7"
 
 
 class ContractError(ValueError):
@@ -144,15 +144,27 @@ def validate_manager(raw: bytes) -> None:
         '/usr/sbin/ip -n "${API_NAMESPACE}" link set dev lo up',
         '/usr/sbin/ip -n "${WORKER_NAMESPACE}" link set dev lo up',
         '  run_topology verify-absent\n  if [[ ! -e "${NETNS_ROOT}"',
-        '  run_topology apply\n  run_topology verify\n  trap - EXIT INT TERM',
+        '  run_topology apply\n  run_topology verify',
+        '"rollbackOnFailure":true',
         '      run_topology verify\n      run_topology remove\n    else\n      run_topology verify-absent',
         'start) start_namespaces ;;',
         'stop) stop_namespaces ;;',
     ))
+    start_apply = text.index("  run_topology apply")
+    start_verify = text.index("  run_topology verify", start_apply)
+    start_receipt = text.index(
+        'printf \'{"schema":"coding-agent-local-network-namespace-lifecycle/v1",'
+        '"status":"started-isolated-filtered"',
+        start_verify,
+    )
+    start_cleanup_disable = text.index("  trap - EXIT INT TERM", start_receipt)
+    if not start_apply < start_verify < start_receipt < start_cleanup_disable:
+        raise ContractError("network namespace start receipt escaped failure cleanup ordering")
     if (text.count('"networkPolicyConfigured":true') != 1
             or text.count('"networkPolicyConfigured":false') != 1
             or text.count('"relayConfigured":false') != 2
             or text.count('"egressConfigured":false') != 2
+            or text.count('"rollbackOnFailure":true') != 1
             or text.count('"liveProductionAcceptance":"pending"') != 2):
         raise ContractError("network namespace manager receipts lost their fail-closed/pending boundary")
     forbidden_patterns = (
@@ -486,6 +498,10 @@ def validate_documentation(readme_raw: bytes, shell_lint_raw: bytes) -> None:
     for statement in (
         "installs an inert namespace lifecycle and exact Requires dependencies without enabling or starting any service",
         "creates isolated namespaces plus exactly two reviewed filtered role links with no default route",
+        "runtime-start receipt is synchronously written while failure cleanup remains armed",
+        "a stdout publication failure removes the topology and both invocation-created namespaces before systemd observes start failure",
+        'runtime-start receipt records `"rollbackOnFailure":true`',
+        "This runtime process-level cleanup cannot recover from SIGKILL, host power loss or a kernel crash",
         "failed process-level invocation rolls back only hard links, dependency symlinks and directories created by that invocation",
         "The success receipt is synchronously written while the EXIT rollback trap and private staging identity links remain active",
         "stdout publication failure therefore enters the same rollback path",

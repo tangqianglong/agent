@@ -89,6 +89,7 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
             (b'  run_topology apply\n  run_topology verify', b'  run_topology verify\n  run_topology apply'),
             (b'      run_topology verify\n      run_topology remove', b'      run_topology remove\n      run_topology verify'),
             (b'  run_topology apply', b'  run_topology apply || true'),
+            (b'"rollbackOnFailure":true', b'"rollbackOnFailure":false'),
             (b'"egressConfigured":false', b'"egressConfigured":true'),
             (b'"relayConfigured":false', b'"relayConfigured":true'),
             (b'"liveProductionAcceptance":"pending"', b'"liveProductionAcceptance":"passed"'),
@@ -100,6 +101,20 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
                 with self.assertRaises(self.policy.ContractError):
                     self.validate(manager=self.manager.replace(before, after, 1))
 
+    def test_manager_keeps_failure_cleanup_armed_through_started_receipt(self) -> None:
+        text = self.manager.decode("utf-8")
+        receipt_fragment = (
+            'printf \'{"schema":"coding-agent-local-network-namespace-lifecycle/v1",'
+            '"status":"started-isolated-filtered"'
+        )
+        receipt = text.index(receipt_fragment)
+        apply = text.index("  run_topology apply")
+        trap_disable = text.index("  trap - EXIT INT TERM", apply)
+
+        with self.subTest(boundary="receipt-contract"):
+            self.assertIn('"rollbackOnFailure":true', text[receipt:trap_disable])
+        with self.subTest(boundary="publication-order"):
+            self.assertLess(receipt, trap_disable)
     def test_rejects_topology_manager_hash_or_fail_closed_drift(self) -> None:
         mutations = (
             (b'choices=("apply", "verify", "verify-absent", "remove")', b'choices=("apply", "verify", "remove")'),

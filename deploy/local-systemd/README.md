@@ -426,7 +426,12 @@ root-owned hash-bound resolver/hosts and topology inputs, creates isolated
 namespaces plus exactly two reviewed filtered role links with no default route,
 records relayConfigured=false and egressConfigured=false, verifies distinct
 namespace inodes, and removes the pair only after both dependent namespaces contain
-no processes and the helper proves the topology was completely removed.
+no processes and the helper proves the topology was completely removed. The
+runtime-start receipt is synchronously written while failure cleanup remains armed;
+a stdout publication failure removes the topology and both invocation-created
+namespaces before systemd observes start failure. A published runtime-start receipt
+records `"rollbackOnFailure":true`. This runtime process-level cleanup cannot recover
+from SIGKILL, host power loss or a kernel crash.
 
 Prepare a root-owned asset directory containing exactly `network-namespaces`
 (the reviewed lifecycle manager), `network-topology` (the reviewed Python helper)
