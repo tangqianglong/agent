@@ -447,8 +447,21 @@ def validate_artifact_tree(root: Path, members: Sequence[dict[str, Any]]) -> str
         fail("Artifact tree bytes differ from the manifest.")
     hashed_snapshots = [(relative, file_snapshot) for (relative, _), (_, file_snapshot) in zip(first, hashed, strict=True)]
     final = enumerate_tree(root)
-    final_snapshots = [(relative, snapshot(path, relative)) for relative, path in final]
-    if final_snapshots != hashed_snapshots:
+    if [relative for relative, _ in final] != [relative for relative, _ in first]:
+        fail("Artifact tree identity drifted during validation.")
+    # Rehash the final paths rather than trusting metadata alone. Some supported
+    # filesystems can preserve inode, size and a coarse mtime across a same-length
+    # replacement after the first hash.
+    final_hashed = [
+        hash_file(path, relative, member["size"])
+        for (relative, path), member in zip(final, members, strict=True)
+    ]
+    final_observed = [member for member, _ in final_hashed]
+    final_snapshots = [
+        (relative, file_snapshot)
+        for (relative, _), (_, file_snapshot) in zip(final, final_hashed, strict=True)
+    ]
+    if final_observed != observed or final_snapshots != hashed_snapshots:
         fail("Artifact tree identity drifted during validation.")
     return member_tree_sha256(observed)
 def schema_sha256() -> str:

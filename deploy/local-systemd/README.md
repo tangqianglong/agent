@@ -125,6 +125,8 @@ python -B tools/ci/validate_local_systemd_contract.py
 python -B -m unittest tools.ci.tests.test_local_systemd_contract -v
 python -B tools/ci/validate_local_systemd_install_contract.py
 python -B -m unittest tools.ci.tests.test_local_systemd_install_contract -v
+python -B tools/ci/validate_local_app_install_contract.py
+python -B -m unittest tools.ci.tests.test_local_app_install_contract -v
 ```
 
 The .NET `LocalSystemdWebRootTests` additionally reads the actual API unit argv
@@ -184,6 +186,45 @@ prove only inert unit admission: both exact fragments are loaded, disabled,
 inactive/dead and have no effective drop-ins, while the fixed transfer/staging
 paths are absent.
 Service enablement and startup have not yet been executed on the Guest.
+
+The application publish has a separate first-install-only admission entrypoint. It
+accepts only a canonical `coding-agent-local-release/v1` manifest and artifact tree
+that the independently pinned native release validator accepts. The package must
+contain the API assembly, dependency/runtime descriptors, immutable base and
+Production settings, and all four reviewed public console assets. Inputs must be
+root-owned, private, regular/non-linked files under a real root-owned artifact root.
+The installer copies only manifest members into a private same-filesystem directory,
+seals files/directories read-only, and requires identical release receipts for the
+source, staged tree and fixed `/opt/coding-agent/app` target. Final admission uses
+Linux `renameat2(RENAME_NOREPLACE)`; there is no overwrite, merge, symlink-following,
+replacement-capable fallback or automatic recursive cleanup. It does not create the
+parent directory, users, groups, namespaces or external role configuration, read
+secrets, alter systemd, or enable/start/stop/restart either role.
+
+Run it only with a fresh current-source manifest, explicit independent pins and a
+still-valid UTC validation time:
+
+```bash
+sudo /usr/bin/python3 -I -B tools/ci/install_local_app_bundle.py \
+  --manifest /absolute/root-owned/release/manifest.json \
+  --artifact-root /absolute/root-owned/release/artifact \
+  --release-validator /absolute/root-owned/release-tools/validate_local_native_release.py \
+  --expected-manifest-sha256 <lowercase-sha256> \
+  --expected-source-sha <40-character-commit> \
+  --expected-change-id <approved-change-id> \
+  --approved-sequence <positive-sequence> \
+  --approved-rollback clean-stop:0 \
+  --validation-time 2026-09-23T00:00:00Z
+```
+
+The application bundle installer has not been executed on the Guest. The existing
+local DLL predates the current production source, and the canonical build root is
+above its approved stop line, so it is not an admissible package. Do not substitute
+that stale binary, enlarge the budget automatically, use another output root, or
+interpret this source contract as application installation/readiness evidence. A
+failed pre-admission copy may leave one private `.app-install.*` directory for exact
+operator review; no success receipt is emitted and the installer does not delete or
+silently resume it.
 
 Then, only in the approved test window, exercise
 missing namespace/credential failure, namespace inode separation, real UID/ACL and

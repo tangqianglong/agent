@@ -1,0 +1,232 @@
+#!/usr/bin/env python3
+"""Validate the fixed-target local application first-install source contract.
+
+This gate reads repository text only. It does not build or install an application,
+query the Guest, mutate systemd, read secrets, or claim live runtime acceptance.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import hashlib
+import stat
+import sys
+from pathlib import Path
+from typing import Any, NoReturn
+
+INSTALLER_RELATIVE = Path("tools/ci/install_local_app_bundle.py")
+RELEASE_VALIDATOR_RELATIVE = Path("tools/ci/validate_local_native_release.py")
+RELEASE_SCHEMA_RELATIVE = Path("tools/ci/local-native-release-v1.schema.json")
+README_RELATIVE = Path("deploy/local-systemd/README.md")
+EXPECTED_INSTALLER_SHA256 = "f0537a9430cfebad38fdc7b673e1f099e78fc62a9914646ba0312101dbee62ec"
+MAX_SOURCE_BYTES = 64 * 1024
+MAX_README_BYTES = 128 * 1024
+
+
+class ContractError(ValueError):
+    """The reviewed local application installation source contract drifted."""
+
+
+def fail(message: str) -> NoReturn:
+    raise ContractError(message)
+
+
+def read_bounded_regular(path: Path, label: str, maximum: int) -> bytes:
+    try:
+        info = path.lstat()
+    except OSError as error:
+        raise ContractError(f"Cannot inspect {label}") from error
+    if (not stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode)
+            or getattr(info, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+            or info.st_size <= 0 or info.st_size > maximum):
+        fail(f"Unsafe {label} source")
+    with path.open("rb") as stream:
+        raw = stream.read(maximum + 1)
+    if len(raw) != info.st_size:
+        fail(f"{label} source drifted while reading")
+    return raw
+
+
+def source_text(raw: bytes, label: str) -> str:
+    if raw.startswith(b"\xef\xbb\xbf") or not raw.endswith(b"\n") or b"\r" in raw or b"\x00" in raw:
+        fail(f"{label} must be UTF-8 LF text without BOM or NUL")
+    try:
+        return raw.decode("utf-8", errors="strict")
+    except UnicodeError as error:
+        raise ContractError(f"{label} is not strict UTF-8") from error
+
+
+def module_constants(text: str) -> dict[str, Any]:
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as error:
+        raise ContractError("Installer is not valid Python") from error
+    result: dict[str, Any] = {}
+    for node in tree.body:
+        if not isinstance(node, ast.Assign) or len(node.targets) != 1 or not isinstance(node.targets[0], ast.Name):
+            continue
+        name = node.targets[0].id
+        try:
+            result[name] = ast.literal_eval(node.value)
+        except (TypeError, ValueError):
+            continue
+    return result
+
+
+def require_once(text: str, fragment: str, label: str) -> None:
+    if text.count(fragment) != 1:
+        fail(f"{label} must contain the reviewed fragment exactly once: {fragment!r}")
+
+
+def validate_install_contract(
+    installer_raw: bytes,
+    release_validator_raw: bytes,
+    release_schema_raw: bytes,
+    readme_raw: bytes,
+) -> None:
+    if hashlib.sha256(installer_raw).hexdigest() != EXPECTED_INSTALLER_SHA256:
+        fail("Application installer source differs from the reviewed SHA-256")
+
+    installer = source_text(installer_raw, "application installer")
+    source_text(release_validator_raw, "native release validator")
+    source_text(release_schema_raw, "native release schema")
+    readme = source_text(readme_raw, "local systemd README")
+    constants = module_constants(installer)
+
+    expected_constants = {
+        "TARGET_NAME": "app",
+        "STAGING_PREFIX": ".app-install.",
+        "RELEASE_VALIDATOR_SHA256": hashlib.sha256(release_validator_raw).hexdigest(),
+        "RELEASE_SCHEMA_SHA256": hashlib.sha256(release_schema_raw).hexdigest(),
+        "RELEASE_SCHEMA_NAME": RELEASE_SCHEMA_RELATIVE.name,
+        "MAX_MANIFEST_BYTES": 2 * 1024 * 1024,
+        "MAX_VALIDATOR_BYTES": 64 * 1024,
+        "MAX_SCHEMA_BYTES": 64 * 1024,
+        "MAX_RECEIPT_BYTES": 4 * 1024,
+        "RENAME_NOREPLACE": 1,
+    }
+    for name, expected in expected_constants.items():
+        if constants.get(name) != expected:
+            fail(f"Installer constant {name} drifted from the reviewed contract")
+
+    required_members = constants.get("REQUIRED_MEMBERS")
+    expected_members = (
+        "CodingAgent.Api.deps.json",
+        "CodingAgent.Api.dll",
+        "CodingAgent.Api.runtimeconfig.json",
+        "appsettings.Production.json",
+        "appsettings.json",
+        "wwwroot/app.js",
+        "wwwroot/index.html",
+        "wwwroot/sse-event-contract.js",
+        "wwwroot/styles.css",
+    )
+    if required_members != expected_members:
+        fail("Installer required member inventory drifted")
+
+    required_fragments = (
+        'TARGET_PARENT = Path("/opt/coding-agent")',
+        "sys.dont_write_bytecode = True",
+        'if sys.platform != "linux" or not hasattr(os, "geteuid") or os.geteuid() != 0:',
+        'os.umask(0o077)',
+        'getattr(os, "O_NOFOLLOW", 0)',
+        'before.st_uid != 0 or before.st_nlink != 1',
+        'source member directory must be root-owned and not group/world writable',
+        'required runtime member {member_path!r} must not be empty',
+        'destination_fd = os.open(PurePosixPath(relative).name, flags, 0o400, dir_fd=parent_fd)',
+        'os.fchmod(destination_fd, 0o444)',
+        'os.chmod(directory, 0o555, follow_symlinks=False)',
+        'target_parent_info = _safe_root_owned_directory(TARGET_PARENT, "fixed application parent")',
+        'artifact_root_info = _safe_root_owned_directory(args.artifact_root, "artifact root")',
+        'if not _same_identity(target_parent_info, os.fstat(parent_fd)):',
+        'if not _same_identity(artifact_root_info, os.fstat(source_root_fd)):',
+        'staging_path = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=TARGET_PARENT))',
+        '_target_absent(parent_fd)',
+        '_rename_noreplace(parent_fd, staging_leaf)',
+        'renameat2 = getattr(libc, "renameat2", None)',
+        'renameat2 is unavailable; no replacement-capable fallback is allowed',
+        'renameat2-RENAME_NOREPLACE',
+        '"status": "installed-inert-bundle"',
+        '"serviceMutation": "none"',
+        '"externalConfigurationMutation": "none"',
+        '"liveProductionAcceptance": "pending"',
+        'print(f"local application installation failed: {error}", file=sys.stderr)',
+    )
+    for fragment in required_fragments:
+        if fragment not in installer:
+            fail(f"Installer is missing reviewed fail-closed behavior: {fragment!r}")
+
+    if installer.count("_target_absent(parent_fd)") != 2:
+        fail("Installer must prove target absence immediately before staging and admission")
+    if installer.count("_validate_release(validator, args,") != 3:
+        fail("Installer must validate the source, sealed staging tree and admitted target")
+    if installer.count("source_receipt") < 5:
+        fail("Installer must bind all admission receipts to one source receipt")
+
+    forbidden_fragments = (
+        "import subprocess",
+        "from subprocess",
+        "import shutil",
+        "shutil.rmtree",
+        ".unlink(",
+        "os.remove(",
+        "os.replace(",
+        "os.rename(",
+        ".replace(TARGET_PATH",
+        "systemctl",
+        "daemon-reload",
+        "enable --now",
+        "restart ",
+        "chmod(0o777",
+        "chmod(0o666",
+        "shell=True",
+    )
+    for fragment in forbidden_fragments:
+        if fragment in installer:
+            fail(f"Installer contains forbidden mutation/fallback behavior: {fragment!r}")
+
+    readme_fragments = (
+        "python -B tools/ci/validate_local_app_install_contract.py\n",
+        "python -B -m unittest tools.ci.tests.test_local_app_install_contract -v\n",
+        "sudo /usr/bin/python3 -I -B tools/ci/install_local_app_bundle.py \\\n",
+        "Linux `renameat2(RENAME_NOREPLACE)`",
+        "The application bundle installer has not been executed on the Guest.",
+        "The existing\nlocal DLL predates the current production source",
+        "It does not create the\nparent directory, users, groups, namespaces or external role configuration, read\nsecrets, alter systemd",
+        "no success receipt is emitted and the installer does not delete or\nsilently resume it.",
+        "**repository/local contract passed; live production acceptance pending**",
+    )
+    for fragment in readme_fragments:
+        if fragment not in readme:
+            fail(f"README is missing the reviewed application installation boundary: {fragment!r}")
+
+
+def validate_repository(root: Path) -> None:
+    installer_raw = read_bounded_regular(root / INSTALLER_RELATIVE, "application installer", MAX_SOURCE_BYTES)
+    release_validator_raw = read_bounded_regular(
+        root / RELEASE_VALIDATOR_RELATIVE, "native release validator", MAX_SOURCE_BYTES
+    )
+    release_schema_raw = read_bounded_regular(root / RELEASE_SCHEMA_RELATIVE, "native release schema", MAX_SOURCE_BYTES)
+    readme_raw = read_bounded_regular(root / README_RELATIVE, "local systemd README", MAX_README_BYTES)
+    validate_install_contract(installer_raw, release_validator_raw, release_schema_raw, readme_raw)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("root", nargs="?", type=Path, default=Path(__file__).resolve().parents[2])
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        validate_repository(args.root.resolve())
+    except (ContractError, OSError) as error:
+        print(f"Local application INSTALL contract failed: {error}", file=sys.stderr)
+        return 1
+    print("Local application INSTALL contract passed; source validation does not infer Guest installation or runtime state.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
