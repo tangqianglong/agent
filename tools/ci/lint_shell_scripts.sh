@@ -118,6 +118,8 @@ bash_script_paths=(
   "tools/ci/verify_local_systemd_guest.sh"
   "tools/ci/install_local_systemd_units.sh"
   "tools/ci/install_local_service_prerequisites.sh"
+  "tools/ci/manage_local_network_namespaces.sh"
+  "tools/ci/install_local_network_namespace_lifecycle.sh"
   "tools/ci/validate_kubernetes_manifests.sh"
   "tools/ci/validate_kubernetes_cluster_admission.sh"
   "tools/container/install-ubuntu-snapshot-packages.sh"

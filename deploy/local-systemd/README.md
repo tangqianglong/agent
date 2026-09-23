@@ -263,3 +263,44 @@ TemporaryFileSystem) and `man/systemd.service.xml` (Type=exec), in the
 `systemd/systemd` GitHub repository. Review the actual installed version before use.
 
 **repository/local contract passed; live production acceptance pending**
+
+### Restart-safe network namespace lifecycle
+
+The API and Worker units refer to volatile `/run/netns/agent-api` and
+`/run/netns/agent-worker` paths. The reviewed lifecycle closes the reboot gap
+without weakening that fail-closed dependency: it installs an inert namespace
+lifecycle and exact Requires dependencies without enabling or starting any
+service. The lifecycle is a static oneshot unit ordered before both roles; when
+no role needs it, systemd stops it after the dependents. Its manager verifies
+root-owned hash-bound resolver/hosts inputs, creates only isolated loopback
+interfaces and records egressConfigured=false, verifies distinct namespace
+inodes and removes the pair only after both dependent namespaces contain no
+processes.
+
+Prepare a root-owned asset directory containing exactly
+`network-namespaces` (the reviewed manager) and
+`coding-agent-network-namespaces.service`, plus a separate root-owned
+configuration directory containing exactly `agent-api/{resolv.conf,hosts}` and
+`agent-worker/{resolv.conf,hosts}`. Supply independently calculated lowercase
+SHA-256 values for those four configuration files:
+
+```bash
+sudo bash tools/ci/install_local_network_namespace_lifecycle.sh /absolute/root-owned/netns-assets /absolute/root-owned/netns-config <api-resolv-sha256> <api-hosts-sha256> <worker-resolv-sha256> <worker-hosts-sha256>
+```
+
+The installer is first-install-only. It pins the manager, lifecycle unit and
+already installed API/Worker units, rejects alternate units/drop-ins/dependency
+directories and pre-existing named namespaces, admits configuration through a
+root-only SHA-256 manifest, uses no-replacement file links, adds only the two
+`.requires` links, runs `daemon-reload` plus `systemd-analyze verify`, and then
+requires all three services to remain inactive while the API and Worker remain
+disabled. A partial installation is preserved for exact operator inspection
+rather than overwritten or broadly cleaned; an incomplete run emits no success
+receipt and must not be retried blindly.
+
+This source contract does not configure veth pairs, routes, NAT, firewall
+policy, SQL/model connectivity or production readiness. It does not enable,
+start, stop or restart the API or Worker, and it does not infer that DNS,
+egress, readiness, restart recovery or a controlled .NET task works. Those
+remain separate, bounded live acceptance steps after an explicit network policy
+has been admitted. This remains a local source contract; live runtime acceptance is still pending.

@@ -1,0 +1,29 @@
+# Source delivery asset only; installation and live acceptance are separate.
+# The manager must stay in the host mount namespace so ip-netns bind mounts are
+# visible to the system manager and the dependent API/Worker services.
+[Unit]
+Description=Coding Agent local network namespace lifecycle
+Before=coding-agent-api.service coding-agent-worker.service
+PropagatesStopTo=coding-agent-api.service coding-agent-worker.service
+StopWhenUnneeded=yes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/libexec/coding-agent/network-namespaces start
+ExecStop=/usr/local/libexec/coding-agent/network-namespaces stop
+TimeoutStartSec=30s
+TimeoutStopSec=30s
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SYS_ADMIN
+RestrictAddressFamilies=AF_UNIX AF_NETLINK
+RestrictNamespaces=net
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=coding-agent-netns

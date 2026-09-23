@@ -20,6 +20,8 @@ from pathlib import Path
 MAX_UNIT_BYTES = 32768
 MAX_GUEST_VERIFIER_BYTES = 32768
 GUEST_VERIFIER_RELATIVE = Path("tools/ci/verify_local_systemd_guest.sh")
+NETWORK_LIFECYCLE_NAME = "coding-agent-network-namespaces.service"
+EXPECTED_NETWORK_LIFECYCLE_SHA256 = "b6bbc51eec7c50e3f0b36cc8e84159a531bde6ef35fb1a40527335a41e568d8a"
 EXPECTED_GUEST_VERIFIER_SHA256 = "c756ccbeabeba27a022fe3a737da53533941d87c28dc5ab3f808633a8a1f3067"
 ROLES = ("api", "worker")
 REPEATED = {("Service", name) for name in ("Environment", "LoadCredential", "ExecStartPre")}
@@ -259,10 +261,15 @@ def validate_repository(root: Path) -> None:
     if (not stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)
             or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
         raise ContractError("Unsafe service source directory")
-    # This source profile has no drop-ins, wrappers, targets or installer scripts.
-    expected_names = {"README.md", *(f"coding-agent-{role}.service" for role in ROLES)}
+    # This source profile admits only the two role units, their reviewed lifecycle unit and README.
+    expected_names = {"README.md", NETWORK_LIFECYCLE_NAME,
+                      *(f"coding-agent-{role}.service" for role in ROLES)}
     if {p.name for p in assets.iterdir()} != expected_names:
         raise ContractError("Unexpected local deployment asset or missing README/unit")
+    lifecycle = read_bounded_regular(assets / NETWORK_LIFECYCLE_NAME, MAX_UNIT_BYTES,
+                                     "network namespace lifecycle unit")
+    if hashlib.sha256(lifecycle).hexdigest() != EXPECTED_NETWORK_LIFECYCLE_SHA256:
+        raise ContractError("Network namespace lifecycle unit differs from its reviewed contract")
     units = {role: read_unit(assets / f"coding-agent-{role}.service") for role in ROLES}
     for role, raw in units.items():
         validate_unit(raw, role)
