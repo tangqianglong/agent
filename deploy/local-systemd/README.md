@@ -224,7 +224,12 @@ that stale binary, enlarge the budget automatically, use another output root, or
 interpret this source contract as application installation/readiness evidence. A
 failed pre-admission copy may leave one private `.app-install.*` directory for exact
 operator review; no success receipt is emitted and the installer does not delete or
-silently resume it.
+silently resume it. A failure after no-replacement admission can leave the fixed
+read-only target present without a success receipt; services remain disabled/inactive,
+and that target requires exact operator inspection rather than overwrite or blind retry.
+The success path independently requires the staged and admitted trees to contain exactly
+the manifest-derived directory/file inventory with root:root ownership, `0555` directories,
+`0444` single-link files and no linked or non-regular entries.
 
 Then, only in the approved test window, exercise
 missing namespace/credential failure, namespace inode separation, real UID/ACL and

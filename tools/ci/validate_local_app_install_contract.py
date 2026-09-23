@@ -18,7 +18,7 @@ INSTALLER_RELATIVE = Path("tools/ci/install_local_app_bundle.py")
 RELEASE_VALIDATOR_RELATIVE = Path("tools/ci/validate_local_native_release.py")
 RELEASE_SCHEMA_RELATIVE = Path("tools/ci/local-native-release-v1.schema.json")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
-EXPECTED_INSTALLER_SHA256 = "f0537a9430cfebad38fdc7b673e1f099e78fc62a9914646ba0312101dbee62ec"
+EXPECTED_INSTALLER_SHA256 = "4b5f3d61f674463baa24ed64a596241126c08d101905225db82f22710e70ffd0"
 MAX_SOURCE_BYTES = 64 * 1024
 MAX_README_BYTES = 128 * 1024
 
@@ -136,6 +136,12 @@ def validate_install_contract(
         'destination_fd = os.open(PurePosixPath(relative).name, flags, 0o400, dir_fd=parent_fd)',
         'os.fchmod(destination_fd, 0o444)',
         'os.chmod(directory, 0o555, follow_symlinks=False)',
+        'def _validate_sealed_tree(root: Path, members: Sequence[dict[str, Any]]) -> None:',
+        'info.st_uid != 0 or info.st_gid != 0 or stat.S_IMODE(info.st_mode) != expected_mode',
+        'observed_directories != expected_directories',
+        'observed_files != set(expected_files)',
+        '_validate_sealed_tree(staging_path, members)',
+        '_validate_sealed_tree(TARGET_PATH, members)',
         'target_parent_info = _safe_root_owned_directory(TARGET_PARENT, "fixed application parent")',
         'artifact_root_info = _safe_root_owned_directory(args.artifact_root, "artifact root")',
         'if not _same_identity(target_parent_info, os.fstat(parent_fd)):',
@@ -160,6 +166,8 @@ def validate_install_contract(
         fail("Installer must prove target absence immediately before staging and admission")
     if installer.count("_validate_release(validator, args,") != 3:
         fail("Installer must validate the source, sealed staging tree and admitted target")
+    if installer.count("_validate_sealed_tree(") != 3:
+        fail("Installer must define sealed-tree validation and apply it to staging and admitted targets")
     if installer.count("source_receipt") < 5:
         fail("Installer must bind all admission receipts to one source receipt")
 
@@ -194,6 +202,8 @@ def validate_install_contract(
         "The existing\nlocal DLL predates the current production source",
         "It does not create the\nparent directory, users, groups, namespaces or external role configuration, read\nsecrets, alter systemd",
         "no success receipt is emitted and the installer does not delete or\nsilently resume it.",
+        "root:root ownership, `0555` directories,\n`0444` single-link files",
+        "requires exact operator inspection rather than overwrite or blind retry",
         "**repository/local contract passed; live production acceptance pending**",
     )
     for fragment in readme_fragments:

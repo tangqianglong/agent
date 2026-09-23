@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import stat
 import sys
 import unittest
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[3]
 VALIDATOR = ROOT / "tools/ci/validate_local_app_install_contract.py"
@@ -74,6 +75,8 @@ class LocalAppInstallContractTests(unittest.TestCase):
             (b'getattr(os, "O_NOFOLLOW", 0)', b'0'),
             (b'if not _same_identity(target_parent_info, os.fstat(parent_fd)):', b'if False:'),
             (b'_rename_noreplace(parent_fd, staging_leaf)', b'os.rename(staging_leaf, TARGET_NAME)'),
+            (b'_validate_sealed_tree(staging_path, members)', b'pass  # staging seal verification removed'),
+            (b'_validate_sealed_tree(TARGET_PATH, members)', b'pass  # admitted seal verification removed'),
             (b'"serviceMutation": "none"', b'"serviceMutation": "enable-now"'),
             (b'"liveProductionAcceptance": "pending"', b'"liveProductionAcceptance": "accepted"'),
         )
@@ -123,6 +126,61 @@ class LocalAppInstallContractTests(unittest.TestCase):
             self.installer_module._manifest_members(
                 json.dumps(empty, separators=(",", ":")).encode("utf-8")
             )
+
+    def test_sealed_inventory_requires_exact_manifest_shape(self) -> None:
+        expected_files = {
+            "CodingAgent.Api.dll": {"path": "CodingAgent.Api.dll", "size": 1, "sha256": "1" * 64},
+            "wwwroot/index.html": {"path": "wwwroot/index.html", "size": 1, "sha256": "2" * 64},
+        }
+        expected_directories = {"", "wwwroot"}
+        self.assertEqual(
+            expected_directories,
+            self.installer_module._expected_sealed_directories(list(expected_files.values())),
+        )
+        self.installer_module._require_sealed_inventory(
+            set(expected_directories), set(expected_files), expected_directories, expected_files
+        )
+        for observed_directories, observed_files in (
+            ({""}, set(expected_files)),
+            (set(expected_directories), {"CodingAgent.Api.dll"}),
+            (set(expected_directories) | {"extra"}, set(expected_files)),
+            (set(expected_directories), set(expected_files) | {"extra.txt"}),
+        ):
+            with self.subTest(directories=observed_directories, files=observed_files):
+                with self.assertRaises(self.installer_module.InstallError):
+                    self.installer_module._require_sealed_inventory(
+                        observed_directories, observed_files, expected_directories, expected_files
+                    )
+
+    def test_sealed_entry_requires_root_ownership_exact_mode_and_single_link(self) -> None:
+        regular = SimpleNamespace(
+            st_mode=stat.S_IFREG | 0o444, st_uid=0, st_gid=0, st_nlink=1, st_file_attributes=0
+        )
+        directory = SimpleNamespace(
+            st_mode=stat.S_IFDIR | 0o555, st_uid=0, st_gid=0, st_nlink=2, st_file_attributes=0
+        )
+        self.installer_module._require_sealed_entry(regular, "file", expected_mode=0o444, directory=False)
+        self.installer_module._require_sealed_entry(directory, "dir", expected_mode=0o555, directory=True)
+        mutations = (
+            (regular, {"st_uid": 1}),
+            (regular, {"st_gid": 1}),
+            (regular, {"st_mode": stat.S_IFREG | 0o644}),
+            (regular, {"st_nlink": 2}),
+            (regular, {"st_mode": stat.S_IFLNK | 0o444}),
+            (directory, {"st_mode": stat.S_IFDIR | 0o755}),
+        )
+        for baseline, changes in mutations:
+            changed = SimpleNamespace(**vars(baseline))
+            for name, value in changes.items():
+                setattr(changed, name, value)
+            with self.subTest(changes=changes):
+                with self.assertRaises(self.installer_module.InstallError):
+                    self.installer_module._require_sealed_entry(
+                        changed,
+                        "entry",
+                        expected_mode=0o555 if baseline is directory else 0o444,
+                        directory=baseline is directory,
+                    )
 
     def test_member_path_policy_rejects_traversal_and_noncanonical_forms(self) -> None:
         for value in ("../secret", "/absolute", "a/../b", "a\\b", "./a", ""):

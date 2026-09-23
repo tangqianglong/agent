@@ -363,6 +363,106 @@ def _seal_directories(root: Path) -> None:
         os.close(descriptor)
 
 
+def _expected_sealed_directories(members: Sequence[dict[str, Any]]) -> set[str]:
+    expected = {""}
+    for member in members:
+        parts = PurePosixPath(str(member["path"])).parts[:-1]
+        for length in range(1, len(parts) + 1):
+            expected.add(PurePosixPath(*parts[:length]).as_posix())
+    return expected
+
+
+def _require_sealed_inventory(
+    observed_directories: set[str], observed_files: set[str],
+    expected_directories: set[str], expected_files: dict[str, dict[str, Any]],
+) -> None:
+    if observed_directories != expected_directories:
+        fail("sealed application directory inventory differs from the manifest")
+    if observed_files != set(expected_files):
+        fail("sealed application file inventory differs from the manifest")
+
+
+def _require_sealed_entry(info: os.stat_result, label: str, *, expected_mode: int, directory: bool) -> None:
+    expected_type = stat.S_ISDIR if directory else stat.S_ISREG
+    if _is_symlink_or_reparse(info) or not expected_type(info.st_mode):
+        fail(f"sealed application entry changed type: {label!r}")
+    if info.st_uid != 0 or info.st_gid != 0 or stat.S_IMODE(info.st_mode) != expected_mode:
+        fail(f"sealed application entry ownership or mode differs from the reviewed contract: {label!r}")
+    if not directory and info.st_nlink != 1:
+        fail(f"sealed application file must have exactly one link: {label!r}")
+
+
+def _validate_sealed_tree(root: Path, members: Sequence[dict[str, Any]]) -> None:
+    _absolute(root, "sealed application root")
+    expected_files = {str(member["path"]): member for member in members}
+    expected_directories = _expected_sealed_directories(members)
+    observed_files: set[str] = set()
+    observed_directories = {""}
+    flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        before = root.lstat()
+        root_fd = os.open(root, flags)
+    except OSError as error:
+        raise InstallError("cannot securely open sealed application root") from error
+    try:
+        current = os.fstat(root_fd)
+        if not _same_identity(before, current):
+            fail("sealed application root drifted while opening")
+        _require_sealed_entry(current, "", expected_mode=0o555, directory=True)
+
+        def visit(directory_fd: int, prefix: str) -> None:
+            try:
+                with os.scandir(directory_fd) as iterator:
+                    entries = sorted(iterator, key=lambda item: item.name)
+            except OSError as error:
+                raise InstallError("cannot enumerate sealed application tree") from error
+            for entry in entries:
+                relative = f"{prefix}/{entry.name}" if prefix else entry.name
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except OSError as error:
+                    raise InstallError(f"cannot inspect sealed application entry {relative!r}") from error
+                if _is_symlink_or_reparse(info):
+                    fail(f"sealed application tree contains a linked entry: {relative!r}")
+                if stat.S_ISDIR(info.st_mode):
+                    if relative not in expected_directories or relative in observed_directories:
+                        fail(f"sealed application tree contains an unexpected directory: {relative!r}")
+                    _require_sealed_entry(info, relative, expected_mode=0o555, directory=True)
+                    child_fd = _open_directory_at(directory_fd, entry.name, f"sealed directory {relative!r}")
+                    try:
+                        if not _same_identity(info, os.fstat(child_fd)):
+                            fail(f"sealed application directory drifted while opening: {relative!r}")
+                        observed_directories.add(relative)
+                        visit(child_fd, relative)
+                    finally:
+                        os.close(child_fd)
+                elif stat.S_ISREG(info.st_mode):
+                    member = expected_files.get(relative)
+                    if member is None or relative in observed_files:
+                        fail(f"sealed application tree contains an unexpected file: {relative!r}")
+                    _require_sealed_entry(info, relative, expected_mode=0o444, directory=False)
+                    if info.st_size != member["size"]:
+                        fail(f"sealed application file size differs from the manifest: {relative!r}")
+                    file_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+                    try:
+                        descriptor = os.open(entry.name, file_flags, dir_fd=directory_fd)
+                    except OSError as error:
+                        raise InstallError(f"cannot securely open sealed application file {relative!r}") from error
+                    try:
+                        if not _same_identity(info, os.fstat(descriptor)):
+                            fail(f"sealed application file drifted while opening: {relative!r}")
+                    finally:
+                        os.close(descriptor)
+                    observed_files.add(relative)
+                else:
+                    fail(f"sealed application tree contains a non-regular entry: {relative!r}")
+
+        visit(root_fd, "")
+    finally:
+        os.close(root_fd)
+    _require_sealed_inventory(observed_directories, observed_files, expected_directories, expected_files)
+
+
 def _target_absent(parent_fd: int) -> None:
     try:
         os.stat(TARGET_NAME, dir_fd=parent_fd, follow_symlinks=False)
@@ -455,12 +555,14 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
         staged_receipt = _validate_release(validator, args, staging_path)
         if staged_receipt != source_receipt:
             fail("staged release receipt differs from the approved source receipt")
+        _validate_sealed_tree(staging_path, members)
         _target_absent(parent_fd)
         _rename_noreplace(parent_fd, staging_leaf)
         staging_path = None
         admitted_receipt = _validate_release(validator, args, TARGET_PATH)
         if admitted_receipt != source_receipt:
             fail("admitted release receipt differs from the approved source receipt")
+        _validate_sealed_tree(TARGET_PATH, members)
     finally:
         os.close(source_root_fd)
         os.close(parent_fd)
