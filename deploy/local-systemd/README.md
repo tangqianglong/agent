@@ -430,9 +430,21 @@ root-only SHA-256 manifest, uses no-replacement file links, adds only the two
 requires all three services to remain inactive while the API and Worker remain
 disabled. Those exact `.requires` links make systemd report the lifecycle as
 `UnitFileState=enabled`; the installer separately requires an empty `WantedBy` and
-exactly the API/Worker pair in `RequiredBy`, so no boot target is admitted. A partial installation is preserved for exact operator inspection
-rather than overwritten or broadly cleaned; an incomplete run emits no success
-receipt and must not be retried blindly.
+exactly the API/Worker pair in `RequiredBy`, so no boot target is admitted. A
+failed process-level invocation rolls back only hard links, dependency symlinks and
+directories created by that invocation: hard links must still share the private
+staging inode, symlinks must retain the recorded link inode and exact relative target,
+and directories must retain the recorded device/inode and be empty. Rollback runs in
+reverse admission order and reloads systemd only after a complete identity-bound
+removal. Identity drift, non-empty directories, removal failure or rollback reload
+failure fails closed, emits no success receipt and preserves the remainder for exact
+manual recovery. The success receipt is synchronously written while the EXIT rollback
+trap and private staging identity links remain active; stdout publication failure
+therefore enters the same rollback path, although a sink may already have observed a
+partial line. This network-namespace installation process-level ordering cannot
+recover from SIGKILL, host power loss or a kernel crash. A successfully published
+network-namespace receipt records `"rollbackOnFailure":true`; an incomplete run must
+not be retried blindly.
 
 The lifecycle manager compares created namespace identities with `/proc/self/ns/net`: its execution context remains in the host network namespace, and this avoids granting `CAP_SYS_PTRACE` merely to inspect PID 1. The independently invoked read-only verifier still compares against `/proc/1/ns/net` from the host context.
 

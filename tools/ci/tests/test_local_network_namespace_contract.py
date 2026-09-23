@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -111,14 +115,21 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
     def test_rejects_installer_overwrite_activation_topology_or_dependency_regression(self) -> None:
         mutations = (
             (b"if (( $# != 7 )); then", b"if (( $# != 6 )); then"),
-            (b"/usr/bin/ln --no-target-directory -- \"${service_stage}\" \"${service_target}\"", b"/usr/bin/cp -- \"${service_stage}\" \"${service_target}\""),
-            (b"/usr/bin/ln --no-target-directory -- \"${topology_manager_stage}\" \"${TOPOLOGY_MANAGER_TARGET}\"", b"/usr/bin/true"),
-            (b"/usr/bin/ln --no-target-directory -- \"${topology_config_stage}\" \"${TOPOLOGY_CONFIG_TARGET}\"", b"/usr/bin/true"),
-            (b'  "${topology_config_sha256}" "${TOPOLOGY_CONFIG_TARGET}" > "${manifest_stage}"', b'  > "${manifest_stage}"'),
-            (b"/usr/bin/ln --symbolic --no-target-directory -- \"../${LIFECYCLE_UNIT}\" \"${api_requirement}\"", b"/usr/bin/true"),
-            (b"/usr/bin/systemctl daemon-reload", b"/usr/bin/systemctl enable --now coding-agent-api.service"),
-            (b'trap cleanup EXIT\nservice_stage="$(/usr/bin/mktemp "${UNIT_DIRECTORY}/.coding-agent-netns-unit.XXXXXX")" || fail "cannot stage lifecycle unit"',
-             b'service_stage="$(/usr/bin/mktemp "${UNIT_DIRECTORY}/.coding-agent-netns-unit.XXXXXX")" || fail "cannot stage lifecycle unit"\ntrap cleanup EXIT'),
+            (b'admit_hard_link "${service_stage}" "${service_target}" "lifecycle unit"',
+             b'/usr/bin/cp -- "${service_stage}" "${service_target}"'),
+            (b'admit_hard_link "${topology_manager_stage}" "${TOPOLOGY_MANAGER_TARGET}" "topology manager"',
+             b'/usr/bin/true'),
+            (b'admit_hard_link "${topology_config_stage}" "${TOPOLOGY_CONFIG_TARGET}" "network topology input"',
+             b'/usr/bin/true'),
+            (b'  "${topology_config_sha256}" "${TOPOLOGY_CONFIG_TARGET}" > "${manifest_stage}"',
+             b'  > "${manifest_stage}"'),
+            (b'admit_symbolic_link "../${LIFECYCLE_UNIT}" "${api_requirement}" "API lifecycle requirement"',
+             b'/usr/bin/true'),
+            (b'daemon_reload_attempted=1\n/usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"',
+             b'/usr/bin/systemctl enable --now coding-agent-api.service'),
+            (b'trap cleanup_on_exit EXIT\n\ncreate_tracked_exact_directory "${EXEC_PARENT}"',
+             b'create_tracked_exact_directory "${EXEC_PARENT}"\ntrap cleanup_on_exit EXIT'),
+            (b'"rollbackOnFailure":true', b'"rollbackOnFailure":false'),
             (b'"namespaceMutation":"none"', b'"namespaceMutation":"created"'),
             (b'"liveProductionAcceptance":"pending"', b'"liveProductionAcceptance":"passed"'),
         )
@@ -127,6 +138,161 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
                 self.assertEqual(1, self.installer.count(before))
                 with self.assertRaises(self.policy.ContractError):
                     self.validate(installer=self.installer.replace(before, after, 1))
+
+    def test_installer_keeps_identity_bound_rollback_until_receipt_publication(self) -> None:
+        text = self.installer.decode("utf-8")
+        for fragment in (
+            "install_committed=0",
+            "daemon_reload_attempted=0",
+            "rollback_admitted_hard_link() {",
+            "rollback_admitted_symbolic_link() {",
+            "rollback_created_directory() {",
+            "trap cleanup_on_exit EXIT",
+            '[[ ! -f "${target}" || -L "${target}" || ! "${target}" -ef "${source}" ]]',
+            '[[ "$(/usr/bin/readlink -- "${target}")" != "${expected_target}" ]]',
+            '[[ "$(/usr/bin/stat --format=\'%d:%i\' -- "${path}")" != "${identity}" ]]',
+            '"rollbackOnFailure":true',
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, text)
+
+        receipt = text.index('printf \'{"schema":"coding-agent-local-network-namespace-installation/v1"')
+        commit = text.index("install_committed=1")
+        trap_disable = text.index("trap - EXIT", commit)
+        staging_cleanup = text.index("cleanup_staging", trap_disable)
+        post_admission_validation = text.index(
+            'require_exact_file "${service_target}" 644 "${EXPECTED_SERVICE_SHA256}" "installed lifecycle unit"'
+        )
+        self.assertLess(post_admission_validation, receipt)
+        self.assertLess(receipt, commit)
+        self.assertLess(commit, trap_disable)
+        self.assertLess(trap_disable, staging_cleanup)
+
+    def test_identity_bound_hard_link_and_directory_rollback_execute_on_temp_paths(self) -> None:
+        bash = shutil.which("bash")
+        if bash is None and os.name == "nt":
+            for candidate in (
+                Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/bin/bash.exe",
+                Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/usr/bin/bash.exe",
+            ):
+                if candidate.is_file():
+                    bash = str(candidate)
+                    break
+        if bash is None:
+            self.fail("Bash is required to execute the rollback contract")
+
+        source = self.installer.decode("utf-8", errors="strict")
+        hard_start = source.index("rollback_admitted_hard_link() {")
+        hard_end = source.index("\n}\n\nrollback_admitted_symbolic_link()", hard_start) + 2
+        hard_function = source[hard_start:hard_end]
+        directory_start = source.index("rollback_created_directory() {")
+        directory_end = source.index("\n}\n\ncleanup_on_exit()", directory_start) + 2
+        directory_function = source[directory_start:directory_end]
+
+        def run(command: str, **environment: str):
+            return subprocess.run(
+                [bash, "-c", command],
+                env={**os.environ, **environment},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        with tempfile.TemporaryDirectory(prefix="coding-agent-netns-install-rollback-") as temporary:
+            root = Path(temporary)
+            admitted_source = root / "admitted-source"
+            admitted_target = root / "admitted-target"
+            admitted_source.write_bytes(b"reviewed-input")
+            os.link(admitted_source, admitted_target)
+            result = run(
+                hard_function + '\nrollback_admitted_hard_link "$SOURCE" "$TARGET" "test hard link"',
+                SOURCE=str(admitted_source), TARGET=str(admitted_target),
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertTrue(admitted_source.is_file())
+            self.assertFalse(admitted_target.exists())
+
+            drift_source = root / "drift-source"
+            drift_target = root / "drift-target"
+            drift_source.write_bytes(b"reviewed-input")
+            drift_target.write_bytes(b"unknown-input")
+            result = run(
+                hard_function + '\nrollback_admitted_hard_link "$SOURCE" "$TARGET" "test hard link"',
+                SOURCE=str(drift_source), TARGET=str(drift_target),
+            )
+            self.assertEqual(1, result.returncode)
+            self.assertIn("identity drift", result.stderr)
+            self.assertEqual(b"unknown-input", drift_target.read_bytes())
+
+            empty_directory = root / "empty-directory"
+            empty_directory.mkdir()
+            command = (
+                directory_function
+                + "\nIDENTITY=\"$(/usr/bin/stat --format='%d:%i' -- \"$TARGET\")\""
+                + '\nrollback_created_directory "$TARGET" "$IDENTITY" "test directory"'
+            )
+            result = run(command, TARGET=str(empty_directory))
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertFalse(empty_directory.exists())
+
+            nonempty_directory = root / "nonempty-directory"
+            nonempty_directory.mkdir()
+            (nonempty_directory / "unknown").write_bytes(b"preserve")
+            result = run(command, TARGET=str(nonempty_directory))
+            self.assertEqual(1, result.returncode)
+            self.assertIn("could not remove empty", result.stderr)
+            self.assertEqual(b"preserve", (nonempty_directory / "unknown").read_bytes())
+
+    def test_identity_bound_symbolic_link_rollback_executes_when_supported(self) -> None:
+        bash = shutil.which("bash")
+        if bash is None and os.name == "nt":
+            for candidate in (
+                Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/bin/bash.exe",
+                Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/usr/bin/bash.exe",
+            ):
+                if candidate.is_file():
+                    bash = str(candidate)
+                    break
+        if bash is None:
+            self.fail("Bash is required to execute the rollback contract")
+
+        source = self.installer.decode("utf-8", errors="strict")
+        start = source.index("rollback_admitted_symbolic_link() {")
+        end = source.index("\n}\n\nrollback_created_directory()", start) + 2
+        rollback_function = source[start:end]
+
+        def run(target: Path, expected_target: str):
+            command = (
+                rollback_function
+                + "\nIDENTITY=\"$(/usr/bin/stat --format='%d:%i' -- \"$TARGET\")\""
+                + '\nrollback_admitted_symbolic_link "$TARGET" "$EXPECTED" "$IDENTITY" "test symbolic link"'
+            )
+            return subprocess.run(
+                [bash, "-c", command],
+                env={**os.environ, "TARGET": str(target), "EXPECTED": expected_target},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        with tempfile.TemporaryDirectory(prefix="coding-agent-netns-symlink-rollback-") as temporary:
+            root = Path(temporary)
+            admitted = root / "admitted-link"
+            try:
+                os.symlink("reviewed-target", admitted)
+            except OSError as error:
+                self.skipTest(f"symlink creation is unavailable: {error}")
+            result = run(admitted, "reviewed-target")
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertFalse(admitted.is_symlink())
+
+            drift = root / "drift-link"
+            os.symlink("unknown-target", drift)
+            result = run(drift, "reviewed-target")
+            self.assertEqual(1, result.returncode)
+            self.assertIn("target drift", result.stderr)
+            self.assertTrue(drift.is_symlink())
+            self.assertEqual("unknown-target", os.readlink(drift))
 
     def test_rejects_runtime_verifier_topology_mutation_or_false_acceptance(self) -> None:
         mutations = (

@@ -25,7 +25,7 @@ SHELL_LINT_RELATIVE = Path("tools/ci/lint_shell_scripts.sh")
 EXPECTED_MANAGER_SHA256 = "565db1b93c9983c6e3805f7306e4cf7c0d8faf9a6a98fc07540545eff1138611"
 EXPECTED_TOPOLOGY_MANAGER_SHA256 = "6853dece09207403345e140ac40ce1c9dd05bdf8088880213f974daae517756c"
 EXPECTED_SERVICE_SHA256 = "e5c176dcd3eae8cff905cefe01d961a2836254aab382fadbdb211b515343737b"
-EXPECTED_INSTALLER_SHA256 = "b6f49f23e4fcdc819c030353c36822bd13525f281dc46d3239e93f580380565c"
+EXPECTED_INSTALLER_SHA256 = "861fb4ff452321d35b7b60716cd1266c5f071f160de59e6ea375d7a132fe485f"
 EXPECTED_RUNTIME_VERIFIER_SHA256 = "81d9470e76963d49408d89ba51c2938176caf2845d4e7cbc572bc39bf31f3826"
 EXPECTED_TRAFFIC_VALIDATOR_SHA256 = "855517fa2ca8e29267171496eb82713115305c513b36e35d886db3228e1142b3"
 EXPECTED_RUNTIME_CYCLE_SHA256 = "da7b24fa446d40e7f46e784e5208a1947163510a049711b1ed7507705473661f"
@@ -215,22 +215,44 @@ def validate_installer(raw: bytes) -> None:
         'topology_config_source="${config_staging}/network-topology.json"',
         'require_path_absent "${EXEC_DIRECTORY}" "network namespace executable directory"',
         'require_path_absent "${TOPOLOGY_CONFIG_TARGET}" "network topology input target"',
-        'trap cleanup EXIT\nservice_stage="$(/usr/bin/mktemp "${UNIT_DIRECTORY}/.coding-agent-netns-unit.XXXXXX")" || fail "cannot stage lifecycle unit"',
+        'daemon_reload_attempted=0\ninstall_committed=0',
+        'cleanup_staging() {',
+        'create_tracked_exact_directory() {',
+        'created_directory_identities+=("")',
+        'identity="$(/usr/bin/stat --format=\'%d:%i\' -- "${path}")"',
+        'admit_hard_link() {',
+        '[[ -f "${target}" && ! -L "${target}" && "${target}" -ef "${source}" ]]',
+        'admit_symbolic_link() {',
+        'identity="$(/usr/bin/stat --format=\'%d:%i\' -- "${target}")"',
+        '[[ "$(/usr/bin/readlink -- "${target}")" == "${expected_target}" ]]',
+        'rollback_admitted_hard_link() {',
+        '[[ ! -f "${target}" || -L "${target}" || ! "${target}" -ef "${source}" ]]',
+        'rollback_admitted_symbolic_link() {',
+        '[[ "$(/usr/bin/readlink -- "${target}")" != "${expected_target}" ]]',
+        'rollback_created_directory() {',
+        '[[ "$(/usr/bin/stat --format=\'%d:%i\' -- "${path}")" != "${identity}" ]]',
+        'if (( daemon_reload_attempted == 1 && rollback_failed == 0 )); then',
+        'Local network namespace lifecycle installation failed closed with incomplete automatic rollback.',
+        'trap cleanup_on_exit EXIT',
+        'create_tracked_exact_directory "${EXEC_PARENT}" 755 "local libexec root"',
+        'create_tracked_exact_directory "${worker_requires}" 755 "Worker requirement directory"',
+        'service_stage="$(/usr/bin/mktemp "${UNIT_DIRECTORY}/.coding-agent-netns-unit.XXXXXX")"',
         'topology_manager_stage="$(/usr/bin/mktemp "${EXEC_DIRECTORY}/.network-topology.XXXXXX")"',
         'topology_config_stage="$(/usr/bin/mktemp "${CONFIG_ROOT}/.network-topology.XXXXXX")"',
         '/usr/bin/install --owner=root --group=root --mode=0644 --no-target-directory -- "${topology_manager_source}" "${topology_manager_stage}"',
         '/usr/bin/install --owner=root --group=root --mode=0600 --no-target-directory -- "${topology_config_source}" "${topology_config_stage}"',
         '${topology_config_sha256}" "${TOPOLOGY_CONFIG_TARGET}" > "${manifest_stage}"',
-        '/usr/bin/ln --no-target-directory -- "${service_stage}" "${service_target}"',
-        '/usr/bin/ln --no-target-directory -- "${manager_stage}" "${MANAGER_TARGET}"',
-        '/usr/bin/ln --no-target-directory -- "${topology_manager_stage}" "${TOPOLOGY_MANAGER_TARGET}"',
-        '/usr/bin/ln --no-target-directory -- "${topology_config_stage}" "${TOPOLOGY_CONFIG_TARGET}"',
-        '/usr/bin/ln --symbolic --no-target-directory -- "../${LIFECYCLE_UNIT}" "${api_requirement}"',
-        '/usr/bin/ln --symbolic --no-target-directory -- "../${LIFECYCLE_UNIT}" "${worker_requirement}"',
+        'admit_hard_link "${service_stage}" "${service_target}" "lifecycle unit"',
+        'admit_hard_link "${manager_stage}" "${MANAGER_TARGET}" "namespace manager"',
+        'admit_hard_link "${topology_manager_stage}" "${TOPOLOGY_MANAGER_TARGET}" "topology manager"',
+        'admit_hard_link "${topology_config_stage}" "${TOPOLOGY_CONFIG_TARGET}" "network topology input"',
+        'admit_hard_link "${manifest_stage}" "${INPUT_MANIFEST}" "input manifest"',
+        'admit_symbolic_link "../${LIFECYCLE_UNIT}" "${api_requirement}" "API lifecycle requirement"',
+        'admit_symbolic_link "../${LIFECYCLE_UNIT}" "${worker_requirement}" "Worker lifecycle requirement"',
         'require_exact_file "${TOPOLOGY_MANAGER_TARGET}" 644 "${EXPECTED_TOPOLOGY_MANAGER_SHA256}" "installed topology manager"',
         'require_exact_file "${TOPOLOGY_CONFIG_TARGET}" 600 "${topology_config_sha256}" "installed network topology input"',
         '/usr/bin/sha256sum --check --strict --status -- "${INPUT_MANIFEST}"',
-        '/usr/bin/systemctl daemon-reload',
+        'daemon_reload_attempted=1\n/usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"',
         '/usr/bin/systemd-analyze verify "${service_target}"',
         'require_dependency "coding-agent-api.service" Requires "${LIFECYCLE_UNIT}"',
         'require_dependency "coding-agent-worker.service" Requires "${LIFECYCLE_UNIT}"',
@@ -245,12 +267,33 @@ def validate_installer(raw: bytes) -> None:
         '"namespaceMutation":"none"',
         '"networkPolicyConfigured":false',
         '"egressConfigured":false',
+        '"rollbackOnFailure":true',
         '"liveProductionAcceptance":"pending"',
+        'install_committed=1\ntrap - EXIT\ncleanup_staging',
     ))
     if text.count('require_unit_inert "coding-agent-api.service"') != 2:
         raise ContractError("network namespace installer lost API pre/post inert checks")
     if text.count('require_unit_inert "coding-agent-worker.service"') != 2:
         raise ContractError("network namespace installer lost Worker pre/post inert checks")
+    if text.count('admit_hard_link "') != 9:
+        raise ContractError("network namespace installer must admit exactly nine hard-link targets")
+    if text.count('admit_symbolic_link "') != 2:
+        raise ContractError("network namespace installer must admit exactly two dependency symlinks")
+    if text.count('/usr/bin/systemctl daemon-reload') != 2:
+        raise ContractError("network namespace installer must reload systemd on admission and complete rollback")
+    ordered = (
+        'trap cleanup_on_exit EXIT',
+        'create_tracked_exact_directory "${EXEC_PARENT}"',
+        'service_stage="$(/usr/bin/mktemp',
+        'admit_hard_link "${service_stage}" "${service_target}" "lifecycle unit"',
+        'require_exact_file "${service_target}" 644 "${EXPECTED_SERVICE_SHA256}" "installed lifecycle unit"',
+        'daemon_reload_attempted=1\n/usr/bin/systemctl daemon-reload',
+        'printf \'{"schema":"coding-agent-local-network-namespace-installation/v1"',
+        'install_committed=1\ntrap - EXIT\ncleanup_staging',
+    )
+    positions = [text.index(fragment) for fragment in ordered]
+    if positions != sorted(positions):
+        raise ContractError("network namespace installer transaction ordering drifted")
     forbidden = (
         "systemctl enable", "systemctl start", "systemctl restart", "systemctl stop",
         "systemctl disable", "systemctl preset", "--now", "ip netns add", "ip netns delete",
@@ -262,7 +305,6 @@ def validate_installer(raw: bytes) -> None:
             raise ContractError("network namespace installer expanded beyond inert first installation")
     if hashlib.sha256(raw).hexdigest() != EXPECTED_INSTALLER_SHA256:
         raise ContractError("network namespace lifecycle installer SHA-256 differs")
-
 
 def validate_runtime_verifier(raw: bytes) -> None:
     text = decode_source(raw, "network namespace runtime verifier")
@@ -444,7 +486,11 @@ def validate_documentation(readme_raw: bytes, shell_lint_raw: bytes) -> None:
     for statement in (
         "installs an inert namespace lifecycle and exact Requires dependencies without enabling or starting any service",
         "creates isolated namespaces plus exactly two reviewed filtered role links with no default route",
-        "partial installation is preserved for exact operator inspection rather than overwritten or broadly cleaned",
+        "failed process-level invocation rolls back only hard links, dependency symlinks and directories created by that invocation",
+        "The success receipt is synchronously written while the EXIT rollback trap and private staging identity links remain active",
+        "stdout publication failure therefore enters the same rollback path",
+        "This network-namespace installation process-level ordering cannot recover from SIGKILL, host power loss or a kernel crash",
+        'network-namespace receipt records `"rollbackOnFailure":true`',
         "executes ten synthetic TCP probes across the admitted host-peer and no-route boundaries",
         "does not configure relays, NAT, default routes, SQL/model connectivity or production readiness",
     ):

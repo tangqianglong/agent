@@ -70,16 +70,6 @@ require_exact_directory() {
     || fail "${label} metadata differs from the reviewed contract"
 }
 
-ensure_exact_directory() {
-  local path="$1"
-  local mode="$2"
-  local label="$3"
-  if [[ ! -e "${path}" && ! -L "${path}" ]]; then
-    /usr/bin/mkdir --mode="${mode}" -- "${path}" || fail "cannot create ${label}"
-  fi
-  require_exact_directory "${path}" "${mode}" "${label}"
-}
-
 require_safe_file() {
   local path="$1"
   local label="$2"
@@ -261,27 +251,217 @@ for namespace in agent-api agent-worker; do
   done <<< "${namespace_inventory}"
 done
 
-ensure_exact_directory "${EXEC_PARENT}" 755 "local libexec root"
-ensure_exact_directory "${NETNS_CONFIG_ROOT}" 755 "network namespace configuration root"
-/usr/bin/mkdir --mode=0755 -- "${EXEC_DIRECTORY}"
-/usr/bin/mkdir --mode=0755 -- "${API_CONFIG_ROOT}"
-/usr/bin/mkdir --mode=0755 -- "${WORKER_CONFIG_ROOT}"
-/usr/bin/mkdir --mode=0755 -- "${api_requires}"
-/usr/bin/mkdir --mode=0755 -- "${worker_requires}"
-require_exact_directory "${EXEC_DIRECTORY}" 755 "network namespace executable directory"
-require_exact_directory "${API_CONFIG_ROOT}" 755 "API network namespace configuration directory"
-require_exact_directory "${WORKER_CONFIG_ROOT}" 755 "Worker network namespace configuration directory"
-require_exact_directory "${api_requires}" 755 "API requirement directory"
-require_exact_directory "${worker_requires}" 755 "Worker requirement directory"
-
 stage_paths=()
-cleanup() {
+admitted_hard_link_sources=()
+admitted_hard_link_targets=()
+admitted_hard_link_labels=()
+admitted_symbolic_link_targets=()
+admitted_symbolic_link_values=()
+admitted_symbolic_link_identities=()
+admitted_symbolic_link_labels=()
+created_directory_paths=()
+created_directory_identities=()
+created_directory_labels=()
+daemon_reload_attempted=0
+install_committed=0
+
+cleanup_staging() {
   local stage_path
+  local cleanup_failed=0
   for stage_path in "${stage_paths[@]}"; do
-    /usr/bin/rm --force -- "${stage_path}" 2>/dev/null || true
+    if [[ ! -e "${stage_path}" && ! -L "${stage_path}" ]]; then
+      continue
+    fi
+    if ! /usr/bin/rm --force -- "${stage_path}"; then
+      printf 'Local network namespace lifecycle installation could not remove staging path %s; manual recovery is required.\n' \
+        "${stage_path}" >&2
+      cleanup_failed=1
+    fi
   done
+  return "${cleanup_failed}"
 }
-trap cleanup EXIT
+
+create_tracked_exact_directory() {
+  local path="$1"
+  local mode="$2"
+  local label="$3"
+  local identity
+  local index
+
+  if [[ ! -e "${path}" && ! -L "${path}" ]]; then
+    /usr/bin/mkdir --mode="${mode}" -- "${path}" || fail "cannot create ${label}"
+    created_directory_paths+=("${path}")
+    created_directory_identities+=("")
+    created_directory_labels+=("${label}")
+    index=$((${#created_directory_paths[@]} - 1))
+    identity="$(/usr/bin/stat --format='%d:%i' -- "${path}")" || fail "cannot record ${label} identity"
+    created_directory_identities[${index}]="${identity}"
+  fi
+  require_exact_directory "${path}" "${mode}" "${label}"
+}
+
+admit_hard_link() {
+  local source="$1"
+  local target="$2"
+  local label="$3"
+
+  /usr/bin/ln --no-target-directory -- "${source}" "${target}" || fail "cannot admit ${label} without replacement"
+  admitted_hard_link_sources+=("${source}")
+  admitted_hard_link_targets+=("${target}")
+  admitted_hard_link_labels+=("${label}")
+  [[ -f "${target}" && ! -L "${target}" && "${target}" -ef "${source}" ]] \
+    || fail "admitted ${label} identity drifted"
+}
+
+admit_symbolic_link() {
+  local expected_target="$1"
+  local target="$2"
+  local label="$3"
+  local identity
+  local index
+
+  /usr/bin/ln --symbolic --no-target-directory -- "${expected_target}" "${target}" \
+    || fail "cannot create ${label}"
+  admitted_symbolic_link_targets+=("${target}")
+  admitted_symbolic_link_values+=("${expected_target}")
+  admitted_symbolic_link_identities+=("")
+  admitted_symbolic_link_labels+=("${label}")
+  index=$((${#admitted_symbolic_link_targets[@]} - 1))
+  identity="$(/usr/bin/stat --format='%d:%i' -- "${target}")" || fail "cannot record ${label} identity"
+  admitted_symbolic_link_identities[${index}]="${identity}"
+  [[ "$(/usr/bin/readlink -- "${target}")" == "${expected_target}" ]] \
+    || fail "admitted ${label} target drifted"
+}
+
+rollback_admitted_hard_link() {
+  local source="$1"
+  local target="$2"
+  local label="$3"
+
+  if [[ ! -e "${target}" && ! -L "${target}" ]]; then
+    return 0
+  fi
+  if [[ ! -f "${target}" || -L "${target}" || ! "${target}" -ef "${source}" ]]; then
+    printf 'Local network namespace lifecycle rollback refused %s identity drift; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  fi
+  if ! /usr/bin/rm --force -- "${target}"; then
+    printf 'Local network namespace lifecycle rollback could not remove admitted %s; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  fi
+}
+
+rollback_admitted_symbolic_link() {
+  local target="$1"
+  local expected_target="$2"
+  local identity="$3"
+  local label="$4"
+
+  if [[ ! -e "${target}" && ! -L "${target}" ]]; then
+    return 0
+  fi
+  if [[ ! -L "${target}" || -z "${identity}" ]]; then
+    printf 'Local network namespace lifecycle rollback refused %s identity drift; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  fi
+  if [[ "$(/usr/bin/stat --format='%d:%i' -- "${target}")" != "${identity}" ]]; then
+    printf 'Local network namespace lifecycle rollback refused %s inode drift; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  fi
+  if [[ "$(/usr/bin/readlink -- "${target}")" != "${expected_target}" ]]; then
+    printf 'Local network namespace lifecycle rollback refused %s target drift; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  fi
+  if ! /usr/bin/rm --force -- "${target}"; then
+    printf 'Local network namespace lifecycle rollback could not remove admitted %s; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  fi
+}
+
+rollback_created_directory() {
+  local path="$1"
+  local identity="$2"
+  local label="$3"
+
+  if [[ ! -e "${path}" && ! -L "${path}" ]]; then
+    return 0
+  fi
+  if [[ ! -d "${path}" || -L "${path}" || -z "${identity}" ]]; then
+    printf 'Local network namespace lifecycle rollback refused %s identity drift; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  fi
+  if [[ "$(/usr/bin/stat --format='%d:%i' -- "${path}")" != "${identity}" ]]; then
+    printf 'Local network namespace lifecycle rollback refused %s inode drift; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  fi
+  if ! /usr/bin/rmdir -- "${path}"; then
+    printf 'Local network namespace lifecycle rollback could not remove empty %s; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  fi
+}
+
+cleanup_on_exit() {
+  local exit_code=$?
+  local rollback_failed=0
+  local index
+  trap - EXIT
+
+  if (( exit_code != 0 && install_committed == 0 )); then
+    for ((index=${#admitted_symbolic_link_targets[@]} - 1; index >= 0; index--)); do
+      rollback_admitted_symbolic_link \
+        "${admitted_symbolic_link_targets[${index}]}" \
+        "${admitted_symbolic_link_values[${index}]}" \
+        "${admitted_symbolic_link_identities[${index}]}" \
+        "${admitted_symbolic_link_labels[${index}]}" || rollback_failed=1
+    done
+    for ((index=${#admitted_hard_link_targets[@]} - 1; index >= 0; index--)); do
+      rollback_admitted_hard_link \
+        "${admitted_hard_link_sources[${index}]}" \
+        "${admitted_hard_link_targets[${index}]}" \
+        "${admitted_hard_link_labels[${index}]}" || rollback_failed=1
+    done
+    if (( rollback_failed == 0 )); then
+      cleanup_staging || rollback_failed=1
+    fi
+    if (( rollback_failed == 0 )); then
+      for ((index=${#created_directory_paths[@]} - 1; index >= 0; index--)); do
+        rollback_created_directory \
+          "${created_directory_paths[${index}]}" \
+          "${created_directory_identities[${index}]}" \
+          "${created_directory_labels[${index}]}" || rollback_failed=1
+      done
+    fi
+    if (( daemon_reload_attempted == 1 && rollback_failed == 0 )); then
+      if ! /usr/bin/systemctl daemon-reload; then
+        printf 'Local network namespace lifecycle rollback could not reload systemd; manual recovery is required.\n' >&2
+        rollback_failed=1
+      fi
+    fi
+  fi
+
+  if (( rollback_failed == 1 )); then
+    printf 'Local network namespace lifecycle installation failed closed with incomplete automatic rollback.\n' >&2
+  fi
+  exit "${exit_code}"
+}
+trap cleanup_on_exit EXIT
+
+create_tracked_exact_directory "${EXEC_PARENT}" 755 "local libexec root"
+create_tracked_exact_directory "${NETNS_CONFIG_ROOT}" 755 "network namespace configuration root"
+create_tracked_exact_directory "${EXEC_DIRECTORY}" 755 "network namespace executable directory"
+create_tracked_exact_directory "${API_CONFIG_ROOT}" 755 "API network namespace configuration directory"
+create_tracked_exact_directory "${WORKER_CONFIG_ROOT}" 755 "Worker network namespace configuration directory"
+create_tracked_exact_directory "${api_requires}" 755 "API requirement directory"
+create_tracked_exact_directory "${worker_requires}" 755 "Worker requirement directory"
 service_stage="$(/usr/bin/mktemp "${UNIT_DIRECTORY}/.coding-agent-netns-unit.XXXXXX")" || fail "cannot stage lifecycle unit"
 stage_paths+=("${service_stage}")
 manager_stage="$(/usr/bin/mktemp "${EXEC_DIRECTORY}/.network-namespaces.XXXXXX")" || fail "cannot stage namespace manager"
@@ -321,19 +501,17 @@ expected_manifest_sha256="$(sha256_file "${manifest_stage}")"
 [[ "$(sha256_file "${service_stage}")" == "${EXPECTED_SERVICE_SHA256}" ]] || fail "staged lifecycle unit drifted"
 [[ "$(sha256_file "${manager_stage}")" == "${EXPECTED_MANAGER_SHA256}" ]] || fail "staged namespace manager drifted"
 [[ "$(sha256_file "${topology_manager_stage}")" == "${EXPECTED_TOPOLOGY_MANAGER_SHA256}" ]] || fail "staged topology manager drifted"
-/usr/bin/ln --no-target-directory -- "${service_stage}" "${service_target}" || fail "cannot admit lifecycle unit without replacement"
-/usr/bin/ln --no-target-directory -- "${manager_stage}" "${MANAGER_TARGET}" || fail "cannot admit namespace manager without replacement"
-/usr/bin/ln --no-target-directory -- "${topology_manager_stage}" "${TOPOLOGY_MANAGER_TARGET}" || fail "cannot admit topology manager without replacement"
-/usr/bin/ln --no-target-directory -- "${api_resolv_stage}" "${API_CONFIG_ROOT}/resolv.conf" || fail "cannot admit API resolver input without replacement"
-/usr/bin/ln --no-target-directory -- "${api_hosts_stage}" "${API_CONFIG_ROOT}/hosts" || fail "cannot admit API hosts input without replacement"
-/usr/bin/ln --no-target-directory -- "${worker_resolv_stage}" "${WORKER_CONFIG_ROOT}/resolv.conf" || fail "cannot admit Worker resolver input without replacement"
-/usr/bin/ln --no-target-directory -- "${worker_hosts_stage}" "${WORKER_CONFIG_ROOT}/hosts" || fail "cannot admit Worker hosts input without replacement"
-/usr/bin/ln --no-target-directory -- "${topology_config_stage}" "${TOPOLOGY_CONFIG_TARGET}" || fail "cannot admit network topology input without replacement"
-/usr/bin/ln --no-target-directory -- "${manifest_stage}" "${INPUT_MANIFEST}" || fail "cannot admit input manifest without replacement"
-/usr/bin/ln --symbolic --no-target-directory -- "../${LIFECYCLE_UNIT}" "${api_requirement}" || fail "cannot bind API unit to namespace lifecycle"
-/usr/bin/ln --symbolic --no-target-directory -- "../${LIFECYCLE_UNIT}" "${worker_requirement}" || fail "cannot bind Worker unit to namespace lifecycle"
-cleanup
-trap - EXIT
+admit_hard_link "${service_stage}" "${service_target}" "lifecycle unit"
+admit_hard_link "${manager_stage}" "${MANAGER_TARGET}" "namespace manager"
+admit_hard_link "${topology_manager_stage}" "${TOPOLOGY_MANAGER_TARGET}" "topology manager"
+admit_hard_link "${api_resolv_stage}" "${API_CONFIG_ROOT}/resolv.conf" "API resolver input"
+admit_hard_link "${api_hosts_stage}" "${API_CONFIG_ROOT}/hosts" "API hosts input"
+admit_hard_link "${worker_resolv_stage}" "${WORKER_CONFIG_ROOT}/resolv.conf" "Worker resolver input"
+admit_hard_link "${worker_hosts_stage}" "${WORKER_CONFIG_ROOT}/hosts" "Worker hosts input"
+admit_hard_link "${topology_config_stage}" "${TOPOLOGY_CONFIG_TARGET}" "network topology input"
+admit_hard_link "${manifest_stage}" "${INPUT_MANIFEST}" "input manifest"
+admit_symbolic_link "../${LIFECYCLE_UNIT}" "${api_requirement}" "API lifecycle requirement"
+admit_symbolic_link "../${LIFECYCLE_UNIT}" "${worker_requirement}" "Worker lifecycle requirement"
 
 require_exact_file "${service_target}" 644 "${EXPECTED_SERVICE_SHA256}" "installed lifecycle unit"
 require_exact_file "${MANAGER_TARGET}" 755 "${EXPECTED_MANAGER_SHA256}" "installed namespace manager"
@@ -348,6 +526,7 @@ require_exact_file "${INPUT_MANIFEST}" 600 "${expected_manifest_sha256}" "instal
 [[ "$(/usr/bin/readlink -- "${api_requirement}")" == "../${LIFECYCLE_UNIT}" ]] || fail "API requirement link drifted"
 [[ "$(/usr/bin/readlink -- "${worker_requirement}")" == "../${LIFECYCLE_UNIT}" ]] || fail "Worker requirement link drifted"
 
+daemon_reload_attempted=1
 /usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"
 verify_output="$(/usr/bin/systemd-analyze verify "${service_target}" "${UNIT_DIRECTORY}/coding-agent-api.service" "${UNIT_DIRECTORY}/coding-agent-worker.service" 2>&1)" \
   || fail "systemd rejected the installed namespace lifecycle contract"
@@ -379,5 +558,8 @@ require_dependency "coding-agent-worker.service" Requires "${LIFECYCLE_UNIT}"
 require_dependency "coding-agent-api.service" After "${LIFECYCLE_UNIT}"
 require_dependency "coding-agent-worker.service" After "${LIFECYCLE_UNIT}"
 
-printf '{"schema":"coding-agent-local-network-namespace-installation/v1","status":"installed-inert-lifecycle","managerSha256":"%s","topologyManagerSha256":"%s","serviceSha256":"%s","apiResolvSha256":"%s","apiHostsSha256":"%s","workerResolvSha256":"%s","workerHostsSha256":"%s","topologyConfigSha256":"%s","apiRequired":true,"workerRequired":true,"unitFileState":"enabled","bootTargetWanted":false,"active":false,"namespaceMutation":"none","networkPolicyConfigured":false,"egressConfigured":false,"liveProductionAcceptance":"pending"}\n' \
+printf '{"schema":"coding-agent-local-network-namespace-installation/v1","status":"installed-inert-lifecycle","managerSha256":"%s","topologyManagerSha256":"%s","serviceSha256":"%s","apiResolvSha256":"%s","apiHostsSha256":"%s","workerResolvSha256":"%s","workerHostsSha256":"%s","topologyConfigSha256":"%s","apiRequired":true,"workerRequired":true,"unitFileState":"enabled","bootTargetWanted":false,"active":false,"namespaceMutation":"none","networkPolicyConfigured":false,"egressConfigured":false,"rollbackOnFailure":true,"liveProductionAcceptance":"pending"}\n' \
   "${EXPECTED_MANAGER_SHA256}" "${EXPECTED_TOPOLOGY_MANAGER_SHA256}" "${EXPECTED_SERVICE_SHA256}" "${api_resolv_sha256}" "${api_hosts_sha256}" "${worker_resolv_sha256}" "${worker_hosts_sha256}" "${topology_config_sha256}"
+install_committed=1
+trap - EXIT
+cleanup_staging || true
