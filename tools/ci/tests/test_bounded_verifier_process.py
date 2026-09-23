@@ -233,18 +233,24 @@ class RealOwnedProcessTests(unittest.TestCase):
     def test_inherited_descendant_pipe_does_not_extend_deadline(self):
         # The fixture descendant is self-terminating. No PID discovery/termination
         # is used; production containment of descendants is explicitly not claimed.
-        code = inherited_pipe_fixture.command(self.root)
+        code = inherited_pipe_fixture.command(self.root, completion_delay_seconds=8)
         start = time.monotonic()
         with self.assertRaises(gate.BoundedProcessError):
-            self.run_child(code, timeout=2.0)
-        self.assertLess(time.monotonic() - start, 5)
+            self.run_child(code, timeout=5.0)
+        self.assertLess(time.monotonic() - start, 8)
         self.assert_reaped()
-        self.assertEqual((self.root / "descendant-started").read_bytes(), b"started")
-        self.assertFalse((self.root / "descendant-finished").exists())
-        deadline = time.monotonic() + 6
-        while not (self.root / "descendant-finished").exists() and time.monotonic() < deadline:
+        started = self.root / "descendant-started"
+        finished = self.root / "descendant-finished"
+        self.assertFalse(finished.exists())
+        start_deadline = time.monotonic() + 2
+        while not started.exists() and time.monotonic() < start_deadline:
             time.sleep(0.02)
-        self.assertEqual((self.root / "descendant-finished").read_bytes(), b"done")
+        self.assertEqual(started.read_bytes(), b"started")
+        self.assertFalse(finished.exists())
+        deadline = time.monotonic() + 10
+        while not finished.exists() and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(finished.read_bytes(), b"done")
 
     def test_repeated_failures_followed_by_success(self):
         for _ in range(4):

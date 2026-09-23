@@ -23,6 +23,12 @@ class InheritedPipeFixtureTests(unittest.TestCase):
         self.assertEqual(len(args), 1)
         return args[0], kwargs
 
+    def test_completion_delay_is_bounded_integer_configuration(self):
+        root = Path(tempfile.gettempdir()) / "unused-fixture"
+        for value in (0, -1, 31, 1.0, True, None):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                fixture.command(root, completion_delay_seconds=value)
+
     def test_original_native_argv_pipe_inheritance_and_delay_are_preserved(self):
         argv, options = self.launch_arguments(Path(tempfile.gettempdir()) / "unused-fixture")
         self.assertEqual(argv[:3], [sys.executable, "-B", "-c"])
@@ -33,7 +39,7 @@ class InheritedPipeFixtureTests(unittest.TestCase):
         sleeps = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
                   and isinstance(n.func, ast.Attribute) and n.func.attr == "sleep"]
         self.assertEqual(len(sleeps), 1)
-        self.assertEqual(ast.literal_eval(sleeps[0].args[0]), 2)
+        self.assertEqual(ast.literal_eval(sleeps[0].args[0]), 3)
         self.assertNotIn("shell", options)
 
     def test_launch_cwd_is_the_resolved_parent_not_a_late_interpreter_chdir(self):
@@ -43,15 +49,19 @@ class InheritedPipeFixtureTests(unittest.TestCase):
         self.assertEqual(Path(options["cwd"]), root.resolve().parent)
         self.assertNotEqual(Path(options["cwd"]), root.resolve())
 
-    def test_marker_is_absolute_and_published_after_complete_bytes(self):
+    def test_markers_are_absolute_and_published_after_complete_bytes(self):
         root = Path(tempfile.gettempdir()) / "unused-fixture"
         argv, _ = self.launch_arguments(root)
         paths = [n for n in ast.walk(ast.parse(argv[3])) if isinstance(n, ast.Call)
                  and isinstance(n.func, ast.Name) and n.func.id == "Path"]
-        self.assertEqual(len(paths), 1)
-        marker = Path(ast.literal_eval(paths[0].args[0]))
-        self.assertTrue(marker.is_absolute())
-        self.assertEqual(marker, root.resolve() / "descendant-finished")
+        self.assertEqual(len(paths), 2)
+        markers = {Path(ast.literal_eval(node.args[0])) for node in paths}
+        self.assertEqual(markers, {
+            root.resolve() / "descendant-started",
+            root.resolve() / "descendant-finished",
+        })
+        self.assertTrue(all(marker.is_absolute() for marker in markers))
+        self.assertIn("started_stage.write_bytes(b'started'); started_stage.replace(started)", argv[3])
         self.assertIn("stage.write_bytes(b'done'); stage.replace(marker)", argv[3])
 
     def exercise_live_directory(self, name, *, inside=False, interpreter_chdir=False,
@@ -65,6 +75,7 @@ class InheritedPipeFixtureTests(unittest.TestCase):
             root.mkdir()
             self.assertTrue(root.resolve().is_relative_to(control))
             self.assertNotEqual(root.resolve(), control)
+            started = root / "descendant-started"
             marker = root / "descendant-finished"
             ready, release = control / "ready", control / "release"
             argv, options = self.launch_arguments(root)
@@ -92,7 +103,9 @@ class InheritedPipeFixtureTests(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertTrue(ready.exists(), "fixture never published its held completion")
                 self.assertIsNone(process.poll(), "test must observe a still-running descendant")
+                self.assertEqual(started.read_bytes(), b"started")
                 self.assertEqual(marker.read_bytes(), b"done")
+                self.assertFalse(started.with_suffix(".ready").exists())
                 self.assertFalse(marker.with_suffix(".ready").exists())
                 self.assertFalse((control / "descendant-finished").exists())
                 interpreter_pid = int(ready.read_text(encoding="ascii"))
@@ -108,6 +121,7 @@ class InheritedPipeFixtureTests(unittest.TestCase):
                     self.assertNotEqual(interpreter_pid, process.pid)
                 # Only the newly created, verified fixture leaf is removed, never a
                 # computed ancestor or unrelated user directory. Child is still alive.
+                started.unlink()
                 marker.unlink()
                 if inside and not direct_interpreter:
                     with self.assertRaises(PermissionError) as caught:

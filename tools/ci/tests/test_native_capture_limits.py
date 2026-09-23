@@ -73,15 +73,21 @@ class ActualNativeCaptureTests(unittest.TestCase):
         # Self-terminating fixture; no PID discovery/kill and no process-tree containment claim.
         with tempfile.TemporaryDirectory(prefix="native-capture-") as directory:
             root = Path(directory)
+            started = root / "descendant-started"
             marker = root / "descendant-finished"
-            code = inherited_pipe_fixture.command(root)
+            code = inherited_pipe_fixture.command(root, completion_delay_seconds=8)
             try:
-                result = self.invoke(code, timeout=0.5, cwd=root)
+                result = self.invoke(code, timeout=5.0, cwd=root)
                 self.assertEqual(result.returncode, 124)
                 self.assertFalse(marker.exists(), "runner waited for descendant pipe EOF")
                 self.assertEqual(result.stdout, b"")
+                start_deadline = time.monotonic() + 2
+                while not started.exists() and time.monotonic() < start_deadline:
+                    time.sleep(0.02)
+                self.assertEqual(started.read_bytes(), b"started")
+                self.assertFalse(marker.exists(), "runner waited for descendant completion")
             finally:
-                deadline = time.monotonic() + 6
+                deadline = time.monotonic() + 10
                 while not marker.exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
                 self.assertEqual(marker.read_bytes(), b"done")
