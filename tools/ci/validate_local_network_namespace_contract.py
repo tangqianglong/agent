@@ -18,6 +18,7 @@ TOPOLOGY_MANAGER_RELATIVE = Path("tools/ci/manage_local_network_topology.py")
 SERVICE_RELATIVE = Path("deploy/local-systemd/coding-agent-network-namespaces.service")
 INSTALLER_RELATIVE = Path("tools/ci/install_local_network_namespace_lifecycle.sh")
 RUNTIME_VERIFIER_RELATIVE = Path("tools/ci/verify_local_network_namespace_runtime.sh")
+TRAFFIC_VALIDATOR_RELATIVE = Path("tools/ci/validate_local_network_topology_traffic.py")
 RUNTIME_CYCLE_RELATIVE = Path("tools/ci/validate_local_network_namespace_runtime_cycle.sh")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
 SHELL_LINT_RELATIVE = Path("tools/ci/lint_shell_scripts.sh")
@@ -26,7 +27,8 @@ EXPECTED_TOPOLOGY_MANAGER_SHA256 = "6853dece09207403345e140ac40ce1c9dd05bdf80888
 EXPECTED_SERVICE_SHA256 = "e5c176dcd3eae8cff905cefe01d961a2836254aab382fadbdb211b515343737b"
 EXPECTED_INSTALLER_SHA256 = "b6f49f23e4fcdc819c030353c36822bd13525f281dc46d3239e93f580380565c"
 EXPECTED_RUNTIME_VERIFIER_SHA256 = "81d9470e76963d49408d89ba51c2938176caf2845d4e7cbc572bc39bf31f3826"
-EXPECTED_RUNTIME_CYCLE_SHA256 = "f23108849bb778d049fd28d6053d9a13e2acba50314acd8a71677f3192b84cbc"
+EXPECTED_TRAFFIC_VALIDATOR_SHA256 = "855517fa2ca8e29267171496eb82713115305c513b36e35d886db3228e1142b3"
+EXPECTED_RUNTIME_CYCLE_SHA256 = "da7b24fa446d40e7f46e784e5208a1947163510a049711b1ed7507705473661f"
 
 
 class ContractError(ValueError):
@@ -321,14 +323,60 @@ def validate_runtime_verifier(raw: bytes) -> None:
         raise ContractError("network namespace runtime verifier SHA-256 differs")
 
 
+def validate_traffic_validator(raw: bytes) -> None:
+    text = decode_source(raw, "network topology traffic validator")
+    require_fragments(text, "network topology traffic validator", (
+        'CONFIG_PATH = Path("/etc/coding-agent/network-topology.json")',
+        'IP_BINARY = Path("/usr/sbin/ip")',
+        'PYTHON_BINARY = Path("/usr/bin/python3")',
+        'EXPECTED_POLICY_SHA256 = "64d1116215d1ae89c7f30bf32c79f2db49e040a92a05e463bac1fe7b169821a6"',
+        'flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)',
+        'not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_gid != 0',
+        'stat.S_IMODE(metadata.st_mode) != 0o600 or metadata.st_nlink != 1',
+        'TrafficCase("api-egress-sql-allowed", "host", "api", "api-host", 1433, "allowed")',
+        'TrafficCase("api-egress-model-denied", "host", "api", "api-host", 3128, "firewall-drop")',
+        'TrafficCase("worker-egress-model-allowed", "host", "worker", "worker-host", 3128, "allowed")',
+        'TrafficCase("worker-egress-public-denied", "host", "worker", "worker-host", 8080, "firewall-drop")',
+        'TrafficCase("api-public-ingress-allowed", "api", "host", "api-namespace", 8080, "allowed")',
+        'TrafficCase("api-unreviewed-ingress-denied", "api", "host", "api-namespace", 9999, "firewall-drop")',
+        'TrafficCase("worker-management-ingress-allowed", "worker", "host", "worker-namespace", 8081, "allowed")',
+        'TrafficCase("worker-public-ingress-denied", "worker", "host", "worker-namespace", 8080, "firewall-drop")',
+        'TrafficCase("api-to-worker-denied", "worker", "api", "worker-namespace", 8081, "no-route")',
+        'TrafficCase("worker-direct-egress-denied", None, "worker", "documentation-test-net", 443, "no-route")',
+        'return [str(IP_BINARY), "netns", "exec", f"agent-{context}", *command]',
+        'if error.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH):',
+        '"defaultRoutePresent": False',
+        '"interRoleTrafficAllowed": False',
+        '"directExternalEgressAllowed": False',
+        '"relayConfigured": False',
+        '"apiWorkerMutation": "none"',
+        '"liveProductionAcceptance": "pending"',
+    ))
+    if text.count("TrafficCase(") != 10:
+        raise ContractError("traffic validator case inventory differs")
+    forbidden = (
+        "shell=True", "os.system(", "subprocess.call(",
+        '[str(IP_BINARY), "route"', '[str(IP_BINARY), "link"',
+        '[str(IP_BINARY), "netns", "add"', '[str(IP_BINARY), "netns", "delete"',
+    )
+    for fragment in forbidden:
+        if fragment in text:
+            raise ContractError("traffic validator expanded beyond bounded probes")
+    if hashlib.sha256(raw).hexdigest() != EXPECTED_TRAFFIC_VALIDATOR_SHA256:
+        raise ContractError("network topology traffic validator SHA-256 differs")
+
+
 def validate_runtime_cycle(raw: bytes) -> None:
     text = decode_source(raw, "network namespace runtime cycle")
     require_fragments(text, "network namespace runtime cycle", (
         f'EXPECTED_VERIFIER_SHA256="{EXPECTED_RUNTIME_VERIFIER_SHA256}"',
+        f'EXPECTED_TRAFFIC_VALIDATOR_SHA256="{EXPECTED_TRAFFIC_VALIDATOR_SHA256}"',
         '(( $# == 0 )) || fail "this bounded validation cycle accepts no arguments"',
         '[[ "$(/usr/bin/id -u)" == "0" ]]',
         'SCRIPT_PATH="$(/usr/bin/readlink -e -- "${BASH_SOURCE[0]}")" || fail "cannot resolve validation cycle path"\nreadonly SCRIPT_PATH',
         'SCRIPT_DIRECTORY="$(/usr/bin/dirname -- "${SCRIPT_PATH}")" || fail "cannot resolve validation cycle directory"\nreadonly SCRIPT_DIRECTORY',
+        'readonly TRAFFIC_VALIDATOR="${SCRIPT_DIRECTORY}/validate_local_network_topology_traffic.py"',
+        'require_verifier_source\nrequire_traffic_validator_source\n[[',
         'trap cleanup_on_exit EXIT',
         '/usr/bin/systemd-run \\\n  --quiet \\\n  --collect',
         '--unit="${ANCHOR}"',
@@ -338,11 +386,16 @@ def validate_runtime_cycle(raw: bytes) -> None:
         '--property=RuntimeMaxSec=30s',
         '--property="Upholds=${LIFECYCLE}"',
         '/bin/bash "${VERIFIER}" started --validation-anchor',
+        '/usr/bin/python3 -B "${TRAFFIC_VALIDATOR}"',
         '/usr/bin/systemctl stop -- "${ANCHOR}"\nwait_state "${LIFECYCLE}" inactive dead',
         'wait_state "${LIFECYCLE}" inactive dead',
         'wait_load_state "${ANCHOR}" not-found',
         '"anchorTransient":true',
         '"anchorRuntimeLimitSeconds":30',
+        '"trafficValidation":"passed"',
+        '"trafficCases":10',
+        '"allowedTrafficCases":4',
+        '"deniedTrafficCases":6',
         '"apiWorkerMutation":"none"',
         '"cleanupVerified":true',
         '"liveProductionAcceptance":"pending"',
@@ -353,6 +406,8 @@ def validate_runtime_cycle(raw: bytes) -> None:
         raise ContractError("runtime cycle must verify both initial and final stopped states")
     if text.count('/bin/bash "${VERIFIER}" started --validation-anchor') != 1:
         raise ContractError("runtime cycle must verify exactly one admitted held state")
+    if text.count('/usr/bin/python3 -B "${TRAFFIC_VALIDATOR}"') != 1:
+        raise ContractError("runtime cycle must execute exactly one hash-pinned traffic validation")
     forbidden = (
         "systemctl start", "systemctl enable", "systemctl restart", "systemctl disable",
         "ip netns add", "ip netns delete", "ip link add", "ip route add", "iptables",
@@ -390,6 +445,7 @@ def validate_documentation(readme_raw: bytes, shell_lint_raw: bytes) -> None:
         "installs an inert namespace lifecycle and exact Requires dependencies without enabling or starting any service",
         "creates isolated namespaces plus exactly two reviewed filtered role links with no default route",
         "partial installation is preserved for exact operator inspection rather than overwritten or broadly cleaned",
+        "executes ten synthetic TCP probes across the admitted host-peer and no-route boundaries",
         "does not configure relays, NAT, default routes, SQL/model connectivity or production readiness",
     ):
         if normalized.count(statement) != 1:
@@ -398,13 +454,15 @@ def validate_documentation(readme_raw: bytes, shell_lint_raw: bytes) -> None:
 
 def validate_contract(manager_raw: bytes, topology_manager_raw: bytes,
                       service_raw: bytes, installer_raw: bytes,
-                      runtime_verifier_raw: bytes, runtime_cycle_raw: bytes,
-                      readme_raw: bytes, shell_lint_raw: bytes) -> None:
+                      runtime_verifier_raw: bytes, traffic_validator_raw: bytes,
+                      runtime_cycle_raw: bytes, readme_raw: bytes,
+                      shell_lint_raw: bytes) -> None:
     validate_manager(manager_raw)
     validate_topology_manager(topology_manager_raw)
     validate_service(service_raw)
     validate_installer(installer_raw)
     validate_runtime_verifier(runtime_verifier_raw)
+    validate_traffic_validator(traffic_validator_raw)
     validate_runtime_cycle(runtime_cycle_raw)
     validate_documentation(readme_raw, shell_lint_raw)
 
@@ -416,6 +474,7 @@ def validate_repository(root: Path) -> None:
         read_bounded_regular(root / SERVICE_RELATIVE, "network namespace lifecycle unit"),
         read_bounded_regular(root / INSTALLER_RELATIVE, "network namespace lifecycle installer"),
         read_bounded_regular(root / RUNTIME_VERIFIER_RELATIVE, "network namespace runtime verifier"),
+        read_bounded_regular(root / TRAFFIC_VALIDATOR_RELATIVE, "network topology traffic validator"),
         read_bounded_regular(root / RUNTIME_CYCLE_RELATIVE, "network namespace runtime cycle"),
         read_bounded_regular(root / README_RELATIVE, "local systemd README"),
         read_bounded_regular(root / SHELL_LINT_RELATIVE, "shell quality gate"),

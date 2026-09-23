@@ -12,6 +12,7 @@ TOPOLOGY_MANAGER = ROOT / "tools/ci/manage_local_network_topology.py"
 SERVICE = ROOT / "deploy/local-systemd/coding-agent-network-namespaces.service"
 INSTALLER = ROOT / "tools/ci/install_local_network_namespace_lifecycle.sh"
 RUNTIME_VERIFIER = ROOT / "tools/ci/verify_local_network_namespace_runtime.sh"
+TRAFFIC_VALIDATOR = ROOT / "tools/ci/validate_local_network_topology_traffic.py"
 RUNTIME_CYCLE = ROOT / "tools/ci/validate_local_network_namespace_runtime_cycle.sh"
 README = ROOT / "deploy/local-systemd/README.md"
 SHELL_LINT = ROOT / "tools/ci/lint_shell_scripts.sh"
@@ -36,18 +37,21 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
         cls.service = SERVICE.read_bytes()
         cls.installer = INSTALLER.read_bytes()
         cls.runtime_verifier = RUNTIME_VERIFIER.read_bytes()
+        cls.traffic_validator = TRAFFIC_VALIDATOR.read_bytes()
         cls.runtime_cycle = RUNTIME_CYCLE.read_bytes()
         cls.readme = README.read_bytes()
         cls.shell_lint = SHELL_LINT.read_bytes()
 
     def validate(self, manager=None, topology_manager=None, service=None, installer=None,
-                 runtime_verifier=None, runtime_cycle=None, readme=None, shell_lint=None) -> None:
+                 runtime_verifier=None, traffic_validator=None, runtime_cycle=None,
+                 readme=None, shell_lint=None) -> None:
         self.policy.validate_contract(
             self.manager if manager is None else manager,
             self.topology_manager if topology_manager is None else topology_manager,
             self.service if service is None else service,
             self.installer if installer is None else installer,
             self.runtime_verifier if runtime_verifier is None else runtime_verifier,
+            self.traffic_validator if traffic_validator is None else traffic_validator,
             self.runtime_cycle if runtime_cycle is None else runtime_cycle,
             self.readme if readme is None else readme,
             self.shell_lint if shell_lint is None else shell_lint,
@@ -142,6 +146,22 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
                 with self.assertRaises(self.policy.ContractError):
                     self.validate(runtime_verifier=self.runtime_verifier.replace(before, after, 1))
 
+    def test_rejects_traffic_validator_allowlist_context_or_acceptance_regression(self) -> None:
+        mutations = (
+            (b'CONFIG_PATH = Path("/etc/coding-agent/network-topology.json")', b'CONFIG_PATH = Path("/tmp/topology.json")'),
+            (b'getattr(os, "O_NOFOLLOW", 0)', b'0'),
+            (b'TrafficCase("api-egress-sql-allowed", "host", "api", "api-host", 1433, "allowed")',
+             b'TrafficCase("api-egress-sql-allowed", "host", "api", "api-host", 1434, "allowed")'),
+            (b'if current != host:', b'if False:'),
+            (b'"relayConfigured": False', b'"relayConfigured": True'),
+            (b'"liveProductionAcceptance": "pending"', b'"liveProductionAcceptance": "passed"'),
+        )
+        for before, after in mutations:
+            with self.subTest(before=before):
+                self.assertGreaterEqual(self.traffic_validator.count(before), 1)
+                with self.assertRaises(self.policy.ContractError):
+                    self.validate(traffic_validator=self.traffic_validator.replace(before, after, 1))
+
     def test_rejects_runtime_cycle_anchor_cleanup_or_acceptance_regression(self) -> None:
         mutations = (
             (b'--property="Upholds=${LIFECYCLE}"', b'--property="Wants=${LIFECYCLE}"'),
@@ -151,6 +171,7 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
             (b'wait_load_state() {\n  local unit="$1"\n  local expected="$2"\n  for _ in {1..100}; do',
              b'wait_load_state() {\n  local unit="$1"\n  local expected="$2"\n  for attempt in {1..100}; do'),
             (b'/bin/bash "${VERIFIER}" started --validation-anchor', b'/bin/bash "${VERIFIER}" started'),
+            (b'/usr/bin/python3 -B "${TRAFFIC_VALIDATOR}"', b'/usr/bin/true'),
             (b'/usr/bin/systemctl stop -- "${ANCHOR}"\nwait_state "${LIFECYCLE}" inactive dead',
              b'/usr/bin/true\nwait_state "${LIFECYCLE}" inactive dead'),
             (b'"liveProductionAcceptance":"pending"', b'"liveProductionAcceptance":"passed"'),

@@ -313,7 +313,7 @@ def validate(root: Path) -> None:
         RUNTIME_TEST_COMMAND,
         "the hash-pinned helper only after exact input admission",
         "Repository validation does not create veth",
-        "The updated first-install bundle has not been installed on the current Guest",
+        "Repository validation alone does not establish which revision is installed on a Guest",
         "Worker model traffic must use the application's explicit CONNECT proxy contract",
     ):
         _require_once(readme, fragment, "local network topology documentation")

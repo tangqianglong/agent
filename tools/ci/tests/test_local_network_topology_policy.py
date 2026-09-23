@@ -262,6 +262,7 @@ class LocalNetworkTopologyPolicyTests(unittest.TestCase):
         for fragment in (
             self.contract.VALIDATOR_COMMAND,
             self.contract.TEST_COMMAND,
+            "Repository validation alone does not establish which revision is installed on a Guest",
             "Worker model traffic must use the application's explicit CONNECT proxy contract",
         ):
             with self.subTest(fragment=fragment):

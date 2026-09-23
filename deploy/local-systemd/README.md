@@ -293,8 +293,8 @@ rules. It accepts only a root-owned `0600` input at
 proves rollback returned each namespace to loopback-only state. The lifecycle invokes
 the hash-pinned helper only after exact input admission, rejects any non-canonical
 receipt, and will not delete namespaces until verified topology removal succeeds.
-The updated first-install bundle has not been installed on the current Guest, so this
-repository change has not changed the Guest network.
+Repository validation alone does not establish which revision is installed on a Guest;
+the bounded runtime verifier must prove the exact installed inputs before any live claim.
 
 The repository-only policy, runtime-helper and mutation checks are:
 
@@ -356,7 +356,12 @@ anchor with `Upholds=`, `RuntimeMaxSec=30s` and automatic collection. It verifie
 initial stopped state, the held pair of empty namespaces with the two exact filtered
 role links, distinct namespace identities, absence of default routes, exact nftables
 policy and inactive API/Worker units, then removes the anchor and verifies the
-lifecycle's automatic stop plus complete topology and namespace cleanup:
+lifecycle's automatic stop plus complete topology and namespace cleanup. Between the
+started-state and cleanup checks, the cycle hash-pins its sibling
+`validate_local_network_topology_traffic.py` and executes ten synthetic TCP probes across
+the admitted host-peer and no-route boundaries: four reviewed allows, four firewall drops
+and two no-route denials. The probes bind only short-lived listeners and do not start the
+API or Worker:
 
 ```bash
 sudo bash tools/ci/validate_local_network_namespace_runtime_cycle.sh
@@ -365,10 +370,10 @@ sudo bash tools/ci/validate_local_network_namespace_runtime_cycle.sh
 The read-only verifier admits its started state only when the exact transient anchor
 is active; stopped verification rejects any remaining `UpheldBy` relationship or
 loaded anchor. The cycle never starts, stops or reconfigures the API or Worker and
-never changes persistent unit files and does not start either role. A `started`
-receipt proves only the admitted veth/address/nftables lifecycle on the inspected
-Guest; it does not prove DNS, SQL, model, OTLP, sandbox, ingress, external egress or
-application readiness.
+never changes persistent unit files and does not start either role. The started-state
+and traffic receipts prove only the admitted veth/address/nftables lifecycle plus the
+synthetic allow/drop/no-route decisions on the inspected Guest. They do not prove real
+DNS, SQL, model, OTLP, sandbox, ingress relay, external egress or application readiness.
 This source contract configures only the reviewed role links and namespace-local
 firewall boundary. It does not configure relays, NAT, default routes,
 SQL/model connectivity or production readiness. It does not enable,

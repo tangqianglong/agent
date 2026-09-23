@@ -8,6 +8,7 @@ readonly LIFECYCLE="coding-agent-network-namespaces.service"
 readonly API="coding-agent-api.service"
 readonly WORKER="coding-agent-worker.service"
 readonly EXPECTED_VERIFIER_SHA256="81d9470e76963d49408d89ba51c2938176caf2845d4e7cbc572bc39bf31f3826"
+readonly EXPECTED_TRAFFIC_VALIDATOR_SHA256="855517fa2ca8e29267171496eb82713115305c513b36e35d886db3228e1142b3"
 
 fail() {
   printf 'Local network namespace runtime cycle failed: %s\n' "$*" >&2
@@ -42,6 +43,7 @@ for tool in \
   /usr/bin/cut \
   /usr/bin/dirname \
   /usr/bin/id \
+  /usr/bin/python3 \
   /usr/bin/readlink \
   /usr/bin/sha256sum \
   /usr/bin/sleep \
@@ -57,6 +59,7 @@ readonly SCRIPT_PATH
 SCRIPT_DIRECTORY="$(/usr/bin/dirname -- "${SCRIPT_PATH}")" || fail "cannot resolve validation cycle directory"
 readonly SCRIPT_DIRECTORY
 readonly VERIFIER="${SCRIPT_DIRECTORY}/verify_local_network_namespace_runtime.sh"
+readonly TRAFFIC_VALIDATOR="${SCRIPT_DIRECTORY}/validate_local_network_topology_traffic.py"
 
 require_verifier_source() {
   local mode
@@ -73,6 +76,24 @@ require_verifier_source() {
   observed_sha256="$(/usr/bin/sha256sum --binary -- "${VERIFIER}" | /usr/bin/cut --delimiter=' ' --fields=1)"
   [[ "${observed_sha256}" == "${EXPECTED_VERIFIER_SHA256}" ]] \
     || fail "runtime verifier SHA-256 differs"
+}
+
+require_traffic_validator_source() {
+  local mode
+  local observed_sha256
+  [[ -f "${TRAFFIC_VALIDATOR}" && ! -L "${TRAFFIC_VALIDATOR}" ]] \
+    || fail "traffic validator is missing or linked"
+  [[ "$(/usr/bin/stat --format='%h' -- "${TRAFFIC_VALIDATOR}")" == "1" ]] \
+    || fail "traffic validator must have one hard link"
+  [[ "$(/usr/bin/stat --format='%s' -- "${TRAFFIC_VALIDATOR}")" -gt 0 \
+     && "$(/usr/bin/stat --format='%s' -- "${TRAFFIC_VALIDATOR}")" -le 65536 ]] \
+    || fail "traffic validator size is outside the admitted bound"
+  mode="$(/usr/bin/stat --format='%a' -- "${TRAFFIC_VALIDATOR}")"
+  [[ "${mode}" =~ ^[0-7]{3,4}$ ]] && mode_is_private "${mode}" \
+    || fail "traffic validator is group/world writable"
+  observed_sha256="$(/usr/bin/sha256sum --binary -- "${TRAFFIC_VALIDATOR}" | /usr/bin/cut --delimiter=' ' --fields=1)"
+  [[ "${observed_sha256}" == "${EXPECTED_TRAFFIC_VALIDATOR_SHA256}" ]] \
+    || fail "traffic validator SHA-256 differs"
 }
 
 systemctl_value() {
@@ -134,6 +155,7 @@ cleanup_on_exit() {
 }
 
 require_verifier_source
+require_traffic_validator_source
 [[ "$(systemctl_value "${LIFECYCLE}" LoadState)" == "loaded" ]] || fail "lifecycle is not loaded"
 [[ "$(systemctl_value "${LIFECYCLE}" ActiveState)" == "inactive" ]] || fail "lifecycle must be inactive before validation"
 [[ "$(systemctl_value "${API}" ActiveState)" == "inactive" ]] || fail "API must be inactive before validation"
@@ -156,6 +178,7 @@ trap cleanup_on_exit EXIT
 wait_state "${ANCHOR}" active exited
 wait_state "${LIFECYCLE}" active exited
 /bin/bash "${VERIFIER}" started --validation-anchor
+/usr/bin/python3 -B "${TRAFFIC_VALIDATOR}"
 
 /usr/bin/systemctl stop -- "${ANCHOR}"
 wait_state "${LIFECYCLE}" inactive dead
@@ -163,4 +186,4 @@ wait_state "${LIFECYCLE}" inactive dead
 wait_load_state "${ANCHOR}" not-found
 /bin/bash "${VERIFIER}" stopped
 trap - EXIT
-printf '%s\n' '{"schema":"coding-agent-local-network-namespace-runtime-cycle/v1","status":"passed","anchorUnit":"coding-agent-netns-validation-anchor.service","anchorTransient":true,"anchorRuntimeLimitSeconds":30,"apiWorkerMutation":"none","lifecycleStopWhenUnneededPreserved":true,"cleanupVerified":true,"liveProductionAcceptance":"pending"}'
+printf '%s\n' '{"schema":"coding-agent-local-network-namespace-runtime-cycle/v1","status":"passed","anchorUnit":"coding-agent-netns-validation-anchor.service","anchorTransient":true,"anchorRuntimeLimitSeconds":30,"trafficValidation":"passed","trafficCases":10,"allowedTrafficCases":4,"deniedTrafficCases":6,"apiWorkerMutation":"none","lifecycleStopWhenUnneededPreserved":true,"cleanupVerified":true,"liveProductionAcceptance":"pending"}'
