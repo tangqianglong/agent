@@ -27,6 +27,7 @@ MAX_MANIFEST_BYTES = 2 * 1024 * 1024
 MAX_MEMBERS = 16_384
 MAX_MEMBER_BYTES = 4 * 1024 * 1024 * 1024
 MAX_TOTAL_BYTES = 8 * 1024 * 1024 * 1024
+MAX_WRITER_TOTAL_BYTES = 4 * 1024 * 1024 * 1024
 MAX_VALIDITY = timedelta(days=7)
 MAX_EVIDENCE_AGE = timedelta(days=7)
 SHA256 = re.compile(r"^[0-9a-f]{64}$", re.ASCII)
@@ -172,6 +173,28 @@ def member_tree_sha256(members: Sequence[dict[str, Any]]) -> str:
     digest.update(sum(member["size"] for member in members).to_bytes(8, "big"))
     return digest.hexdigest()
 
+def writer_artifact_sha256(members: Sequence[dict[str, Any]]) -> str:
+    digest = hashlib.sha256()
+
+    def append_bytes(value: bytes) -> None:
+        digest.update(len(value).to_bytes(4, "big", signed=True))
+        digest.update(value)
+
+    append_bytes(WRITER_SCHEMA.encode("ascii"))
+    total_size = 0
+    for member in members:
+        size = member["size"]
+        total_size += size
+        if total_size > MAX_WRITER_TOTAL_BYTES:
+            fail("Member inventory exceeds the writer artifact identity content bound.")
+        append_bytes(member["path"].encode("utf-8"))
+        digest.update(size.to_bytes(8, "big", signed=True))
+        append_bytes(bytes.fromhex(member["sha256"]))
+    digest.update(len(members).to_bytes(4, "big", signed=True))
+    digest.update(total_size.to_bytes(8, "big", signed=True))
+    return digest.hexdigest()
+
+
 def validate_manifest_contract(
     manifest: dict[str, Any], *, expected_source_sha: str, expected_change_id: str,
     approved_sequence: int, approved_rollback: str, validation_time: datetime,
@@ -242,7 +265,10 @@ def validate_manifest_contract(
     writer = exact_dict(root["writerTree"], ("schema", "sha256"), "writerTree")
     if writer["schema"] != WRITER_SCHEMA:
         fail(f"writerTree.schema must be {WRITER_SCHEMA!r}.")
-    exact_sha256(writer["sha256"], "writerTree.sha256")
+    writer_sha = exact_sha256(writer["sha256"], "writerTree.sha256")
+    expected_writer_sha = writer_artifact_sha256(members)
+    if writer_sha != expected_writer_sha:
+        fail("writerTree.sha256 must equal the production writer artifact identity of members.")
 
     sandbox = exact_dict(root["sandbox"], ("image", "ociDigest", "pullPolicy"), "sandbox")
     image = exact_string(sandbox["image"], "sandbox.image")
@@ -475,6 +501,8 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
         "profile": "local-native-v1",
         "manifestSha256": manifest_sha,
         "memberTreeSha256": observed_tree,
+        "writerArtifactSchema": WRITER_SCHEMA,
+        "writerArtifactSha256": manifest["writerTree"]["sha256"],
         "members": len(members),
         "sourceSha": manifest["sourceSha"],
         "releaseSequence": manifest["release"]["sequence"],

@@ -25,6 +25,20 @@ public sealed class AgentWriterArtifactIdentityProviderTests
     }
 
     [Fact]
+    public void Compute_MatchesLocalNativeReleaseProtocolVector()
+    {
+        using var artifact = new TemporaryArtifact();
+        artifact.Write("app/CodingAgent.Api.dll", "api-binary");
+        artifact.Write("config/replay-manifest.json", "{}\n");
+
+        var identity = AgentWriterArtifactIdentityProvider.Compute(artifact.Root);
+
+        Assert.Equal(
+            "f827babb784f1afb05eee90d45be6038a22575a5b15f4ea443d77afcc54472bb",
+            identity.Sha256);
+    }
+
+    [Fact]
     public void Compute_BindsCanonicalRelativePaths()
     {
         using var artifact = new TemporaryArtifact();

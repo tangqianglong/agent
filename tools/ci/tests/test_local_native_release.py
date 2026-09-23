@@ -20,6 +20,27 @@ VALIDATOR = ROOT / "tools/ci/validate_local_native_release.py"
 SCHEMA = ROOT / "tools/ci/local-native-release-v1.schema.json"
 
 
+def expected_writer_artifact_sha256(members: list[dict[str, object]]) -> str:
+    digest = hashlib.sha256()
+
+    def append_bytes(value: bytes) -> None:
+        digest.update(len(value).to_bytes(4, "big", signed=True))
+        digest.update(value)
+
+    append_bytes(b"coding-agent-writer-artifact/v1")
+    total_size = 0
+    for member in members:
+        path = str(member["path"]).encode("utf-8")
+        size = int(member["size"])
+        append_bytes(path)
+        digest.update(size.to_bytes(8, "big", signed=True))
+        append_bytes(bytes.fromhex(str(member["sha256"])))
+        total_size += size
+    digest.update(len(members).to_bytes(4, "big", signed=True))
+    digest.update(total_size.to_bytes(8, "big", signed=True))
+    return digest.hexdigest()
+
+
 def load_validator() -> ModuleType:
     spec = importlib.util.spec_from_file_location("coding_agent_local_native_release", VALIDATOR)
     if spec is None or spec.loader is None:
@@ -83,7 +104,7 @@ class LocalNativeReleaseTests(unittest.TestCase):
                 for name in policy.MANDATORY_TOOLS
             ],
             "members": members,
-            "writerTree": {"schema": policy.WRITER_SCHEMA, "sha256": "2" * 64},
+            "writerTree": {"schema": policy.WRITER_SCHEMA, "sha256": expected_writer_artifact_sha256(members)},
             "sandbox": {
                 "image": f"coding-agent/sandbox@sha256:{'3' * 64}",
                 "ociDigest": f"sha256:{'3' * 64}",
@@ -134,7 +155,27 @@ class LocalNativeReleaseTests(unittest.TestCase):
         self.assertEqual("pending", receipt["liveProductionAcceptance"])
         self.assertEqual(2, receipt["members"])
         self.assertEqual(policy.member_tree_sha256(self.manifest["members"]), receipt["memberTreeSha256"])
+        self.assertEqual(policy.WRITER_SCHEMA, receipt["writerArtifactSchema"])
+        self.assertEqual(self.manifest["writerTree"]["sha256"], receipt["writerArtifactSha256"])
         self.assertEqual(hashlib.sha256(SCHEMA.read_bytes()).hexdigest(), receipt["schemaSha256"])
+
+    def test_rejects_writer_artifact_identity_not_bound_to_members(self) -> None:
+        self.assertEqual(
+            "f827babb784f1afb05eee90d45be6038a22575a5b15f4ea443d77afcc54472bb",
+            self.manifest["writerTree"]["sha256"],
+        )
+        value = copy.deepcopy(self.manifest)
+        value["writerTree"]["sha256"] = "2" * 64
+        self.assert_contract_error("writerTree.sha256 must equal", value)
+
+    def test_rejects_writer_artifact_tree_above_runtime_identity_bound(self) -> None:
+        value = copy.deepcopy(self.manifest)
+        value["members"] = [
+            {"path": "a.bin", "size": 2 * 1024 * 1024 * 1024 + 1, "sha256": "a" * 64},
+            {"path": "b.bin", "size": 2 * 1024 * 1024 * 1024 + 1, "sha256": "b" * 64},
+        ]
+        value["writerTree"]["sha256"] = expected_writer_artifact_sha256(value["members"])
+        self.assert_contract_error("writer artifact identity content bound", value)
 
     def test_cli_success_emits_one_bounded_json_receipt(self) -> None:
         args = self.args()
