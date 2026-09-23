@@ -62,6 +62,10 @@ class DurableCommandLifecycleObservabilityPolicyTests(unittest.TestCase):
   self.replace_and_reject(contract.WORKFLOWS[1],contract.COMMAND,"python3 -c \"print('skip')\"","release-image")
 
 
+ def test_rejects_cleanup_lifetime_execution_context_guard_removal(self)->None:
+  self.replace_and_reject(contract.EXECUTOR_PATH,'if (ExecutionContext.IsFlowSuppressed()) return TryCleanupCoreAsync(dispatcher, externalIdentity);','if (false) return TryCleanupCoreAsync(dispatcher, externalIdentity);',"durable cleanup cancellation lifetime")
+ def test_rejects_cleanup_lifetime_execution_context_flow(self)->None:
+  self.replace_and_reject(contract.EXECUTOR_PATH,'using (ExecutionContext.SuppressFlow())','using (new MemoryStream())',"durable cleanup cancellation lifetime")
  def test_rejects_cleanup_lifetime_timer_token(self)->None:
   self.replace_and_reject(contract.EXECUTOR_PATH,'var timeout = new CancellationTokenSource();','var timeout = new CancellationTokenSource(externalCleanupTimeout);',"durable cleanup cancellation lifetime")
  def test_rejects_cleanup_lifetime_using_token(self)->None:

@@ -83,18 +83,33 @@ def validate(root:Path)->None:
   'Process exit, output settlement, cleanup, and the returned result remain authoritative.',
  ):
   require(diagnostics,fragment,"failure-isolated process settlement diagnostics")
- wrapper=diagnostics.split('public static bool TryRecordCommandProcessSettlement(string outcome)',1)[1].split('public static bool TryRecordCommandApprovalExpiryReaperOutcome',1)[0]
+ recorder_start='public static bool TryRecordCommandProcessSettlement(string outcome)'
+ recorder_end='private static IEnumerable<Measurement<long>> ObserveOperatorRevocationLookups()'
+ observer_start='private static Measurement<long>[] ObserveCommandProcessSettlements()'
+ observer_end='public static bool TryRecordCommandApprovalExpiryReaperOutcome'
+ if any(diagnostics.count(marker)!=1 for marker in (recorder_start,recorder_end,observer_start,observer_end)):
+  fail("runtime process settlement method boundaries drifted")
+ recorder=diagnostics.split(recorder_start,1)[1].split(recorder_end,1)[0]
+ observer=diagnostics.split(observer_start,1)[1].split(observer_end,1)[0]
  expected_process_instrument='private static long _commandProcessTerminated; private static long _commandProcessTerminationUnconfirmed; private static long _commandProcessOutputReadLimitExceeded; private static long _commandProcessOutputDrainTimeout; private static long _commandProcessOutputDrainFailed; private static long _commandProcessCleanupCompleted; private static long _commandProcessCleanupFailed; private static long _commandProcessCleanupTimeout; private static readonly ObservableCounter<long> CommandProcessSettlements = Meter.CreateObservableCounter<long>( CommandProcessSettlementMetricName, ObserveCommandProcessSettlements, "{attempt}", "Bounded local command process termination, output-drain, and cleanup settlement outcomes.");'
  require(normalize_process(diagnostics),expected_process_instrument,"fixed process settlement instrument")
  expected_process_wrapper='=> outcome switch { "terminated" => TryAdjustNonNegative(ref _commandProcessTerminated, 1), "termination-unconfirmed" => TryAdjustNonNegative(ref _commandProcessTerminationUnconfirmed, 1), "output-read-limit-exceeded" => TryAdjustNonNegative(ref _commandProcessOutputReadLimitExceeded, 1), "output-drain-timeout" => TryAdjustNonNegative(ref _commandProcessOutputDrainTimeout, 1), "output-drain-failed" => TryAdjustNonNegative(ref _commandProcessOutputDrainFailed, 1), "cleanup-completed" => TryAdjustNonNegative(ref _commandProcessCleanupCompleted, 1), "cleanup-failed" => TryAdjustNonNegative(ref _commandProcessCleanupFailed, 1), "cleanup-timeout" => TryAdjustNonNegative(ref _commandProcessCleanupTimeout, 1), _ => false }; private static Measurement<long>[] ObserveCommandProcessSettlements() => [ new(Volatile.Read(ref _commandProcessTerminated), new KeyValuePair<string, object?>("outcome", "terminated")), new(Volatile.Read(ref _commandProcessTerminationUnconfirmed), new KeyValuePair<string, object?>("outcome", "termination-unconfirmed")), new(Volatile.Read(ref _commandProcessOutputReadLimitExceeded), new KeyValuePair<string, object?>("outcome", "output-read-limit-exceeded")), new(Volatile.Read(ref _commandProcessOutputDrainTimeout), new KeyValuePair<string, object?>("outcome", "output-drain-timeout")), new(Volatile.Read(ref _commandProcessOutputDrainFailed), new KeyValuePair<string, object?>("outcome", "output-drain-failed")), new(Volatile.Read(ref _commandProcessCleanupCompleted), new KeyValuePair<string, object?>("outcome", "cleanup-completed")), new(Volatile.Read(ref _commandProcessCleanupFailed), new KeyValuePair<string, object?>("outcome", "cleanup-failed")), new(Volatile.Read(ref _commandProcessCleanupTimeout), new KeyValuePair<string, object?>("outcome", "cleanup-timeout")) ];'
- equal(normalize_process(wrapper),expected_process_wrapper,"runtime process settlement allowlist and collection-only totals")
+ equal(normalize_process(recorder + "private static Measurement<long>[] ObserveCommandProcessSettlements()" + observer),expected_process_wrapper,"runtime process settlement allowlist and collection-only totals")
  require(normalize_process(diagnostics),'private static bool TryAdjustNonNegative(ref long current, long delta) { if (delta is not (1 or -1)) return false; return TryAdjustNonNegativeBy(ref current, delta); } private static bool TryAdjustNonNegativeBy(ref long current, long delta) { while (true) { var observed = Volatile.Read(ref current); if (delta < 0 && (delta == long.MinValue || observed < -delta)) return false; if (delta > 0 && observed > long.MaxValue - delta) return false; var updated = observed + delta; if (Interlocked.CompareExchange(ref current, updated, observed) == observed) return true; } }',"process settlement overflow-safe atomic helper")
  runner=read(root,RUNNER_PATH)
  if runner.count("AgentDiagnostics.TryRecordCommandProcessSettlement(")!=10:fail("process runner wrapper call count mismatch")
  for forbidden in ("AgentDiagnostics.CommandProcessSettlements.Add","private static void RecordProcessSettlement"):
   if forbidden in runner:fail("process runner must not bypass failure-isolated telemetry wrapper")
  # The two old deadline catches collapse to one identity-based deadline branch (11 -> 10 calls).
- cleanup=runner.split("    private async Task<CleanupOutcome> CleanupAsync(",1)[1].split("    private static bool HasExited",1)[0]
+ cleanup_wrapper_start="    private Task<CleanupOutcome> CleanupAsync("
+ cleanup_core_start="    private async Task<CleanupOutcome> CleanupCoreAsync("
+ cleanup_end="    private static bool HasExited"
+ if any(runner.count(marker)!=1 for marker in (cleanup_wrapper_start,cleanup_core_start,cleanup_end)):
+  fail("backend cleanup method boundaries drifted")
+ cleanup_wrapper=runner.split(cleanup_wrapper_start,1)[1].split(cleanup_core_start,1)[0]
+ expected_cleanup_wrapper='Func<CancellationToken, Task>? cleanup, ProcessCleanupAdmissionGate.Lease? reservation) { if (ExecutionContext.IsFlowSuppressed()) return CleanupCoreAsync(cleanup, reservation); using (ExecutionContext.SuppressFlow()) return CleanupCoreAsync(cleanup, reservation); }'
+ equal(normalize_process(cleanup_wrapper),expected_cleanup_wrapper,"backend cleanup execution-context isolation")
+ cleanup=runner.split(cleanup_core_start,1)[1].split(cleanup_end,1)[0]
  for fragment in (
   "if (cleanup is null) return CleanupOutcome.NotRequired;",
   "var timeout = new CancellationTokenSource();",

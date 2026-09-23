@@ -37,7 +37,18 @@ def equal(observed:Any,expected:Any,context:str)->None:
 # Reviewed lifetime contract: only the logical deadline may request cancellation;
 # cleanup and callback settlement jointly own token-source disposal.
 REVIEWED_CLEANUP_LIFETIME = r"""
-    private async Task TryCleanupAsync(
+    private Task TryCleanupAsync(
+        IDurableCommandDispatcher dispatcher,
+        string? externalIdentity)
+    {
+        // Cleanup may outlive the verified receipt; do not flow request scopes or execution leases.
+        // Restore flow synchronously; AsyncFlowControl must never cross an await.
+        if (ExecutionContext.IsFlowSuppressed()) return TryCleanupCoreAsync(dispatcher, externalIdentity);
+        using (ExecutionContext.SuppressFlow())
+            return TryCleanupCoreAsync(dispatcher, externalIdentity);
+    }
+
+    private async Task TryCleanupCoreAsync(
         IDurableCommandDispatcher dispatcher,
         string? externalIdentity)
     {
@@ -123,7 +134,7 @@ def cleanup_code(source:str)->str:
  return re.sub(r"\s+","",re.sub(r"//[^\n]*|/\*.*?\*/","",source,flags=re.S))
 
 def validate_cleanup_lifetime(executor:str,tests:str,root:Path)->None:
- start="    private async Task TryCleanupAsync("
+ start="    private Task TryCleanupAsync("
  end="    private static void RecordExternalCleanup("
  if executor.count(start)!=1 or executor.count(end)!=1:
   fail("durable cleanup cancellation lifetime method boundaries drifted")

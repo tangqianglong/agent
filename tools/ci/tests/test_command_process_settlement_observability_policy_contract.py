@@ -35,6 +35,14 @@ class CommandProcessSettlementObservabilityPolicyTests(unittest.TestCase):
  def test_rejects_public_instrument(self)->None:self.replace_and_reject(contract.DIAGNOSTICS_PATH,"private static readonly ObservableCounter<long> CommandProcessSettlements","public static readonly ObservableCounter<long> CommandProcessSettlements","failure-isolated process settlement diagnostics")
  def test_rejects_wrapper_bypass(self)->None:self.replace_and_reject(contract.RUNNER_PATH,'AgentDiagnostics.TryRecordCommandProcessSettlement("cleanup-completed")','AgentDiagnostics.CommandProcessSettlements.Add(1)',"wrapper call count|bypass")
  def test_rejects_runtime_allowlist_drift(self)->None:self.replace_and_reject(contract.DIAGNOSTICS_PATH,'"termination-unconfirmed" => TryAdjustNonNegative(ref _commandProcessTerminationUnconfirmed, 1)','"dynamic" => TryAdjustNonNegative(ref _commandProcessTerminationUnconfirmed, 1)',"runtime process settlement allowlist")
+ def test_rejects_settlement_recorder_boundary_drift(self)->None:self.replace_and_reject(contract.DIAGNOSTICS_PATH,'private static IEnumerable<Measurement<long>> ObserveOperatorRevocationLookups()','private static IEnumerable<Measurement<long>> ObserveRenamedOperatorRevocationLookups()','runtime process settlement method boundaries drifted')
+ def test_rejects_settlement_collector_boundary_drift(self)->None:self.replace_and_reject(contract.DIAGNOSTICS_PATH,'private static Measurement<long>[] ObserveCommandProcessSettlements()','private static Measurement<long>[] ObserveRenamedCommandProcessSettlements()','runtime process settlement method boundaries drifted')
+ def test_unrelated_observers_do_not_expand_settlement_authority(self)->None:
+  with tempfile.TemporaryDirectory() as directory:
+   root=Path(directory);self.fixture(root);path=root/contract.DIAGNOSTICS_PATH;source=path.read_text(encoding="utf-8")
+   old='string[] outcomes = ["succeeded", "deadline", "caller_canceled", "unavailable"];'
+   self.assertEqual(1,source.count(old));path.write_text(source.replace(old,'string[] outcomes = ["succeeded"];'),encoding="utf-8",newline="\n")
+   contract.validate(root)
  def test_rejects_hostile_listener_regression_removal(self)->None:self.replace_and_reject(contract.TEST_PATH,"RunAsync_HostileSettlementMetricListenerDoesNotReplaceTimeoutOrSkipCleanup","MetricListenerCanReplaceTimeout","hostile-listener regression")
  def test_rejects_unknown_outcome_regression_removal(self)->None:self.replace_and_reject(contract.TEST_PATH,"CommandProcessSettlementMetric_RejectsUnknownOutcomeWithoutPublishing","MetricAcceptsUnknownOutcome","hostile-listener regression")
  def test_rejects_nonparallel_collection_removal(self)->None:self.replace_and_reject(contract.COLLECTION_PATH,"DisableParallelization = true","DisableParallelization = false","telemetry collection")
@@ -44,6 +52,9 @@ class CommandProcessSettlementObservabilityPolicyTests(unittest.TestCase):
  def test_rejects_release_gate_removal(self)->None:self.replace_and_reject(contract.WORKFLOWS[1],contract.COMMAND,"python3 -c \"print('skip')\"","release-image")
 
  def test_rejects_timer_callback_cancellation(self)->None:self.replace_and_reject(contract.RUNNER_PATH,'var timeout = new CancellationTokenSource();','var timeout = new CancellationTokenSource(_cleanupTimeout);','backend cleanup cancellation lifetime')
+ def test_rejects_cleanup_boundary_drift(self)->None:self.replace_and_reject(contract.RUNNER_PATH,'private async Task<CleanupOutcome> CleanupCoreAsync(','private async Task<CleanupOutcome> RenamedCleanupCoreAsync(','backend cleanup method boundaries drifted')
+ def test_rejects_cleanup_execution_context_guard_removal(self)->None:self.replace_and_reject(contract.RUNNER_PATH,'if (ExecutionContext.IsFlowSuppressed()) return CleanupCoreAsync(cleanup, reservation);','if (false) return CleanupCoreAsync(cleanup, reservation);','backend cleanup execution-context isolation')
+ def test_rejects_cleanup_execution_context_flow(self)->None:self.replace_and_reject(contract.RUNNER_PATH,'using (ExecutionContext.SuppressFlow())','using (new MemoryStream())','backend cleanup execution-context isolation')
  def test_rejects_lexical_source_disposal(self)->None:self.replace_and_reject(contract.RUNNER_PATH,'var timeout = new CancellationTokenSource();','using var timeout = new CancellationTokenSource();','backend cleanup cancellation lifetime')
  def test_rejects_sync_backend_invocation(self)->None:self.replace_and_reject(contract.RUNNER_PATH,'cleanupTask = Task.Run(() => cleanup(timeout.Token), CancellationToken.None);','cleanupTask = cleanup(timeout.Token);','backend cleanup cancellation lifetime')
  def test_rejects_sync_callback_cancel(self)->None:self.replace_and_reject(contract.RUNNER_PATH,'cancellationTask = timeout.CancelAsync();','timeout.Cancel();','backend cleanup cancellation lifetime')
