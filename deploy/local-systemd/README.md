@@ -149,8 +149,11 @@ bash tools/ci/verify_local_systemd_guest.sh /absolute/root-owned/unit-staging
 The verifier requires Ubuntu 24.04 x86_64, active SDK 10.0.400, .NET/ASP.NET
 runtimes 10.0.11 and systemd 255+, binds both staged unit SHA-256 values to this
 repository revision, runs actual `dotnet --info` and `systemd-analyze --recursive-errors=yes verify`, rejects
-any verifier diagnostics, and rehashes both units afterward to detect observation
-drift. Its bounded JSON success receipt records versions, hashes and exit status; it
+any verifier diagnostics, and requires the installed systemd 255 offline security
+assessment for both units to remain at or below the reviewed 35% exposure threshold
+(current guest baseline: 3.2/10 per role). It rehashes both units afterward to detect
+observation drift. Its bounded JSON success receipt records versions, hashes, syntax
+and security exit status and the threshold; it
 does not install, enable, start, stop or query an Agent service, access credentials,
 use the network or write an evidence file. The script's static contract and inclusion
 in the mandatory ShellCheck gate are checked by the Windows source tests, but only a

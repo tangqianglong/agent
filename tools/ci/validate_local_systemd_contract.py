@@ -20,7 +20,7 @@ from pathlib import Path
 MAX_UNIT_BYTES = 32768
 MAX_GUEST_VERIFIER_BYTES = 32768
 GUEST_VERIFIER_RELATIVE = Path("tools/ci/verify_local_systemd_guest.sh")
-EXPECTED_GUEST_VERIFIER_SHA256 = "068c9c6079b8008e5cb7587f1bd2c43240660f3c47b8b20fec2fb25ceff8a94e"
+EXPECTED_GUEST_VERIFIER_SHA256 = "c756ccbeabeba27a022fe3a737da53533941d87c28dc5ab3f808633a8a1f3067"
 ROLES = ("api", "worker")
 REPEATED = {("Service", name) for name in ("Environment", "LoadCredential", "ExecStartPre")}
 
@@ -212,6 +212,7 @@ def validate_guest_verifier(
         "EXPECTED_SDK_VERSION": "10.0.400",
         "EXPECTED_RUNTIME_VERSION": "10.0.11",
         "MINIMUM_SYSTEMD_MAJOR": "255",
+        "MAX_SECURITY_EXPOSURE_PERCENT": "35",
         "EXPECTED_API_SHA256": hashlib.sha256(api_unit).hexdigest(),
         "EXPECTED_WORKER_SHA256": hashlib.sha256(worker_unit).hexdigest(),
     }
@@ -227,11 +228,15 @@ def validate_guest_verifier(
         "/usr/bin/dotnet --info",
         "/usr/bin/systemd-analyze --version",
         "/usr/bin/systemd-analyze --recursive-errors=yes verify \"${api_unit}\" \"${worker_unit}\"",
+        "/usr/bin/systemd-analyze --offline=yes --threshold=\"${MAX_SECURITY_EXPOSURE_PERCENT}\" "
+        "--no-pager security \"${api_unit}\" \"${worker_unit}\" >/dev/null 2>&1",
+        "systemd-analyze security exposure exceeded the reviewed threshold",
         "api_sha_after=\"$(sha256_file \"${api_unit}\")\"",
         "worker_sha_after=\"$(sha256_file \"${worker_unit}\")\"",
         "unit content changed during verification",
         '"schema":"coding-agent-local-systemd-guest-verification/v1"',
         '"verifyExitCode":0',
+        '"securityThresholdPercent":%d,"securityExitCode":0',
     )
     for fragment in required_fragments:
         if text.count(fragment) != 1:

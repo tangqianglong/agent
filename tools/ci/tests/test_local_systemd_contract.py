@@ -75,11 +75,17 @@ class LocalSystemdContractTests(unittest.TestCase):
             (b'EXPECTED_SDK_VERSION="10.0.400"', b'EXPECTED_SDK_VERSION="10.0.500"'),
             (b'EXPECTED_RUNTIME_VERSION="10.0.11"', b'EXPECTED_RUNTIME_VERSION="10.0.12"'),
             (b'MINIMUM_SYSTEMD_MAJOR="255"', b'MINIMUM_SYSTEMD_MAJOR="254"'),
+            (b'MAX_SECURITY_EXPOSURE_PERCENT="35"', b'MAX_SECURITY_EXPOSURE_PERCENT="100"'),
             (b'/usr/bin/systemd-analyze --recursive-errors=yes verify "${api_unit}" "${worker_unit}"',
              b'/usr/bin/true "${api_unit}" "${worker_unit}"'),
+            (b'/usr/bin/systemd-analyze --offline=yes --threshold="${MAX_SECURITY_EXPOSURE_PERCENT}" '
+             b'--no-pager security "${api_unit}" "${worker_unit}" >/dev/null 2>&1',
+             b'/usr/bin/true "${api_unit}" "${worker_unit}" >/dev/null 2>&1'),
             (b'worker_sha_after="$(sha256_file "${worker_unit}")"', b'worker_sha_after="${worker_sha_before}"'),
             (b'unit content changed during verification', b'unit drift ignored'),
             (b'"verifyExitCode":0', b'"verifyExitCode":1'),
+            (b'"securityThresholdPercent":%d,"securityExitCode":0',
+             b'"securityThresholdPercent":100,"securityExitCode":0'),
         )
         for before, after in mutations:
             with self.subTest(before=before):

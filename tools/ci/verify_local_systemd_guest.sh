@@ -4,6 +4,7 @@ set -Eeuo pipefail
 readonly EXPECTED_SDK_VERSION="10.0.400"
 readonly EXPECTED_RUNTIME_VERSION="10.0.11"
 readonly MINIMUM_SYSTEMD_MAJOR="255"
+readonly MAX_SECURITY_EXPOSURE_PERCENT="35"
 readonly EXPECTED_API_SHA256="c61baabb30bb64a5100805421bf65a9d71178562e54ecf7d8109174b645e246c"
 readonly EXPECTED_WORKER_SHA256="bae05b431d30de4f828bbe384bb6e29ddbcbd4b733e649f5a734ad182e9c4488"
 
@@ -147,16 +148,22 @@ verify_output="$(/usr/bin/systemd-analyze --recursive-errors=yes verify "${api_u
 (( verify_exit == 0 )) || fail "systemd-analyze verify rejected the reviewed units"
 [[ -z "${verify_output}" ]] || fail "systemd-analyze verify emitted diagnostics"
 
+security_exit=0
+/usr/bin/systemd-analyze --offline=yes --threshold="${MAX_SECURITY_EXPOSURE_PERCENT}" --no-pager security "${api_unit}" "${worker_unit}" >/dev/null 2>&1 \
+  || security_exit=$?
+(( security_exit == 0 )) || fail "systemd-analyze security exposure exceeded the reviewed threshold"
+
 api_sha_after="$(sha256_file "${api_unit}")"
 worker_sha_after="$(sha256_file "${worker_unit}")"
 [[ "${api_sha_after}" == "${api_sha_before}" \
   && "${worker_sha_after}" == "${worker_sha_before}" ]] \
   || fail "unit content changed during verification"
 
-printf '{"schema":"coding-agent-local-systemd-guest-verification/v1","status":"passed","os":"ubuntu-24.04","architecture":"x86_64","dotnetSdk":"%s","dotnetRuntime":"%s","aspnetRuntime":"%s","systemdMajor":%d,"apiUnitSha256":"%s","workerUnitSha256":"%s","verifyExitCode":0}\n' \
+printf '{"schema":"coding-agent-local-systemd-guest-verification/v1","status":"passed","os":"ubuntu-24.04","architecture":"x86_64","dotnetSdk":"%s","dotnetRuntime":"%s","aspnetRuntime":"%s","systemdMajor":%d,"apiUnitSha256":"%s","workerUnitSha256":"%s","verifyExitCode":0,"securityThresholdPercent":%d,"securityExitCode":0}\n' \
   "${EXPECTED_SDK_VERSION}" \
   "${EXPECTED_RUNTIME_VERSION}" \
   "${EXPECTED_RUNTIME_VERSION}" \
   "${systemd_major}" \
   "${api_sha_after}" \
-  "${worker_sha_after}"
+  "${worker_sha_after}" \
+  "${MAX_SECURITY_EXPOSURE_PERCENT}"
