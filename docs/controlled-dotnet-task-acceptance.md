@@ -7,6 +7,7 @@
 `tools/ci/verify_controlled_dotnet_task.py` 只读取 `CodingAgent.TrajectoryExport` 生成的 metadata-only JSON。它要求：
 
 - `provider=SqlServer`、`readOnly=true`、trajectory v1 与脱敏 v1；
+- `generatedAtUtc` 必须基于验收主机可信 UTC 时钟，处于最近 24 小时内且不得比当前时间超前 5 分钟以上；
 - 完整、连续、无漂移、未截断的终态事件序列，且关键生命周期证据必须同时匹配规范类别与状态（例如 `Planning/Planning`、`Development/Developing`、`Validation/Validating`）；
 - Job/Run/Result 均为 `Succeeded`，未取消，真实请求 commit 与人工审批；
 - `approvalMode=CherryPick`，因此批准后候选提交已受控集成，而不是仅保留一个待人工再集成的 commit；
@@ -44,6 +45,6 @@ py -3 -B F:\kakou\tools\ci\verify_controlled_dotnet_task.py --trajectory $trajec
 
 ## 证据边界
 
-此校验器通过只表示“给定 SQL trajectory 满足受控任务闭环合同”。在真实 SQL Job、真实模型调用、真实隔离工作区、最终用户批准和导出物尚未出现前，单元测试或合成 trajectory 不能冒充现场验收。它也不替代本地 systemd/VM、恢复演练、权限、可观测性、NuGet 漏洞审计、Replay 或完整回归。
+此校验器通过只表示“给定 SQL trajectory 满足受控任务闭环合同”。24 小时窗口拒绝陈旧文件，但不单独证明同一窗口内的唯一性、来源签名或证据保管链；现场仍须保留本次导出的 SHA-256、操作时间和受控主机记录。在真实 SQL Job、真实模型调用、真实隔离工作区、最终用户批准和导出物尚未出现前，单元测试或合成 trajectory 不能冒充现场验收。它也不替代本地 systemd/VM、恢复演练、权限、可观测性、NuGet 漏洞审计、Replay 或完整回归。
 
 固定阶段结论仍为：**repository/local contract passed; live production acceptance pending**。

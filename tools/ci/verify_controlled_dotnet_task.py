@@ -15,7 +15,7 @@ import stat
 import sys
 import uuid
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, NoReturn
 
@@ -23,6 +23,8 @@ TRAJECTORY_SCHEMA = "coding-agent-trajectory/v1"
 REDACTION_SCHEMA = "coding-agent-trajectory-redaction/v1"
 VERIFICATION_SCHEMA = "coding-agent-controlled-dotnet-task-verification/v1"
 MAX_TRAJECTORY_BYTES = 4 * 1024 * 1024
+MAX_TRAJECTORY_AGE = timedelta(hours=24)
+MAX_FUTURE_CLOCK_SKEW = timedelta(minutes=5)
 VERIFICATION_FAILURE_EXIT_CODE = 3
 
 TOP_KEYS = {"schemaVersion", "redactionPolicyVersion", "exportId", "generatedAtUtc", "provider", "readOnly", "job", "events", "integrity", "redaction", "limitations"}
@@ -185,7 +187,11 @@ def _parse(payload: bytes) -> dict[str, Any]:
     return _object(value, "trajectory", TOP_KEYS)
 
 
-def _timestamp(value: Any) -> None:
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _timestamp(value: Any) -> datetime:
     text = _string(value, "generatedAtUtc")
     normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
     try:
@@ -194,6 +200,7 @@ def _timestamp(value: Any) -> None:
         raise VerificationError("generatedAtUtc is not an ISO-8601 timestamp") from exc
     if parsed.utcoffset() is None or parsed.utcoffset().total_seconds() != 0:
         _fail("generatedAtUtc must have an explicit UTC offset")
+    return parsed.astimezone(timezone.utc)
 
 
 def _command(value: Any, name: str, require_tests: bool) -> dict[str, Any]:
@@ -286,7 +293,12 @@ def verify_trajectory_file(path_value: str) -> VerificationSummary:
         raise VerificationError("exportId must be a UUID") from exc
     if export_id.int == 0:
         _fail("exportId must not be empty")
-    _timestamp(document["generatedAtUtc"])
+    generated_at = _timestamp(document["generatedAtUtc"])
+    observed_at = _utc_now()
+    if generated_at > observed_at + MAX_FUTURE_CLOCK_SKEW:
+        _fail("generatedAtUtc is beyond the permitted future clock skew")
+    if generated_at < observed_at - MAX_TRAJECTORY_AGE:
+        _fail("trajectory evidence is older than the permitted freshness window")
     _string(document["provider"], "provider", "SqlServer")
     _boolean(document["readOnly"], "readOnly", True)
 

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import uuid
+from datetime import datetime, timedelta, timezone
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -77,7 +78,7 @@ def valid_document() -> dict[str, object]:
         "schemaVersion": "coding-agent-trajectory/v1",
         "redactionPolicyVersion": "coding-agent-trajectory-redaction/v1",
         "exportId": str(uuid.UUID("2a21d92a-3af2-4d11-b513-eb6b99f3532f")),
-        "generatedAtUtc": "2026-09-23T00:00:00+00:00",
+        "generatedAtUtc": datetime.now(timezone.utc).isoformat(),
         "provider": "SqlServer",
         "readOnly": True,
         "job": {
@@ -235,6 +236,36 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
                 document = valid_document()
                 mutate(document)
                 with self.assertRaises(MODULE.VerificationError):
+                    self.verify(document)
+
+    def test_rejects_stale_or_future_trajectory_evidence(self) -> None:
+        observed_at = datetime(2026, 9, 23, 12, 0, tzinfo=timezone.utc)
+        cases = {
+            "stale": (
+                observed_at - MODULE.MAX_TRAJECTORY_AGE - timedelta(seconds=1),
+                "older than the permitted freshness window",
+            ),
+            "future": (
+                observed_at + MODULE.MAX_FUTURE_CLOCK_SKEW + timedelta(seconds=1),
+                "beyond the permitted future clock skew",
+            ),
+        }
+        for name, (generated_at, expected) in cases.items():
+            with self.subTest(name=name):
+                document = valid_document()
+                document["generatedAtUtc"] = generated_at.isoformat()
+                with mock.patch.object(MODULE, "_utc_now", return_value=observed_at):
+                    with self.assertRaisesRegex(MODULE.VerificationError, expected):
+                        self.verify(document)
+
+        for generated_at in (
+            observed_at - MODULE.MAX_TRAJECTORY_AGE,
+            observed_at + MODULE.MAX_FUTURE_CLOCK_SKEW,
+        ):
+            with self.subTest(boundary=generated_at.isoformat()):
+                document = valid_document()
+                document["generatedAtUtc"] = generated_at.isoformat()
+                with mock.patch.object(MODULE, "_utc_now", return_value=observed_at):
                     self.verify(document)
 
     def test_rejects_integrity_redaction_and_schema_drift(self) -> None:
