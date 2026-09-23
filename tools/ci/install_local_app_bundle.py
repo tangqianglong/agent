@@ -4,10 +4,11 @@
 The fixed target is /opt/coding-agent/app. This entrypoint never creates identities,
 reads secrets, changes systemd state, or removes an installation it did not create.
 It requires the separately pinned local-native release validator to accept the source,
-the private staged copy, and the admitted tree before it emits a success receipt. It
-also requires descriptor-bound byte and inode capacity before creating staging. A failed
-invocation rolls back only its identity-bound staging or admitted tree; drift is preserved
-for manual recovery rather than followed or overwritten.
+the private staged copy, and the admitted tree before it emits a success receipt. The
+receipt is synchronously flushed while rollback remains identity-bound, so publication
+failure rolls back the invocation-created tree. It also requires descriptor-bound byte and
+inode capacity before creating staging. Drift is preserved for manual recovery rather than
+followed or overwritten.
 """
 from __future__ import annotations
 
@@ -25,7 +26,7 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 from types import ModuleType
-from typing import Any, NoReturn, Sequence
+from typing import Any, Callable, NoReturn, Sequence
 
 sys.dont_write_bytecode = True
 
@@ -850,7 +851,10 @@ def _close_descriptor_noexcept(descriptor: int) -> None:
         pass
 
 
-def install(args: argparse.Namespace) -> dict[str, Any]:
+def install(
+    args: argparse.Namespace,
+    publish_receipt: Callable[[dict[str, Any]], None],
+) -> dict[str, Any]:
     if sys.platform != "linux" or not hasattr(os, "geteuid") or os.geteuid() != 0:
         fail("Linux root is required for local application first-install admission")
     if SHA256.fullmatch(args.expected_manifest_sha256) is None:
@@ -937,6 +941,8 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
         _require_created_root_identity(
             parent_fd, TARGET_NAME, staging_leaf, staging_root_fd, staging_root_identity
         )
+        receipt = _installation_receipt(args, source_receipt)
+        publish_receipt(receipt)
         install_committed = True
     except BaseException as error:
         if staging_leaf is not None and not install_committed:
@@ -965,6 +971,12 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
         if parent_fd >= 0:
             _close_descriptor_noexcept(parent_fd)
 
+    return receipt
+
+
+def _installation_receipt(
+    args: argparse.Namespace, source_receipt: dict[str, Any]
+) -> dict[str, Any]:
     return {
         "schema": "coding-agent-local-app-installation/v1",
         "status": "installed-inert-bundle",
@@ -983,14 +995,17 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _publish_stdout_receipt(receipt: dict[str, Any]) -> None:
+    print(json.dumps(receipt, sort_keys=True, separators=(",", ":")), flush=True)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        receipt = install(args)
+        install(args, _publish_stdout_receipt)
     except (InstallError, OSError) as error:
         print(f"local application installation failed: {error}", file=sys.stderr)
         return 1
-    print(json.dumps(receipt, sort_keys=True, separators=(",", ":")))
     return 0
 
 

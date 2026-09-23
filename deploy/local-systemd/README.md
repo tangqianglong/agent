@@ -249,9 +249,15 @@ manifest paths with the installer-created root-owned modes; admitted rollback ad
 requires the complete manifest inventory. Any parent/root/member identity drift, rollback-tree mode drift, unsafe mode, linked or
 special entry, unexpected path, removal failure or ambiguous rename result fails closed,
 emits no success receipt and preserves the remainder for exact manual recovery rather than
-deleting or overwriting an unknown path. A successful receipt records
-`"rollbackOnFailure":true`; services remain disabled/inactive throughout. The success
-path independently requires the staged and admitted trees to contain exactly
+deleting or overwriting an unknown path. After final admitted-tree verification, the
+installer constructs the success receipt and synchronously writes and flushes it while
+the invocation-created tree is still eligible for the same identity-bound rollback. A
+stdout write or flush exception therefore enters that rollback before commit; the sink
+may already have observed a partial line, so receipt bytes alone are not durable install
+evidence. This process-level ordering cannot recover from SIGKILL, host power loss or a
+kernel crash. A successfully published receipt records `"rollbackOnFailure":true`;
+services remain disabled/inactive throughout. The success path independently requires
+the staged and admitted trees to contain exactly
 the manifest-derived directory/file inventory with root:root ownership, `0555` directories,
 `0444` single-link files and no linked or non-regular entries.
 

@@ -106,6 +106,10 @@ class LocalAppInstallContractTests(unittest.TestCase):
             b"Before creating a staging directory, the installer calls descriptor-relative",
             b"not a filesystem quota, runtime growth allowance",
             b"manual recovery rather than",
+            b"synchronously writes and flushes it",
+            b"stdout write or flush exception therefore enters that rollback before commit",
+            b"receipt bytes alone are not durable install\nevidence",
+            b"cannot recover from SIGKILL, host power loss",
             b"`\"rollbackOnFailure\":true`",
             b"live production acceptance pending",
         )
@@ -172,6 +176,87 @@ class LocalAppInstallContractTests(unittest.TestCase):
                 self.assertEqual(1, self.installer_module.main(args))
         self.assertEqual("", stdout.getvalue())
         self.assertIn("manual recovery is required", stderr.getvalue())
+
+    def test_receipt_publication_failure_rolls_back_before_commit(self) -> None:
+        args = SimpleNamespace(
+            manifest=Path("/manifest.json"),
+            artifact_root=Path("/artifact"),
+            release_validator=Path("/validator.py"),
+            expected_manifest_sha256="1" * 64,
+            expected_source_sha="2" * 40,
+            expected_change_id="change-1",
+            approved_sequence=1,
+            approved_rollback="clean-stop:0",
+            validation_time="2026-09-23T00:00:00Z",
+        )
+        members = [{"path": "CodingAgent.Api.dll", "size": 1, "sha256": "3" * 64}]
+        source_receipt = {
+            "memberTreeSha256": "4" * 64,
+            "writerArtifactSha256": "5" * 64,
+            "members": members,
+        }
+        identity = SimpleNamespace(st_dev=1, st_ino=2, st_mode=stat.S_IFDIR | 0o555, st_uid=0, st_gid=0)
+        publisher = mock.Mock(side_effect=BrokenPipeError("receipt sink closed"))
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(mock.patch.object(self.installer_module.sys, "platform", "linux"))
+            stack.enter_context(mock.patch.object(self.installer_module.os, "geteuid", return_value=0, create=True))
+            stack.enter_context(mock.patch.object(self.installer_module.os, "O_DIRECTORY", 0, create=True))
+            stack.enter_context(mock.patch.object(self.installer_module.os, "umask"))
+            stack.enter_context(mock.patch.object(
+                self.installer_module, "_safe_root_owned_directory", return_value=identity
+            ))
+            stack.enter_context(mock.patch.object(
+                self.installer_module, "_read_root_owned_regular", return_value=(b"{}", identity)
+            ))
+            stack.enter_context(mock.patch.object(self.installer_module, "_require_digest"))
+            stack.enter_context(mock.patch.object(
+                self.installer_module, "_manifest_members", return_value=members
+            ))
+            stack.enter_context(mock.patch.object(
+                self.installer_module, "_load_release_validator", return_value=object()
+            ))
+            stack.enter_context(mock.patch.object(
+                self.installer_module, "_validate_release", return_value=source_receipt
+            ))
+            stack.enter_context(mock.patch.object(self.installer_module.os, "open", side_effect=(10, 11)))
+            stack.enter_context(mock.patch.object(self.installer_module.os, "fstat", return_value=identity))
+            stack.enter_context(mock.patch.object(self.installer_module, "_same_identity", return_value=True))
+            stack.enter_context(mock.patch.object(self.installer_module, "_require_fixed_parent_identity"))
+            stack.enter_context(mock.patch.object(self.installer_module, "_target_absent"))
+            stack.enter_context(mock.patch.object(self.installer_module, "_require_install_capacity"))
+            stack.enter_context(mock.patch.object(
+                self.installer_module.tempfile,
+                "mkdtemp",
+                return_value="/opt/coding-agent/.app-install.receipt",
+            ))
+            stack.enter_context(mock.patch.object(
+                self.installer_module, "_open_directory_at", return_value=12
+            ))
+            stack.enter_context(mock.patch.object(self.installer_module, "_require_created_root_identity"))
+            stack.enter_context(mock.patch.object(self.installer_module, "_copy_member"))
+            stack.enter_context(mock.patch.object(self.installer_module, "_seal_directories"))
+            stack.enter_context(mock.patch.object(self.installer_module, "_validate_sealed_tree"))
+            stack.enter_context(mock.patch.object(self.installer_module, "_rename_noreplace"))
+            stack.enter_context(mock.patch.object(self.installer_module.os, "fsync"))
+            rollback = stack.enter_context(mock.patch.object(
+                self.installer_module, "_rollback_created_tree", return_value="app"
+            ))
+            stack.enter_context(mock.patch.object(self.installer_module, "_close_descriptor_noexcept"))
+
+            with self.assertRaisesRegex(BrokenPipeError, "receipt sink closed"):
+                self.installer_module.install(args, publisher)
+
+        publisher.assert_called_once()
+        rollback.assert_called_once()
+
+    def test_receipt_publication_is_flushed_inside_transaction_before_commit(self) -> None:
+        installer = self.installer.decode("utf-8")
+        self.assertIn("publish_receipt: Callable[[dict[str, Any]], None]", installer)
+        publication = installer.index("publish_receipt(receipt)")
+        committed = installer.index("install_committed = True", publication)
+        self.assertLess(publication, committed)
+        self.assertIn("print(json.dumps(receipt, sort_keys=True, separators=(\",\", \":\")), flush=True)", installer)
 
     def test_fixed_target_is_not_cli_configurable(self) -> None:
         parser = self.installer_module.build_parser()

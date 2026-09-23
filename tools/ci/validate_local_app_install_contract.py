@@ -18,7 +18,7 @@ INSTALLER_RELATIVE = Path("tools/ci/install_local_app_bundle.py")
 RELEASE_VALIDATOR_RELATIVE = Path("tools/ci/validate_local_native_release.py")
 RELEASE_SCHEMA_RELATIVE = Path("tools/ci/local-native-release-v1.schema.json")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
-EXPECTED_INSTALLER_SHA256 = "6d4d7e0a61c82deca568a4507485e3b7705276f9b98cb62145a7c2af4d718832"
+EXPECTED_INSTALLER_SHA256 = "3fe260085ee58661a007d8fde03fd2d6cc54e8596a06ba2d53c0e6c65648f753"
 MAX_SOURCE_BYTES = 64 * 1024
 MAX_README_BYTES = 128 * 1024
 
@@ -223,6 +223,22 @@ def validate_install_contract(
         fail("Installer must define sealed-tree validation and apply it to staging and admitted targets")
     if installer.count("source_receipt") < 5:
         fail("Installer must bind all admission receipts to one source receipt")
+
+    publication_fragments = (
+        "publish_receipt: Callable[[dict[str, Any]], None]",
+        "receipt = _installation_receipt(args, source_receipt)",
+        "publish_receipt(receipt)",
+        "def _publish_stdout_receipt(receipt: dict[str, Any]) -> None:",
+        'print(json.dumps(receipt, sort_keys=True, separators=(",", ":")), flush=True)',
+        "install(args, _publish_stdout_receipt)",
+    )
+    for fragment in publication_fragments:
+        require_once(installer, fragment, "application receipt publication contract")
+    publication = installer.index("publish_receipt(receipt)")
+    commit = installer.index("install_committed = True")
+    if publication >= commit:
+        fail("Application receipt must be synchronously published before commit")
+
     if installer.count("_rollback_created_tree(") != 2:
         fail("Installer must define and invoke exactly one identity-bound rollback")
     require_identity_bound_removals(installer)
@@ -262,6 +278,10 @@ def validate_install_contract(
         "failed invocation automatically rolls back only the private staging or admitted tree\ncreated by that invocation",
         "Any parent/root/member identity drift, rollback-tree mode drift, unsafe mode, linked or\nspecial entry, unexpected path, removal failure or ambiguous rename result fails closed,\nemits no success receipt",
         "preserves the remainder for exact manual recovery rather than\ndeleting or overwriting an unknown path.",
+        "synchronously writes and flushes it while\nthe invocation-created tree is still eligible for the same identity-bound rollback",
+        "A\nstdout write or flush exception therefore enters that rollback before commit",
+        "receipt bytes alone are not durable install\nevidence",
+        "cannot recover from SIGKILL, host power loss or a\nkernel crash",
         '`"rollbackOnFailure":true`',
         "root:root ownership, `0555` directories,\n`0444` single-link files",
         "Before creating a staging directory, the installer calls descriptor-relative\n`os.fstatvfs(parent_fd)`",
