@@ -185,12 +185,18 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
     def test_rejects_missing_or_out_of_order_lifecycle_evidence(self) -> None:
         mutations = []
 
-        def no_repair_event(value):
-            del value["events"][5]
-            for index, item in enumerate(value["events"], 1):
-                item["sequence"] = index
+        def remove_event(value, index):
+            del value["events"][index]
+            for sequence, item in enumerate(value["events"], 1):
+                item["sequence"] = sequence
             for field in ("expectedLastSequence", "observedLastSequence", "eventsExported"):
                 value["integrity"][field] -= 1
+
+        def no_queued_job_event(value):
+            remove_event(value, 0)
+
+        def no_repair_event(value):
+            remove_event(value, 5)
 
         def approval_before_integration(value):
             value["events"][8], value["events"][9] = value["events"][9], value["events"][8]
@@ -207,6 +213,7 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
             value["events"][8]["category"] = "Integration"
 
         mutations.extend([
+            no_queued_job_event,
             no_repair_event,
             approval_before_integration,
             planning_status_mismatch,

@@ -267,7 +267,10 @@ def _next(events: list[dict[str, Any]], category: str, status: str, after: int) 
 
 
 def _lifecycle(events: list[dict[str, Any]]) -> None:
-    planning = _next(events, "Planning", "Planning", -1)
+    first = events[0]
+    if first["category"] != "Job" or first["status"] != "Pending":
+        _fail("trajectory must begin with queued Job/Pending evidence")
+    planning = _next(events, "Planning", "Planning", 0)
     development = _next(events, "Development", "Developing", planning)
     review = _next(events, "Review", "Reviewing", development)
     initial_validation = _next(events, "Validation", "Validating", review)
