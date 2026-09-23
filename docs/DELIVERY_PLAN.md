@@ -558,32 +558,37 @@ Multiple Active Result Sets=False;Enlist=False;Persist Security Info=False;
 
 **现场执行边界：** R14允许MAIN继续代码、测试、构建与非破坏性本机验证，不再为这些常规步骤索权；本轮整合不自动创建44GiB运行根、不下载ISO、不创建/启动VM或安装guest。后续进入该现场批次时仍严格限定为上述单一根/单一VM/固定预算和正常UAC，不扩展到SQL建库/身份/重启、PFX/证书存储、删除、模型计费、正式发布、workflow更改或其他根。预计1–2小时完成首轮OS/SDK/systemd归属（网络/交互/版本可用性有不确定性），不是正式Agent交付ETA；在此之前继续完成可验证的源码整合和版本管理，不再停工。
 
-### 3.4 本机制品验收差异：M3精确提案（未批准、未实施）
+### 3.4 本机制品验收差异：M3 `local-native-v1` 合同预检已实现（签名、安装与现场验真仍待完成）
 
-本次限定核对e16c295源码，未重做助手清单，也未运行打包/签名/发布。结论：**可规划本机原生服务包，但现有云镜像发布证明不能直接套用；发布信任适配是尚未关闭的必要项，不是要求用户恢复Actions计费。**
+用户已将Agent常规架构、编码、测试和本地部署技术决策交由MAIN自主推进；因此此前“未批准、未实施”的逐命令门槛已失效。该授权不扩展到付款/正式发布、私钥/PFX/证书存储、用户或CRM数据、来源不明删除及真正不可逆宿主操作。本节完成的是仓库内、严格离线、非破坏性的本机制品合同预检，不是签名、安装、服务启动或live acceptance。
 
-已核对的直接依据：
+已核对并继续保留的直接边界：
 
-- F:/kakou/Dockerfile:45–81的publish是framework-dependent输出；105–115还装入Docker CLI、四个预检工具（source identity、result、cleanup、Replay）、Replay manifest、SQL schema和operator TLS脚本，运行层另有ASP.NET runtime/Git/系统依赖。仅复制CodingAgent.Api.dll或/out，不能视为等价运行包。此处读取脚本清单，不授权执行任何TLS/证书操作。
-- F:/kakou/.github/workflows/release-image.yml:611、877、1306、1394、1465–1482、1556分别约束无缓存独立重构建digest相等、漏洞扫描、SBOM、来源验真、签名身份和最后promotion。1428/1445明确deny-self-hosted-runners，签名issuer为GitHub Actions、identity为精确release workflow/ref。不能把本机进程伪装成GitHub job，不能删这些参数，不能用本地验签结果改写外部CI状态。
-- F:/kakou/src/CodingAgent.Application/ActionJournal/AgentWriterArtifactIdentityCalculator.cs:20–65已有部署文件树身份；拒绝symlink/reparse及漂移，但该哈希不认证发布者、不证明审批/漏洞扫描。它可继续用于原生目录的writer/Replay核对，**不代替发布签名、OCI digest或现有业务receipt**，无需改变Replay tuple。
+- `F:/kakou/Dockerfile` 的framework-dependent publish还依赖ASP.NET runtime、Git、Docker CLI、四个预检工具、Replay manifest、SQL schema和operator TLS脚本；仅复制单个DLL或旧`/out`不能成为等价运行包。读取这些脚本不授权TLS/证书操作。
+- `.github/workflows/release-image.yml` 的独立重构建、漏洞扫描、SBOM、来源验真、签名身份和promotion合同保持不变；本机预检不得伪造GitHub run/attempt、删除签名参数或把本地结果改写成外部CI通过。
+- `AgentWriterArtifactIdentityCalculator` 的writer树身份继续用于目录/Replay绑定，但不认证发布者，也不替代签名、OCI digest或业务receipt；Replay tuple未改变。
 
-建议新增明确命名的独立本地验收profile local-native-v1；此名字只是提案，不存在已交付入口。现有release-image.yml及其Gate保持原样、适用时仍执行。以下全部是实施前必须批准的差异和验收要求：
+当前已实现并受测试约束：
 
-| 边界 | 本机最小实现提案与拒绝条件 |
+| 边界 | 已实现的本地合同与拒绝条件 |
 | --- | --- |
-| 应用运行包 | 同一冻结源SHA、锁文件、SDK和明确Linux/架构生成API/Worker共用的只读应用树，另带四预检工具、Replay manifest和schema。framework-dependent包须绑定已安装ASP.NET runtime、Git、Docker CLI及OS依赖的精确版本/内容身份与SBOM；不能把容器base-image digest当成宿主运行时已核验。服务单元、环境/端口、身份及文件ACL也纳入审批清单，secret内容不入包/git。 |
-| 沙箱分发 | 保留Dockerfile.sandbox、精确name@sha256及PullPolicy=never，不以裸SDK镜像、可变tag或仅image ID替代。不要假设docker load后必然保留所需RepoDigest；必须在目标daemon独立解析同一canonical digest并执行mandatory lifecycle。若没有已受信的可用分发点，候选为同VM独立非root身份的内部TLS registry服务（仅builder/daemon可达，不在sandbox daemon内托管、不向LAN/任务开放），而非GHCR或第二个Docker daemon；实现、TLS/DNS/端口/预算均另批。 |
-| 构建与扫描 | 保留两次隔离、无缓存构建及确定性输出比较；本机两个目录不是已证明的隔离builder。执行fresh locked restore与NuGet true/all/low直接/传递审计，保留原完整适用测试/真实SQL与Docker、扫描/许可证及SBOM要求。现有Trivy HIGH,CRITICAL/exit1/ignore-unfixed策略及未修复项原始报告不得静默改写；原生运行依赖与沙箱必须分别覆盖，缓存审计不能顶替fresh输入。 |
-| 本地证据封装 | 提议独立schema coding-agent-local-release/v1，绑定source SHA、change ID、目标OS/架构、release序号/有效期、工具身份、规范成员路径/长度/SHA256、writer树身份、sandbox OCI digest、两次build结果、全部适用Gate的状态/证据摘要和批准的回滚目标。缺项、未知/重复字段、路径穿越/链接、散列漂移、过期或未获准的序号一律拒绝；不得伪造GitHub run/attempt或将其现有custody manifest当本地格式使用。 |
-| 发布者与独立验真 | 提议本地受保护发布公钥锚定的签名bundle，签名身份与业务receipt signer分离；期望公钥/验证器摘要必须从独立批准记录取得，不能从候选包自举。候选工作区/构建身份无权修改独立验真工具、信任记录或签名材料。使用cosign等工具需固定版本/二进制来源，并逐项保留签名与时间/透明日志证据核验；不得增加insecure-ignore类参数使离线材料通过。缺少所需bundle/trust/proof就拒绝，任何密钥使用、外网签名/透明日志提交另行授权。 |
-| 安装与回滚 | 验真通过后才进入批准的不可变版本槽，freeze/drain和Replay/SQL迁移准入仍适用；失败不启动Open。运行用户不能改制品/信任材料，回滚也必须重新验真且通过原数据/Replay兼容合同。没有此链条前，commit/push或启动成功都不构成本地制品接受。 |
+| 入口与schema | 新增`tools/ci/validate_local_native_release.py`和canonical `tools/ci/local-native-release-v1.schema.json`，schema固定为`coding-agent-local-release/v1`。CLI必须分别传入manifest SHA-256、source commit、change ID、批准的release sequence、批准的rollback target和独立validation time；未知/缺失/重复字段、BOM、非canonical JSON、非有限数字和未独立绑定的值均fail closed。 |
+| 固定目标与有效期 | 只接受`ubuntu-24.04`、`x86_64`、`net10.0`、`framework-dependent`；时间为canonical UTC秒，validation time必须在区间内，manifest有效期最多7天。 |
+| 工具、Gate与证据 | 工具集合固定为9项：ASP.NET runtime、cosign、Docker CLI、.NET SDK、Git、Python、ShellCheck、sqlcmd、Trivy；Gate集合固定为21项并要求排序、唯一、`passed`、证据SHA-256和不晚于issuance且不超过7天的时间。这些Gate名称只表示repository/local contract evidence，不自动表示Azure、Kubernetes或其他现场已经通过。 |
+| 成员树与custody | 成员路径必须为规范、唯一、排序的POSIX相对路径；最多16,384文件、单文件4GiB、总量8GiB。artifact root及祖先、树内目录/文件拒绝symlink/reparse/non-regular，成员拒绝hardlink。文件使用`os.open`并在可用时加入`O_NOFOLLOW/O_CLOEXEC/O_BINARY`，打开前、打开后、读取后及最终重枚举均核对身份、大小、字节和漂移。 |
+| 构建、沙箱与回滚 | 两份build记录必须严格为`primary`、`repro`，绑定同一source并得到相同成员树摘要；sandbox必须为精确`name@sha256`、一致OCI digest和`PullPolicy=Never`。首次部署只接受`clean-stop:0`，后续只接受独立批准且早于当前sequence的previous release。 |
+| 成功回执边界 | 成功只输出一个有界JSON receipt：`status=contract-preflight-passed`、`cryptographicAcceptance=pending`、`liveProductionAcceptance=pending`。入口不签名、不读密钥、不publish/install/start服务，也不把本地contract pass冒充production accepted。 |
 
-新增registry、两个隔离builder及证据所需空间尚未测得；第3.2/3.3.3节44GiB是新增介质/VM状态余量后的当前运行预算提案，**仍没有证明包含独立构建缓存/分发副本**。不能自动扩容、另建输出根或利用版本槽绕过归档10GB。正式配置申请必须给出逐目录预算及可用空间证据；只复用当前checkout/工具，任何候选制品输出位置须先批准，不生成源码副本。
+当前验证：专用测试24项，22 passed / 2 skipped / 0 failed；两项skip仅因当前Windows进程不能创建目录/文件symlink，hardlink拒绝与secure-open身份漂移负例已真实执行。`test_local_native_release`、`test_release_validators`、`test_release_artifact_custody`和`test_replay_contract_preflight`合计360项，357 passed / 3 skipped / 0 failed；随后完整`tools/ci/tests` discovery运行4,946项，4,894 passed / 52 skipped / 0 failed。九项repository static Gates全部通过：text hygiene 1,809文件、SDK identity、NuGet restore boundary（23项目/23锁文件/32 direct声明）、production-validation shell、release shell、Replay preflight、release production gate、Kubernetes production contract和Azure verifier contract。现有assets上的NuGet direct/transitive audit以`--vulnerable --include-transitive --format json --no-restore`运行：23项目/23 frameworks、0漏洞发现、23份assets前后hash不变；这不是fresh advisory restore。
 
-**最小变更授权草案（尚未请求执行）：** 允许MAIN仅在仓库新增独立local-native-v1验收入口、schema与冻结负例/正例测试；保留所有既有workflow、发布Gate、默认拒绝与Replay合同，不执行build/publish/install/sign或修改本机配置。入口的严格绑定、独立信任、负例拒绝及原合同回归先由本地测试证明，再单独申请受保护验真环境/公钥记录与实机试跑。该授权不能扩大为放行无签名包、跳过旧失败或自动接受现有缓存。当前没有收到这项批准，**不开始实现替代发布链**；第7节固定SQL元数据检查现已一次完成；下一步围绕已有实例事实与受控.NET任务形成必要配置差异，不重复询问部署平台或扩大云发布建设。
+仍未关闭且不得被上述本地绿灯替代的内容：
 
-核对记录：Dockerfile SHA256=f5f9f131aca9479e1247b192e262121c56487f42c1f38f4822e3d7794e468431；release-image.yml=9d9df8479af0833c45a8791b9e07430604e261f182cc6f5899a4bc7afe4d7064；writer身份实现=48b4dc05a8af6aeee248a5024502f5d9f61b9971b76acb8fa0da5efa133e9ec0。读取官方.NET deployment说明和仓库现用cosign v3.1.3的sign-blob/verify-blob文档仅证明工具机制，不证明本机信任链成立；HTTP200，文档SHA256依次为3ad80a94270d4c4455dee24969a840bac042aabf7b8bae3241c18876b4d71cdd、f9da9619db8e310a6ce890311537e4952bbacea86e43cdf0f7005c080e16dd52、8cbce9529bb345eceb73867765907d6dda34e1f6b2ffd599e90fd4aa9e277ab7。官方入口：https://learn.microsoft.com/en-us/dotnet/core/deploying/ ，https://raw.githubusercontent.com/sigstore/cosign/v3.1.3/doc/cosign_sign-blob.md ，https://raw.githubusercontent.com/sigstore/cosign/v3.1.3/doc/cosign_verify-blob.md 。
+1. 受保护发布公钥锚定、固定cosign/验证器身份、真实签名bundle和独立验真环境尚未实施；任何私钥、PFX、证书存储或外网透明日志操作仍需单独边界处理。
+2. 当前入口验证manifest和已有候选树合同，不等于已经执行fresh locked restore、两次隔离publish、原生运行依赖/SBOM/Trivy/许可证扫描、正式包封装或不可变版本槽安装。
+3. Ubuntu guest仍停在专用24GiB VHDX写盘前storage summary；OS安装、SDK/systemd、SQL/模型、Agent API/Worker和真实C#/.NET闭环仍需继续完成。一次UAC取消只影响该次宿主调用，不再使整个Goal或仓库工作停工。
+4. GitHub仅作版本管理；Actions、GHCR、Azure及Kubernetes只在相应支线实际适用时单独记录，不作为本机首发通用前置，也不把历史外部失败静默改成通过。
+
+本轮没有build/publish/install/sign、没有新增输出根/源码副本/归档、没有恢复已删除归档、没有修改workflow/SDK pin/锁文件/Replay tuple，也没有访问用户/CRM数据。下一决定性步骤是完成本地提交后继续固定VM的Ubuntu安装与guest内systemd/.NET验证；真正签名和live production acceptance仍保持pending。
 
 ## 4. 原验收要求逐项映射（不削弱安全目标）
 
@@ -1605,3 +1610,10 @@ production-ci.yml SHA256=30e4fa9b301ecf1d43cf57442d03dc5323097d2764031a7617b003e
 - The guided layout currently shown for the dedicated 24.000G Agent VHDX is new GPT/EFI + `/boot` + LVM, with no LUKS selection. The installer is stopped at its storage summary before the destructive confirmation; no partition/format/install confirmation was sent. Current-screen evidence: `F:/kakou/artifacts/current/local-vm-console-step07-storage-summary-20260923.png`, 22,685 bytes, SHA-256 `592c7f05ef79027aab9c7db38b445ec1eb7d8903073a872091d51d52f4d70a21`.
 - The next fixed keyboard/capture invocation did not start because Windows UAC returned `The operation was canceled by the user`; therefore it produced no guest action and is not represented as an installation failure or approval. A proposed persistent elevated console helper was separately rejected by the execution layer before process/file creation and was not retried or replaced. The exact next guest action remains storage confirmation, followed by identity/SSH setup, install/reboot, Ubuntu/systemd/.NET verification and the existing controlled Agent acceptance sequence.
 - A bounded attempt to remove nine redundant Agent-created framebuffer/raw diagnostic files was rejected by the execution layer before command creation; actual deletion is **0 files / 0 bytes**. The three minimum PNG receipts and compact JSON above remain in use. No archive was recreated, no source copy/output root was created, and no user/CRM data, certificate/PFX/store, workflow, release or external deployment operation occurred. **repository/local contract passed; live production acceptance pending**.
+
+### Current safe checkpoint (2026-09-23 continued): local-native-v1 repository preflight implemented and verified
+
+- MAIN implemented the strict offline `local-native-v1` manifest/tree preflight, canonical schema and frozen positive/negative tests in the existing checkout. Independent CLI pins, fixed Ubuntu/x86_64/net10.0 target, seven-day validity, exact tool/Gate inventories, bounded regular-file tree, secure-open identity checks, reproducible build records, immutable sandbox digest and independently approved rollback are fail closed. Success remains explicitly limited to `contract-preflight-passed`; cryptographic and live production acceptance remain `pending`.
+- Dedicated tests pass **24 total: 22 passed / 2 skipped / 0 failed**; the skips are only directory/file symlink creation unavailable in this Windows process. Hardlink rejection, open-time identity drift, non-finite JSON and schema/runtime inventory equality all executed. The related four-module regression passes **360 total: 357 passed / 3 skipped / 0 failed**. The complete `tools/ci/tests` discovery then passes **4,946 total: 4,894 passed / 52 skipped / 0 failed**.
+- All nine repository static Gates pass on the current working tree: text hygiene (**1,809 files**), deterministic SDK identity, NuGet restore boundary (**23 projects / 23 lock files / 32 direct declarations**), production-validation shell, release shell, Replay preflight, release production gate, Kubernetes production contract and Azure verifier contract. The existing-assets NuGet direct/transitive audit passes for **23 projects / 23 frameworks**, zero vulnerable findings, with all **23** asset hashes unchanged; `--no-restore` means no fresh advisory-feed claim.
+- No build/publish/install/sign, private key/PFX/certificate-store access, workflow/lock/SDK-pin/Replay-tuple change, new output root, archive restoration, user/CRM data access or deletion occurred. The Goal remains active and ordinary implementation/validation continues without per-command approval. The fixed VM guest installation remains at the previously recorded pre-write storage summary and is not represented as installed. **repository/local contract passed; live production acceptance pending**.
