@@ -48,7 +48,7 @@ internal static class TrajectoryExporter
         var truncated = false;
         var sourceChangedDuringExport = initialJob.LastEventSequence < 0;
         var malformedSource = initialSnapshotMalformed;
-        long? previousElapsedMilliseconds = null;
+        DateTimeOffset? previousTimestamp = null;
 
         while (true)
         {
@@ -108,12 +108,12 @@ internal static class TrajectoryExporter
                     initialJob.CreatedAt,
                     progress.Timestamp);
                 if (progress.Timestamp < initialJob.CreatedAt ||
-                    previousElapsedMilliseconds is not null &&
-                    elapsedMilliseconds < previousElapsedMilliseconds.Value)
+                    previousTimestamp is DateTimeOffset priorTimestamp &&
+                    progress.Timestamp < priorTimestamp)
                 {
                     timestampRegressions++;
                 }
-                previousElapsedMilliseconds = elapsedMilliseconds;
+                previousTimestamp = progress.Timestamp;
 
                 events.Add(new SanitizedTrajectoryEvent(
                     jobEvent.Sequence,

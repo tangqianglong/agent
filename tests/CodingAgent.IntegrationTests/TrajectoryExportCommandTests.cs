@@ -133,6 +133,36 @@ public sealed class TrajectoryExportCommandTests
         Assert.False(integrity.GetProperty("isClean").GetBoolean());
     }
 
+    [Fact]
+    public async Task SubMillisecondEventTimestampRegression_IsIntegrityFailure()
+    {
+        using var directory = new TemporaryDirectory();
+        var storePath = System.IO.Path.Combine(directory.Path, "jobs");
+        var outputPath = System.IO.Path.Combine(directory.Path, "trajectory.json");
+        var jobId = Guid.NewGuid();
+        var first = CreateEvent(jobId, 1, "developer.progress", "first");
+        first.Progress.Timestamp = BaseTime.AddSeconds(1);
+        var second = CreateEvent(jobId, 2, "job.completed", "second", AgentRunStatus.Succeeded);
+        second.Progress.Timestamp = first.Progress.Timestamp.AddTicks(-1);
+        await SaveSnapshotAsync(storePath, CreateSnapshot(
+            jobId,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            [first, second]));
+
+        var exitCode = await TrajectoryExportCommand.RunAsync(
+            BuildFileArguments(storePath, jobId, outputPath),
+            new StringWriter(),
+            new StringWriter(),
+            CancellationToken.None);
+
+        Assert.Equal(TrajectoryExportCommand.IntegrityFailureExitCode, exitCode);
+        using var document = JsonDocument.Parse(await File.ReadAllTextAsync(outputPath));
+        var integrity = document.RootElement.GetProperty("integrity");
+        Assert.Equal(1, integrity.GetProperty("timestampRegressions").GetInt32());
+        Assert.False(integrity.GetProperty("isClean").GetBoolean());
+    }
+
     [Theory]
     [InlineData("job-start-before-creation")]
     [InlineData("job-completion-before-start")]
