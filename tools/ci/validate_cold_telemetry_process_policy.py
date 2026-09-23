@@ -11,7 +11,7 @@ from xml.etree import ElementTree
 from validate_telemetry_pipeline_health_policy import _shutdown_tokens
 
 # Reviewed test-only entry dispatch and native identity observation: executable drift fails closed.
-REVIEWED = {'tests/CodingAgent.IntegrationTests/ColdTelemetryProbe.cs': '3611258abac7978d0ea941b0e3943f216ce3ac2228d90e17eadd2bf606ca0da2', 'tests/CodingAgent.IntegrationTests/ColdTelemetryProcessTests.cs': '094fa3587913b98dd914947741af21ea23292af7922ed746692e9fac4e410659', 'tests/CodingAgent.IntegrationTests/OtlpClientIdentityProbe.cs': '73562b5d288200d1a648a585638b1c19d83f488719a5bf00467c14e737529ae9', 'tests/CodingAgent.IntegrationTests/OtlpClientIdentityProcessTests.cs': 'e909248d106f172ed5774b2a6967a514e85b71eee300ac36bff969dd32c80e3a'}
+REVIEWED = {'tests/CodingAgent.IntegrationTests/ColdTelemetryProbe.cs': 'b444620a527ef10f32eb766899cb6e14ef34580f9b22fd5ab5072f2534b84b34', 'tests/CodingAgent.IntegrationTests/ColdTelemetryProcessTests.cs': '094fa3587913b98dd914947741af21ea23292af7922ed746692e9fac4e410659', 'tests/CodingAgent.IntegrationTests/OtlpClientIdentityProbe.cs': '73562b5d288200d1a648a585638b1c19d83f488719a5bf00467c14e737529ae9', 'tests/CodingAgent.IntegrationTests/OtlpClientIdentityProcessTests.cs': 'e909248d106f172ed5774b2a6967a514e85b71eee300ac36bff969dd32c80e3a'}
 PROJECT = "tests/CodingAgent.IntegrationTests/CodingAgent.IntegrationTests.csproj"
 DOCS = ("docs/operations-runbook.md", "deploy/observability/README.md")
 
