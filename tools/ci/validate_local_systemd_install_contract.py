@@ -18,7 +18,7 @@ INSTALLER_RELATIVE = Path("tools/ci/install_local_systemd_units.sh")
 VERIFIER_RELATIVE = Path("tools/ci/verify_local_systemd_guest.sh")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
 SHELL_LINT_RELATIVE = Path("tools/ci/lint_shell_scripts.sh")
-EXPECTED_INSTALLER_SHA256 = "0f36687f6085885d0639bc38a89b7d17f6558ca566be2992debfa2f6060b7690"
+EXPECTED_INSTALLER_SHA256 = "fc1ac1f4f64a8819a36f552671b728b3054aaf6838fc98116f73aeb7d8d8f2b5"
 MAX_SOURCE_BYTES = 32_768
 
 
@@ -103,20 +103,52 @@ def validate_install_contract(installer_raw: bytes, verifier_raw: bytes,
         "refusing a pre-existing unit alias or target dependency",
         'load_state="$(/usr/bin/systemctl show --property=LoadState --value "${unit_name}")"',
         'work_directory="$(/usr/bin/mktemp --directory "${INSTALL_DIRECTORY}/.coding-agent-unit-install.XXXXXX")"',
+        "api_admitted=0\nworker_admitted=0\ndaemon_reload_attempted=0\ninstall_committed=0",
+        "rollback_admitted_target() {",
+        '[[ ! -f "${target}" || -L "${target}" || ! "${target}" -ef "${source}" ]]',
+        '/usr/bin/rm --force -- "${target}" || {',
+        'rollback_admitted_target "${worker_admitted}" "${staged_worker}" "${target_worker}" "Worker unit"',
+        'rollback_admitted_target "${api_admitted}" "${staged_api}" "${target_api}" "API unit"',
+        "if (( daemon_reload_attempted == 1 && rollback_failed == 0 )); then",
+        "if ! /usr/bin/systemctl daemon-reload; then",
+        "trap cleanup_on_exit EXIT",
         '/usr/bin/install --owner=root --group=root --mode=0644 --no-target-directory -- "${api_unit}" "${staged_api}"',
         '/usr/bin/install --owner=root --group=root --mode=0644 --no-target-directory -- "${worker_unit}" "${staged_worker}"',
         '/usr/bin/ln --no-target-directory -- "${staged_api}" "${target_api}"',
+        "api_admitted=1",
         '/usr/bin/ln --no-target-directory -- "${staged_worker}" "${target_worker}"',
-        "first installation is incomplete and remains disabled",
-        "/usr/bin/systemctl daemon-reload",
+        "first installation is incomplete and must be rolled back",
+        "worker_admitted=1",
+        "daemon_reload_attempted=1",
+        '/usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"',
         '/usr/bin/systemctl is-enabled "${unit_name}"',
         '/usr/bin/systemctl is-active "${unit_name}"',
-        '"enabled":false,"active":false',
+        "install_committed=1\ntrap - EXIT\ncleanup_staging\nprintf ",
+        '"enabled":false,"active":false,"daemonReloadExitCode":0,"rollbackOnFailure":true',
         '"liveProductionAcceptance":"pending"',
     )
     for fragment in required_fragments:
         if installer.count(fragment) != 1:
             fail("Installer lost a required fail-closed first-install step")
+
+    ordered_fragments = (
+        "trap cleanup_on_exit EXIT",
+        '/usr/bin/ln --no-target-directory -- "${staged_api}" "${target_api}"',
+        "api_admitted=1",
+        '/usr/bin/ln --no-target-directory -- "${staged_worker}" "${target_worker}"',
+        "worker_admitted=1",
+        "daemon_reload_attempted=1",
+        '/usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"',
+        '/usr/bin/systemctl is-enabled "${unit_name}"',
+        '/usr/bin/systemctl is-active "${unit_name}"',
+        "install_committed=1\ntrap - EXIT\ncleanup_staging\nprintf ",
+    )
+    cursor = -1
+    for fragment in ordered_fragments:
+        position = installer.find(fragment, cursor + 1)
+        if position < 0:
+            fail("Installer transactional admission order drifted")
+        cursor = position
 
     forbidden = (
         "systemctl enable", "systemctl start", "systemctl restart", "systemctl stop",
@@ -140,6 +172,9 @@ def validate_install_contract(installer_raw: bytes, verifier_raw: bytes,
     for statement in (
         "never creates identities or namespaces",
         "enables, starts, stops or restarts a service",
+        ("rolls back only unit files created by that invocation whose regular-file, "
+         "non-symlink inode identity still matches the private staging link."),
+        "it never deletes or overwrites an unknown path.",
         "Service enablement and startup have not yet been executed on the Guest.",
     ):
         if normalized_readme.count(statement) != 1:

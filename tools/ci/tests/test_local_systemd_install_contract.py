@@ -1,7 +1,11 @@
 from __future__ import annotations
 
 import importlib.util
+import os
+import shutil
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -63,15 +67,108 @@ class LocalSystemdInstallContractTests(unittest.TestCase):
             (b'[[ "$(/usr/bin/id -u)" == "0" ]]', b'/usr/bin/true'),
             (b'/usr/bin/ln --no-target-directory -- "${staged_api}" "${target_api}"',
              b'/usr/bin/cp -- "${staged_api}" "${target_api}"'),
-            (b'/usr/bin/systemctl daemon-reload', b'/usr/bin/systemctl enable --now coding-agent-api.service'),
+            (b'/usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"',
+             b'/usr/bin/systemctl enable --now coding-agent-api.service'),
             (b'"enabled":false,"active":false', b'"enabled":true,"active":true'),
-            (b'first installation is incomplete and remains disabled', b'partial installation accepted'),
+            (b'first installation is incomplete and must be rolled back', b'partial installation accepted'),
+            (b'trap cleanup_on_exit EXIT', b'trap cleanup_staging EXIT'),
+            (b'! "${target}" -ef "${source}"', b'"${target}" -ef "${source}"'),
+            (b'"rollbackOnFailure":true', b'"rollbackOnFailure":false'),
         )
         for before, after in mutations:
             with self.subTest(before=before):
                 self.assertEqual(1, self.installer.count(before))
                 with self.assertRaises(self.policy.ContractError):
                     self.validate(installer=self.installer.replace(before, after))
+
+    def test_transactional_rollback_is_identity_bound_and_ordered(self) -> None:
+        source = self.installer.decode("utf-8", errors="strict")
+        unique_fragments = (
+            'rollback_admitted_target() {',
+            '[[ ! -f "${target}" || -L "${target}" || ! "${target}" -ef "${source}" ]]',
+            '/usr/bin/rm --force -- "${target}" || {',
+            'rollback_admitted_target "${worker_admitted}" "${staged_worker}" "${target_worker}" "Worker unit"',
+            'rollback_admitted_target "${api_admitted}" "${staged_api}" "${target_api}" "API unit"',
+            'if (( daemon_reload_attempted == 1 && rollback_failed == 0 )); then',
+            '"rollbackOnFailure":true',
+        )
+        for fragment in unique_fragments:
+            with self.subTest(fragment=fragment):
+                self.assertEqual(1, source.count(fragment))
+
+        ordered_fragments = (
+            'trap cleanup_on_exit EXIT',
+            '/usr/bin/ln --no-target-directory -- "${staged_api}" "${target_api}"',
+            'api_admitted=1',
+            '/usr/bin/ln --no-target-directory -- "${staged_worker}" "${target_worker}"',
+            'worker_admitted=1',
+            'daemon_reload_attempted=1',
+            '/usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"',
+            'install_committed=1\ntrap - EXIT\ncleanup_staging\nprintf ',
+        )
+        positions = [source.index(fragment) for fragment in ordered_fragments]
+        self.assertEqual(sorted(positions), positions)
+        self.assertNotIn('/usr/bin/rm --force -- "${target_api}"', source)
+        self.assertNotIn('/usr/bin/rm --force -- "${target_worker}"', source)
+
+    def test_transactional_rollback_executes_only_for_matching_admitted_inode(self) -> None:
+        bash = shutil.which("bash")
+        if bash is None and os.name == "nt":
+            for candidate in (
+                Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/bin/bash.exe",
+                Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git/usr/bin/bash.exe",
+            ):
+                if candidate.is_file():
+                    bash = str(candidate)
+                    break
+        if bash is None:
+            self.fail("Bash is required to execute the rollback contract")
+
+        source = self.installer.decode("utf-8", errors="strict")
+        start = source.index("rollback_admitted_target() {")
+        end = source.index("\n}\n\ncleanup_on_exit()", start) + 2
+        rollback_function = source[start:end]
+
+        def run_rollback(admitted: int, source_path: Path, target_path: Path):
+            command = (rollback_function
+                       + f'\nrollback_admitted_target {admitted} "$SOURCE" "$TARGET" "test unit"')
+            return subprocess.run(
+                [bash, "-c", command],
+                env={**os.environ, "SOURCE": str(source_path), "TARGET": str(target_path)},
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        with tempfile.TemporaryDirectory(prefix="coding-agent-systemd-rollback-") as temporary:
+            root = Path(temporary)
+            admitted_source = root / "admitted-source"
+            admitted_target = root / "admitted-target"
+            admitted_source.write_bytes(b"reviewed-unit")
+            os.link(admitted_source, admitted_target)
+            result = run_rollback(1, admitted_source, admitted_target)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertTrue(admitted_source.is_file())
+            self.assertFalse(admitted_target.exists())
+
+            drift_source = root / "drift-source"
+            drift_target = root / "drift-target"
+            drift_source.write_bytes(b"reviewed-unit")
+            drift_target.write_bytes(b"unknown-unit")
+            result = run_rollback(1, drift_source, drift_target)
+            self.assertEqual(1, result.returncode)
+            self.assertIn("identity drift", result.stderr)
+            self.assertTrue(drift_source.is_file())
+            self.assertEqual(b"unknown-unit", drift_target.read_bytes())
+
+            unadmitted_source = root / "unadmitted-source"
+            unadmitted_target = root / "unadmitted-target"
+            unadmitted_source.write_bytes(b"reviewed-unit")
+            os.link(unadmitted_source, unadmitted_target)
+            result = run_rollback(0, unadmitted_source, unadmitted_target)
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertTrue(unadmitted_source.is_file())
+            self.assertTrue(unadmitted_target.is_file())
 
     def test_rejects_shell_gate_or_documentation_removal(self) -> None:
         lint_entry = b'  "tools/ci/install_local_systemd_units.sh"\n'
@@ -83,10 +180,15 @@ class LocalSystemdInstallContractTests(unittest.TestCase):
         self.assertEqual(1, self.readme.count(command))
         with self.assertRaises(self.policy.ContractError):
             self.validate(readme=self.readme.replace(command, b""))
-        boundary = b"Service enablement and startup have not yet been executed on the Guest."
-        self.assertEqual(1, self.readme.count(boundary))
-        with self.assertRaises(self.policy.ContractError):
-            self.validate(readme=self.readme.replace(boundary, b"Services were started."))
+        boundaries = (
+            b"Service enablement and startup have not yet been executed on the Guest.",
+            b"it never deletes\nor overwrites an unknown path.",
+        )
+        for boundary in boundaries:
+            with self.subTest(boundary=boundary):
+                self.assertEqual(1, self.readme.count(boundary))
+                with self.assertRaises(self.policy.ContractError):
+                    self.validate(readme=self.readme.replace(boundary, b"boundary removed"))
 
     def test_cli_reports_contract_only(self) -> None:
         import contextlib

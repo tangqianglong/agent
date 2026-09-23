@@ -177,10 +177,11 @@ a service, or reads secrets:
 sudo bash tools/ci/install_local_systemd_units.sh /absolute/root-owned/unit-staging /absolute/root-owned/verify_local_systemd_guest.sh
 ```
 
-A failure after the first no-replacement link can leave one or both inert unit files
-present; the script emits no success receipt, does not enable/start either role and does
-not automatically delete the partial admission. Treat that as a failed first installation
-requiring exact operator review rather than retrying with overwrite.
+A failure after either no-replacement link now rolls back only unit files created by
+that invocation whose regular-file, non-symlink inode identity still matches the private
+staging link. If identity drift or removal/reload failure prevents that exact rollback, the
+script fails closed, emits no success receipt and requires manual recovery; it never deletes
+or overwrites an unknown path. Both roles remain disabled and inactive throughout admission.
 This entrypoint has now run once on the fixed Ubuntu Guest. The retained receipts
 prove only inert unit admission: both exact fragments are loaded, disabled,
 inactive/dead and have no effective drop-ins, while the fixed transfer/staging

@@ -104,11 +104,60 @@ staged_api="${work_directory}/coding-agent-api.service"
 staged_worker="${work_directory}/coding-agent-worker.service"
 target_api="${INSTALL_DIRECTORY}/coding-agent-api.service"
 target_worker="${INSTALL_DIRECTORY}/coding-agent-worker.service"
-cleanup() {
+api_admitted=0
+worker_admitted=0
+daemon_reload_attempted=0
+install_committed=0
+
+cleanup_staging() {
   /usr/bin/rm --force -- "${staged_api}" "${staged_worker}" 2>/dev/null || true
   /usr/bin/rmdir -- "${work_directory}" 2>/dev/null || true
 }
-trap cleanup EXIT
+
+rollback_admitted_target() {
+  local admitted="$1"
+  local source="$2"
+  local target="$3"
+  local label="$4"
+
+  (( admitted == 1 )) || return 0
+  if [[ ! -f "${target}" || -L "${target}" || ! "${target}" -ef "${source}" ]]; then
+    printf 'Local systemd unit installation rollback refused %s identity drift; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  fi
+  /usr/bin/rm --force -- "${target}" || {
+    printf 'Local systemd unit installation rollback could not remove the admitted %s; manual recovery is required.\n' \
+      "${label}" >&2
+    return 1
+  }
+}
+
+cleanup_on_exit() {
+  local exit_code=$?
+  local rollback_failed=0
+  trap - EXIT
+
+  if (( exit_code != 0 && install_committed == 0 )); then
+    rollback_admitted_target "${worker_admitted}" "${staged_worker}" "${target_worker}" "Worker unit" \
+      || rollback_failed=1
+    rollback_admitted_target "${api_admitted}" "${staged_api}" "${target_api}" "API unit" \
+      || rollback_failed=1
+    if (( daemon_reload_attempted == 1 && rollback_failed == 0 )); then
+      if ! /usr/bin/systemctl daemon-reload; then
+        printf 'Local systemd unit installation rollback could not reload systemd; manual recovery is required.\n' >&2
+        rollback_failed=1
+      fi
+    fi
+  fi
+
+  cleanup_staging
+  if (( rollback_failed == 1 )); then
+    printf 'Local systemd unit installation failed closed with incomplete automatic rollback.\n' >&2
+  fi
+  exit "${exit_code}"
+}
+trap cleanup_on_exit EXIT
 
 /usr/bin/install --owner=root --group=root --mode=0644 --no-target-directory -- "${api_unit}" "${staged_api}" \
   || fail "cannot stage the API unit"
@@ -119,13 +168,14 @@ trap cleanup EXIT
 
 /usr/bin/ln --no-target-directory -- "${staged_api}" "${target_api}" \
   || fail "cannot atomically admit the API unit without replacement"
+api_admitted=1
 /usr/bin/ln --no-target-directory -- "${staged_worker}" "${target_worker}" \
-  || fail "first installation is incomplete and remains disabled"
+  || fail "first installation is incomplete and must be rolled back"
+worker_admitted=1
 [[ "$(sha256_file "${target_api}")" == "${EXPECTED_API_SHA256}" ]] || fail "installed API unit drifted"
 [[ "$(sha256_file "${target_worker}")" == "${EXPECTED_WORKER_SHA256}" ]] || fail "installed Worker unit drifted"
-cleanup
-trap - EXIT
 
+daemon_reload_attempted=1
 /usr/bin/systemctl daemon-reload || fail "systemd daemon-reload failed"
 for unit_name in "${unit_names[@]}"; do
   enabled_exit=0
@@ -138,5 +188,8 @@ for unit_name in "${unit_names[@]}"; do
     || fail "new unit must remain inactive"
 done
 
-printf '{"schema":"coding-agent-local-systemd-unit-installation/v1","status":"installed-frozen-units","apiUnitSha256":"%s","workerUnitSha256":"%s","enabled":false,"active":false,"daemonReloadExitCode":0,"liveProductionAcceptance":"pending"}\n' \
+install_committed=1
+trap - EXIT
+cleanup_staging
+printf '{"schema":"coding-agent-local-systemd-unit-installation/v1","status":"installed-frozen-units","apiUnitSha256":"%s","workerUnitSha256":"%s","enabled":false,"active":false,"daemonReloadExitCode":0,"rollbackOnFailure":true,"liveProductionAcceptance":"pending"}\n' \
   "${EXPECTED_API_SHA256}" "${EXPECTED_WORKER_SHA256}"
