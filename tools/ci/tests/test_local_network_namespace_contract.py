@@ -10,6 +10,8 @@ VALIDATOR = ROOT / "tools/ci/validate_local_network_namespace_contract.py"
 MANAGER = ROOT / "tools/ci/manage_local_network_namespaces.sh"
 SERVICE = ROOT / "deploy/local-systemd/coding-agent-network-namespaces.service"
 INSTALLER = ROOT / "tools/ci/install_local_network_namespace_lifecycle.sh"
+RUNTIME_VERIFIER = ROOT / "tools/ci/verify_local_network_namespace_runtime.sh"
+RUNTIME_CYCLE = ROOT / "tools/ci/validate_local_network_namespace_runtime_cycle.sh"
 README = ROOT / "deploy/local-systemd/README.md"
 SHELL_LINT = ROOT / "tools/ci/lint_shell_scripts.sh"
 
@@ -31,14 +33,19 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
         cls.manager = MANAGER.read_bytes()
         cls.service = SERVICE.read_bytes()
         cls.installer = INSTALLER.read_bytes()
+        cls.runtime_verifier = RUNTIME_VERIFIER.read_bytes()
+        cls.runtime_cycle = RUNTIME_CYCLE.read_bytes()
         cls.readme = README.read_bytes()
         cls.shell_lint = SHELL_LINT.read_bytes()
 
-    def validate(self, manager=None, service=None, installer=None, readme=None, shell_lint=None) -> None:
+    def validate(self, manager=None, service=None, installer=None, runtime_verifier=None, runtime_cycle=None,
+                 readme=None, shell_lint=None) -> None:
         self.policy.validate_contract(
             self.manager if manager is None else manager,
             self.service if service is None else service,
             self.installer if installer is None else installer,
+            self.runtime_verifier if runtime_verifier is None else runtime_verifier,
+            self.runtime_cycle if runtime_cycle is None else runtime_cycle,
             self.readme if readme is None else readme,
             self.shell_lint if shell_lint is None else shell_lint,
         )
@@ -50,7 +57,7 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
         mutations = (
             (b"PropagatesStopTo=coding-agent-api.service coding-agent-worker.service", b"# removed"),
             (b"StopWhenUnneeded=yes", b"StopWhenUnneeded=no"),
-            (b"RestrictNamespaces=net", b"RestrictNamespaces=yes"),
+            (b"RestrictNamespaces=mnt net", b"RestrictNamespaces=net"),
             (b"[Service]\n", b"[Service]\nPrivateTmp=yes\n"),
         )
         for before, after in mutations:
@@ -67,6 +74,7 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
             (b"/usr/bin/sha256sum --check --strict --status -- \"${INPUT_MANIFEST}\"", b"/usr/bin/true"),
             (b'inventory="$(/usr/sbin/ip netns list)" || fail "cannot enumerate named network namespaces"',
              b'inventory="$(/usr/sbin/ip netns list)"'),
+            (b'namespace_identity /proc/self/ns/net', b'namespace_identity /proc/1/ns/net'),
             (b'"egressConfigured":false', b'"egressConfigured":true'),
             (b"start) start_namespaces ;;", b"start) /usr/sbin/ip route add default ;;"),
         )
@@ -92,17 +100,53 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
                 with self.assertRaises(self.policy.ContractError):
                     self.validate(installer=self.installer.replace(before, after))
 
+    def test_rejects_runtime_verifier_mutation_or_false_acceptance(self) -> None:
+        mutations = (
+            (b'/usr/sbin/ip netns pids "${name}"', b'/usr/bin/true'),
+            (b'/usr/sbin/ip -n "${name}" -o link show', b'/usr/bin/printf "1: eth0"'),
+            (b'/usr/sbin/ip -n "${name}" route show table all', b'/usr/bin/true'),
+            (b'require_unit_state coding-agent-network-namespaces.service inactive dead', b'/usr/bin/systemctl start coding-agent-network-namespaces.service'),
+            (b'"egressConfigured":false', b'"egressConfigured":true'),
+            (b'"liveProductionAcceptance":"pending"', b'"liveProductionAcceptance":"passed"'),
+        )
+        for before, after in mutations:
+            with self.subTest(before=before):
+                self.assertGreaterEqual(self.runtime_verifier.count(before), 1)
+                with self.assertRaises(self.policy.ContractError):
+                    self.validate(runtime_verifier=self.runtime_verifier.replace(before, after, 1))
+
+    def test_rejects_runtime_cycle_anchor_cleanup_or_acceptance_regression(self) -> None:
+        mutations = (
+            (b'--property="Upholds=${LIFECYCLE}"', b'--property="Wants=${LIFECYCLE}"'),
+            (b'--property=RuntimeMaxSec=30s', b'--property=RuntimeMaxSec=infinity'),
+            (b'/bin/bash "${VERIFIER}" started --validation-anchor', b'/bin/bash "${VERIFIER}" started'),
+            (b'/usr/bin/systemctl stop -- "${ANCHOR}"\nwait_state "${LIFECYCLE}" inactive dead',
+             b'/usr/bin/true\nwait_state "${LIFECYCLE}" inactive dead'),
+            (b'"liveProductionAcceptance":"pending"', b'"liveProductionAcceptance":"passed"'),
+        )
+        for before, after in mutations:
+            with self.subTest(before=before):
+                self.assertEqual(1, self.runtime_cycle.count(before))
+                with self.assertRaises(self.policy.ContractError):
+                    self.validate(runtime_cycle=self.runtime_cycle.replace(before, after))
+
     def test_rejects_documentation_or_shell_gate_removal(self) -> None:
-        lint_entry = b'  "tools/ci/manage_local_network_namespaces.sh"\n'
-        command = (b"sudo bash tools/ci/install_local_network_namespace_lifecycle.sh "
-                   b"/absolute/root-owned/netns-assets /absolute/root-owned/netns-config "
-                   b"<api-resolv-sha256> <api-hosts-sha256> <worker-resolv-sha256> <worker-hosts-sha256>\n")
-        self.assertEqual(1, self.shell_lint.count(lint_entry))
-        self.assertEqual(1, self.readme.count(command))
-        with self.assertRaises(self.policy.ContractError):
-            self.validate(shell_lint=self.shell_lint.replace(lint_entry, b""))
-        with self.assertRaises(self.policy.ContractError):
-            self.validate(readme=self.readme.replace(command, b""))
+        lint_entries = (
+            b'  "tools/ci/verify_local_network_namespace_runtime.sh"\n',
+            b'  "tools/ci/validate_local_network_namespace_runtime_cycle.sh"\n',
+        )
+        install_command = (b"sudo bash tools/ci/install_local_network_namespace_lifecycle.sh "
+                           b"/absolute/root-owned/netns-assets /absolute/root-owned/netns-config "
+                           b"<api-resolv-sha256> <api-hosts-sha256> <worker-resolv-sha256> <worker-hosts-sha256>\n")
+        runtime_command = b"sudo bash tools/ci/validate_local_network_namespace_runtime_cycle.sh\n"
+        for lint_entry in lint_entries:
+            self.assertEqual(1, self.shell_lint.count(lint_entry))
+            with self.assertRaises(self.policy.ContractError):
+                self.validate(shell_lint=self.shell_lint.replace(lint_entry, b""))
+        for command in (install_command, runtime_command):
+            self.assertEqual(1, self.readme.count(command))
+            with self.assertRaises(self.policy.ContractError):
+                self.validate(readme=self.readme.replace(command, b""))
 
     def test_cli_reports_static_boundary(self) -> None:
         import contextlib

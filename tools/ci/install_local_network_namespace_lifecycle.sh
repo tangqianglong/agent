@@ -2,8 +2,8 @@
 set -Eeuo pipefail
 export LC_ALL=C
 
-readonly EXPECTED_MANAGER_SHA256="9615b4b20db0379485bb0a606657fe37c3d55680b2428968f1e93a910498f3b0"
-readonly EXPECTED_SERVICE_SHA256="b6bbc51eec7c50e3f0b36cc8e84159a531bde6ef35fb1a40527335a41e568d8a"
+readonly EXPECTED_MANAGER_SHA256="7e8098f0c3ee89adf4f8a8c7d139dac5c2de8471538a26b8d35ebc7b968a0479"
+readonly EXPECTED_SERVICE_SHA256="e5c176dcd3eae8cff905cefe01d961a2836254aab382fadbdb211b515343737b"
 readonly EXPECTED_API_UNIT_SHA256="c61baabb30bb64a5100805421bf65a9d71178562e54ecf7d8109174b645e246c"
 readonly EXPECTED_WORKER_UNIT_SHA256="bae05b431d30de4f828bbe384bb6e29ddbcbd4b733e649f5a734ad182e9c4488"
 readonly UNIT_DIRECTORY="/etc/systemd/system"
@@ -42,9 +42,12 @@ mode_is_private() {
 require_command() {
   local path="$1"
   local label="$2"
-  [[ -f "${path}" && ! -L "${path}" && -x "${path}" ]] || fail "${label} is missing or unsafe"
-  [[ "$(/usr/bin/stat --format='%u' -- "${path}")" == "0" ]] || fail "${label} must be root-owned"
-  mode_is_private "$(/usr/bin/stat --format='%a' -- "${path}")" || fail "${label} must not be group/world writable"
+  local resolved
+  [[ -e "${path}" && -x "${path}" ]] || fail "${label} is missing or not executable"
+  resolved="$(/usr/bin/readlink --canonicalize-existing -- "${path}")"     || fail "${label} cannot be resolved"
+  [[ -f "${resolved}" && ! -L "${resolved}" && -x "${resolved}" ]]     || fail "${label} target is missing or unsafe"
+  [[ "$(/usr/bin/stat --format='%u' -- "${resolved}")" == "0" ]] || fail "${label} target must be root-owned"
+  mode_is_private "$(/usr/bin/stat --format='%a' -- "${resolved}")"     || fail "${label} target must not be group/world writable"
 }
 
 require_safe_directory() {
@@ -329,7 +332,21 @@ require_unit_inert "coding-agent-api.service"
 require_unit_inert "coding-agent-worker.service"
 lifecycle_enabled_exit=0
 lifecycle_enabled_state="$(/usr/bin/systemctl is-enabled "${LIFECYCLE_UNIT}" 2>/dev/null)" || lifecycle_enabled_exit=$?
-[[ ${lifecycle_enabled_exit} == 0 && "${lifecycle_enabled_state}" == "static" ]] || fail "lifecycle unit must remain static"
+[[ ${lifecycle_enabled_exit} == 0 && "${lifecycle_enabled_state}" == "enabled" ]]   || fail "lifecycle unit must be enabled only by the admitted role requirements"
+lifecycle_wanted_by="$(/usr/bin/systemctl show --property=WantedBy --value "${LIFECYCLE_UNIT}")"   || fail "cannot inspect lifecycle WantedBy relationships"
+[[ -z "${lifecycle_wanted_by}" ]] || fail "lifecycle unit must not be wanted by a boot target"
+lifecycle_required_by="$(/usr/bin/systemctl show --property=RequiredBy --value "${LIFECYCLE_UNIT}")"   || fail "cannot inspect lifecycle RequiredBy relationships"
+read -r -a lifecycle_required_by_units <<< "${lifecycle_required_by}"
+found_api_required_by=0
+found_worker_required_by=0
+for required_by_unit in "${lifecycle_required_by_units[@]}"; do
+  case "${required_by_unit}" in
+    coding-agent-api.service) ((found_api_required_by += 1)) ;;
+    coding-agent-worker.service) ((found_worker_required_by += 1)) ;;
+    *) fail "lifecycle unit has an unreviewed RequiredBy relationship" ;;
+  esac
+done
+[[ ${#lifecycle_required_by_units[@]} == 2 && ${found_api_required_by} == 1 && ${found_worker_required_by} == 1 ]]   || fail "lifecycle RequiredBy relationships differ from the admitted role pair"
 lifecycle_active_exit=0
 lifecycle_active_state="$(/usr/bin/systemctl is-active "${LIFECYCLE_UNIT}" 2>/dev/null)" || lifecycle_active_exit=$?
 [[ ${lifecycle_active_exit} == 3 && "${lifecycle_active_state}" == "inactive" ]] || fail "lifecycle unit must remain inactive"
@@ -338,5 +355,5 @@ require_dependency "coding-agent-worker.service" Requires "${LIFECYCLE_UNIT}"
 require_dependency "coding-agent-api.service" After "${LIFECYCLE_UNIT}"
 require_dependency "coding-agent-worker.service" After "${LIFECYCLE_UNIT}"
 
-printf '{"schema":"coding-agent-local-network-namespace-installation/v1","status":"installed-inert-lifecycle","managerSha256":"%s","serviceSha256":"%s","apiResolvSha256":"%s","apiHostsSha256":"%s","workerResolvSha256":"%s","workerHostsSha256":"%s","apiRequired":true,"workerRequired":true,"enabled":false,"active":false,"namespaceMutation":"none","egressConfigured":false,"liveProductionAcceptance":"pending"}\n' \
+printf '{"schema":"coding-agent-local-network-namespace-installation/v1","status":"installed-inert-lifecycle","managerSha256":"%s","serviceSha256":"%s","apiResolvSha256":"%s","apiHostsSha256":"%s","workerResolvSha256":"%s","workerHostsSha256":"%s","apiRequired":true,"workerRequired":true,"unitFileState":"enabled","bootTargetWanted":false,"active":false,"namespaceMutation":"none","egressConfigured":false,"liveProductionAcceptance":"pending"}\n' \
   "${EXPECTED_MANAGER_SHA256}" "${EXPECTED_SERVICE_SHA256}" "${api_resolv_sha256}" "${api_hosts_sha256}" "${worker_resolv_sha256}" "${worker_hosts_sha256}"

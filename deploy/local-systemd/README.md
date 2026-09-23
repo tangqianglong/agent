@@ -270,7 +270,7 @@ The API and Worker units refer to volatile `/run/netns/agent-api` and
 `/run/netns/agent-worker` paths. The reviewed lifecycle closes the reboot gap
 without weakening that fail-closed dependency: it installs an inert namespace
 lifecycle and exact Requires dependencies without enabling or starting any
-service. The lifecycle is a static oneshot unit ordered before both roles; when
+service. The lifecycle source is a oneshot unit with no `[Install]` section, ordered before both roles; when
 no role needs it, systemd stops it after the dependents. Its manager verifies
 root-owned hash-bound resolver/hosts inputs, creates only isolated loopback
 interfaces and records egressConfigured=false, verifies distinct namespace
@@ -294,10 +294,32 @@ directories and pre-existing named namespaces, admits configuration through a
 root-only SHA-256 manifest, uses no-replacement file links, adds only the two
 `.requires` links, runs `daemon-reload` plus `systemd-analyze verify`, and then
 requires all three services to remain inactive while the API and Worker remain
-disabled. A partial installation is preserved for exact operator inspection
+disabled. Those exact `.requires` links make systemd report the lifecycle as
+`UnitFileState=enabled`; the installer separately requires an empty `WantedBy` and
+exactly the API/Worker pair in `RequiredBy`, so no boot target is admitted. A partial installation is preserved for exact operator inspection
 rather than overwritten or broadly cleaned; an incomplete run emits no success
 receipt and must not be retried blindly.
 
+The lifecycle manager compares created namespace identities with `/proc/self/ns/net`: its execution context remains in the host network namespace, and this avoids granting `CAP_SYS_PTRACE` merely to inspect PID 1. The independently invoked read-only verifier still compares against `/proc/1/ns/net` from the host context.
+
+After the inert installation, the separate runtime verifier remains read-only.
+`StopWhenUnneeded=yes` intentionally makes a bare lifecycle start short-lived while
+both roles are inactive, so the bounded cycle creates one fixed transient validation
+anchor with `Upholds=`, `RuntimeMaxSec=30s` and automatic collection. It verifies the
+initial stopped state, the held pair of empty loopback-only namespaces, distinct
+namespace identities, absence of default routes and inactive API/Worker units, then
+removes the anchor and verifies the lifecycle's automatic stop and complete cleanup:
+
+```bash
+sudo bash tools/ci/validate_local_network_namespace_runtime_cycle.sh
+```
+
+The read-only verifier admits its started state only when the exact transient anchor
+is active; stopped verification rejects any remaining `UpheldBy` relationship or
+loaded anchor. The cycle never starts, stops or reconfigures the API or Worker and
+never changes routes, firewall policy or persistent unit files. A `started` receipt
+proves only the isolated namespace lifecycle on the inspected Guest; it does not
+prove DNS, external egress or application readiness.
 This source contract does not configure veth pairs, routes, NAT, firewall
 policy, SQL/model connectivity or production readiness. It does not enable,
 start, stop or restart the API or Worker, and it does not infer that DNS,

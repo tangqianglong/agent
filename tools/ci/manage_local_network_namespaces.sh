@@ -24,9 +24,12 @@ mode_is_private() {
 require_command() {
   local path="$1"
   local label="$2"
-  [[ -f "${path}" && ! -L "${path}" && -x "${path}" ]] || fail "${label} is missing or unsafe"
-  [[ "$(/usr/bin/stat --format='%u' -- "${path}")" == "0" ]] || fail "${label} must be root-owned"
-  mode_is_private "$(/usr/bin/stat --format='%a' -- "${path}")" || fail "${label} must not be group/world writable"
+  local resolved
+  [[ -e "${path}" && -x "${path}" ]] || fail "${label} is missing or not executable"
+  resolved="$(/usr/bin/readlink --canonicalize-existing -- "${path}")"     || fail "${label} cannot be resolved"
+  [[ -f "${resolved}" && ! -L "${resolved}" && -x "${resolved}" ]]     || fail "${label} target is missing or unsafe"
+  [[ "$(/usr/bin/stat --format='%u' -- "${resolved}")" == "0" ]] || fail "${label} target must be root-owned"
+  mode_is_private "$(/usr/bin/stat --format='%a' -- "${resolved}")"     || fail "${label} target must not be group/world writable"
 }
 
 require_config_file() {
@@ -164,7 +167,7 @@ start_namespaces() {
   /usr/sbin/ip -n "${WORKER_NAMESPACE}" link set dev lo up
   require_created_namespace "${API_NAMESPACE}"
   require_created_namespace "${WORKER_NAMESPACE}"
-  host_identity="$(namespace_identity /proc/1/ns/net)"
+  host_identity="$(namespace_identity /proc/self/ns/net)"
   api_identity="$(namespace_identity "${NETNS_ROOT}/${API_NAMESPACE}")"
   worker_identity="$(namespace_identity "${NETNS_ROOT}/${WORKER_NAMESPACE}")"
   [[ "${api_identity}" != "${worker_identity}" && "${api_identity}" != "${host_identity}" \
