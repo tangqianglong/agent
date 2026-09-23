@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
+import os
 import stat
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 VALIDATOR = ROOT / "tools/ci/validate_local_app_install_contract.py"
@@ -77,6 +82,9 @@ class LocalAppInstallContractTests(unittest.TestCase):
             (b'_rename_noreplace(parent_fd, staging_leaf)', b'os.rename(staging_leaf, TARGET_NAME)'),
             (b'_validate_sealed_tree(staging_path, members)', b'pass  # staging seal verification removed'),
             (b'_validate_sealed_tree(TARGET_PATH, members)', b'pass  # admitted seal verification removed'),
+            (b'os.unlink(name, dir_fd=directory_fd)', b'os.unlink(name)'),
+            (b'os.rmdir(root_leaf, dir_fd=parent_fd)', b'os.rmdir(root_leaf)'),
+            (b'"rollbackOnFailure": True', b'"rollbackOnFailure": False'),
             (b'"serviceMutation": "none"', b'"serviceMutation": "enable-now"'),
             (b'"liveProductionAcceptance": "pending"', b'"liveProductionAcceptance": "accepted"'),
         )
@@ -90,13 +98,74 @@ class LocalAppInstallContractTests(unittest.TestCase):
         fragments = (
             b"The application bundle installer has not been executed on the Guest.",
             b"Linux `renameat2(RENAME_NOREPLACE)`",
+            b"failed invocation automatically rolls back only the private staging or admitted tree",
+            b"manual recovery rather than",
+            b"`\"rollbackOnFailure\":true`",
             b"live production acceptance pending",
         )
         for fragment in fragments:
             with self.subTest(fragment=fragment):
-                self.assertEqual(1, self.readme.count(fragment))
+                self.assertGreaterEqual(self.readme.count(fragment), 1)
                 with self.assertRaises(self.policy.ContractError):
-                    self.validate(readme=self.readme.replace(fragment, b"removed", 1))
+                    self.validate(readme=self.readme.replace(fragment, b"removed"))
+
+    def test_removal_policy_rejects_unbound_or_path_based_cleanup(self) -> None:
+        installer_text = self.installer.decode("utf-8")
+        self.policy.require_identity_bound_removals(installer_text)
+        mutations = (
+            (
+                "os.unlink(name, dir_fd=directory_fd)",
+                "os.unlink(name)",
+            ),
+            (
+                "os.rmdir(root_leaf, dir_fd=parent_fd)",
+                "Path(root_leaf).rmdir()",
+            ),
+        )
+        for before, after in mutations:
+            with self.subTest(before=before):
+                self.assertEqual(1, installer_text.count(before))
+                with self.assertRaises(self.policy.ContractError):
+                    self.policy.require_identity_bound_removals(installer_text.replace(before, after, 1))
+
+    def test_directory_mode_drift_is_not_treated_as_the_same_rollback_state(self) -> None:
+        baseline = SimpleNamespace(
+            st_dev=1, st_ino=2, st_mode=stat.S_IFDIR | 0o555, st_uid=0, st_gid=0
+        )
+        changed = SimpleNamespace(**vars(baseline))
+        changed.st_mode = stat.S_IFDIR | 0o700
+        self.assertTrue(self.installer_module._same_node_identity(baseline, changed))
+        self.assertFalse(self.installer_module._same_directory_state(baseline, changed))
+        self.assertFalse(
+            self.installer_module._same_rollback_scan((baseline, {}), (changed, {}))
+        )
+
+    def test_descriptor_close_error_is_non_throwing_for_one_shot_cleanup(self) -> None:
+        with mock.patch.object(self.installer_module.os, "close", side_effect=OSError("close failed")):
+            self.installer_module._close_descriptor_noexcept(123)
+
+    def test_cli_emits_no_success_receipt_when_rollback_is_incomplete(self) -> None:
+        args = [
+            "--manifest", "/manifest.json",
+            "--artifact-root", "/artifact",
+            "--release-validator", "/validator.py",
+            "--expected-manifest-sha256", "1" * 64,
+            "--expected-source-sha", "2" * 40,
+            "--expected-change-id", "change-1",
+            "--approved-sequence", "1",
+            "--approved-rollback", "clean-stop:0",
+            "--validation-time", "2026-09-23T00:00:00Z",
+        ]
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        failure = self.installer_module.InstallError(
+            "application installation failed closed with incomplete automatic rollback; manual recovery is required"
+        )
+        with mock.patch.object(self.installer_module, "install", side_effect=failure):
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                self.assertEqual(1, self.installer_module.main(args))
+        self.assertEqual("", stdout.getvalue())
+        self.assertIn("manual recovery is required", stderr.getvalue())
 
     def test_fixed_target_is_not_cli_configurable(self) -> None:
         parser = self.installer_module.build_parser()
@@ -197,6 +266,191 @@ class LocalAppInstallContractTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             self.assertEqual(0, self.policy.main([str(ROOT)]))
         self.assertIn("does not infer Guest installation or runtime state", output.getvalue())
+
+
+@unittest.skipUnless(
+    sys.platform == "linux" and hasattr(os, "geteuid") and os.geteuid() == 0,
+    "descriptor-relative rollback runtime tests require Linux root",
+)
+class LocalAppRollbackRuntimeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.installer_module = load_module("coding_agent_local_app_installer_rollback_runtime", INSTALLER)
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory(prefix="coding-agent-app-rollback-")
+        self.parent = Path(self.temporary.name)
+        self.parent.chmod(0o700)
+        self.original_parent = self.installer_module.TARGET_PARENT
+        self.original_path = self.installer_module.TARGET_PATH
+        self.installer_module.TARGET_PARENT = self.parent
+        self.installer_module.TARGET_PATH = self.parent / self.installer_module.TARGET_NAME
+        self.members = (
+            {"path": "CodingAgent.Api.dll", "size": 1, "sha256": "1" * 64},
+            {"path": "wwwroot/index.html", "size": 1, "sha256": "2" * 64},
+        )
+
+    def tearDown(self) -> None:
+        self.installer_module.TARGET_PARENT = self.original_parent
+        self.installer_module.TARGET_PATH = self.original_path
+        self.temporary.cleanup()
+
+    def _open_parent(self) -> tuple[int, os.stat_result]:
+        flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(self.parent, flags)
+        return descriptor, os.fstat(descriptor)
+
+    def _create_tree(self, leaf: str, paths: tuple[str, ...], *, sealed: bool) -> tuple[int, os.stat_result]:
+        root = self.parent / leaf
+        root.mkdir(mode=0o700)
+        for relative in paths:
+            path = root / relative
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            path.write_bytes(b"x")
+            path.chmod(0o444 if sealed else 0o400)
+        if sealed:
+            directories = [item for item in root.rglob("*") if item.is_dir()]
+            for directory in sorted(directories, key=lambda item: len(item.parts), reverse=True):
+                directory.chmod(0o555)
+            root.chmod(0o555)
+        flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(root, flags)
+        return descriptor, os.fstat(descriptor)
+
+    def test_partial_staging_tree_is_removed(self) -> None:
+        leaf = ".app-install.partial"
+        parent_fd, parent_identity = self._open_parent()
+        root_fd, root_identity = self._create_tree(leaf, ("CodingAgent.Api.dll",), sealed=False)
+        try:
+            removed = self.installer_module._rollback_created_tree(
+                parent_fd, leaf, root_fd, root_identity, parent_identity, self.members
+            )
+            self.assertEqual(leaf, removed)
+            self.assertFalse((self.parent / leaf).exists())
+        finally:
+            os.close(root_fd)
+            os.close(parent_fd)
+
+    def test_complete_admitted_tree_is_removed(self) -> None:
+        leaf = self.installer_module.TARGET_NAME
+        staging_leaf = ".app-install.admitted"
+        parent_fd, parent_identity = self._open_parent()
+        root_fd, root_identity = self._create_tree(
+            leaf, tuple(str(member["path"]) for member in self.members), sealed=True
+        )
+        try:
+            removed = self.installer_module._rollback_created_tree(
+                parent_fd, staging_leaf, root_fd, root_identity, parent_identity, self.members
+            )
+            self.assertEqual(leaf, removed)
+            self.assertFalse((self.parent / leaf).exists())
+        finally:
+            os.close(root_fd)
+            os.close(parent_fd)
+
+    def test_root_mode_drift_before_delete_preserves_all_members(self) -> None:
+        leaf = ".app-install.delete-mode-drift"
+        parent_fd, _ = self._open_parent()
+        root_fd, root_identity = self._create_tree(leaf, ("CodingAgent.Api.dll",), sealed=False)
+        observed_root, observed_entries = self.installer_module._scan_rollback_tree(
+            root_fd, self.members, require_complete=False
+        )
+        (self.parent / leaf).chmod(0o555)
+        try:
+            with self.assertRaisesRegex(self.installer_module.InstallError, "mode drifted"):
+                self.installer_module._delete_verified_rollback_tree(
+                    parent_fd, leaf, root_fd, root_identity, observed_root, observed_entries
+                )
+            self.assertTrue((self.parent / leaf / "CodingAgent.Api.dll").is_file())
+        finally:
+            os.close(root_fd)
+            os.close(parent_fd)
+
+    def test_root_mode_drift_between_scans_preserves_tree(self) -> None:
+        leaf = ".app-install.mode-drift"
+        parent_fd, parent_identity = self._open_parent()
+        root_fd, root_identity = self._create_tree(leaf, ("CodingAgent.Api.dll",), sealed=False)
+        original_scan = self.installer_module._scan_rollback_tree
+        calls = 0
+
+        def scan_then_drift(*args, **kwargs):
+            nonlocal calls
+            result = original_scan(*args, **kwargs)
+            calls += 1
+            if calls == 1:
+                (self.parent / leaf).chmod(0o555)
+            return result
+
+        try:
+            with mock.patch.object(
+                self.installer_module, "_scan_rollback_tree", side_effect=scan_then_drift
+            ):
+                with self.assertRaisesRegex(self.installer_module.InstallError, "drifted"):
+                    self.installer_module._rollback_created_tree(
+                        parent_fd, leaf, root_fd, root_identity, parent_identity, self.members
+                    )
+            self.assertTrue((self.parent / leaf / "CodingAgent.Api.dll").is_file())
+        finally:
+            os.close(root_fd)
+            os.close(parent_fd)
+
+    def test_identity_drift_preserves_replacement_and_original(self) -> None:
+        leaf = ".app-install.drift"
+        parent_fd, parent_identity = self._open_parent()
+        root_fd, root_identity = self._create_tree(leaf, ("CodingAgent.Api.dll",), sealed=False)
+        detached = self.parent / ".app-install.detached"
+        (self.parent / leaf).rename(detached)
+        replacement = self.parent / leaf
+        replacement.mkdir(mode=0o700)
+        (replacement / "CodingAgent.Api.dll").write_bytes(b"replacement")
+        (replacement / "CodingAgent.Api.dll").chmod(0o400)
+        try:
+            with self.assertRaisesRegex(self.installer_module.InstallError, "identity drifted or became ambiguous"):
+                self.installer_module._rollback_created_tree(
+                    parent_fd, leaf, root_fd, root_identity, parent_identity, self.members
+                )
+            self.assertTrue(detached.is_dir())
+            self.assertTrue(replacement.is_dir())
+        finally:
+            os.close(root_fd)
+            os.close(parent_fd)
+
+    def test_linked_entry_is_preserved_without_partial_deletion(self) -> None:
+        leaf = ".app-install.linked"
+        parent_fd, parent_identity = self._open_parent()
+        root_fd, root_identity = self._create_tree(leaf, ("CodingAgent.Api.dll",), sealed=False)
+        outside = self.parent / "outside.txt"
+        outside.write_bytes(b"outside")
+        linked = self.parent / leaf / "wwwroot"
+        linked.symlink_to(outside)
+        try:
+            with self.assertRaisesRegex(self.installer_module.InstallError, "linked or special"):
+                self.installer_module._rollback_created_tree(
+                    parent_fd, leaf, root_fd, root_identity, parent_identity, self.members
+                )
+            self.assertTrue((self.parent / leaf / "CodingAgent.Api.dll").is_file())
+            self.assertTrue(linked.is_symlink())
+            self.assertEqual(b"outside", outside.read_bytes())
+        finally:
+            os.close(root_fd)
+            os.close(parent_fd)
+
+    def test_success_identity_check_retains_admitted_target(self) -> None:
+        leaf = self.installer_module.TARGET_NAME
+        staging_leaf = ".app-install.success"
+        parent_fd, _ = self._open_parent()
+        root_fd, root_identity = self._create_tree(
+            leaf, tuple(str(member["path"]) for member in self.members), sealed=True
+        )
+        try:
+            self.installer_module._require_created_root_identity(
+                parent_fd, leaf, staging_leaf, root_fd, root_identity
+            )
+            self.assertTrue((self.parent / leaf / "CodingAgent.Api.dll").is_file())
+            self.assertTrue((self.parent / leaf / "wwwroot/index.html").is_file())
+        finally:
+            os.close(root_fd)
+            os.close(parent_fd)
 
 
 if __name__ == "__main__":

@@ -242,12 +242,16 @@ local DLL predates the current production source, and the canonical build root i
 above its approved stop line, so it is not an admissible package. Do not substitute
 that stale binary, enlarge the budget automatically, use another output root, or
 interpret this source contract as application installation/readiness evidence. A
-failed pre-admission copy may leave one private `.app-install.*` directory for exact
-operator review; no success receipt is emitted and the installer does not delete or
-silently resume it. A failure after no-replacement admission can leave the fixed
-read-only target present without a success receipt; services remain disabled/inactive,
-and that target requires exact operator inspection rather than overwrite or blind retry.
-The success path independently requires the staged and admitted trees to contain exactly
+failed invocation automatically rolls back only the private staging or admitted tree
+created by that invocation, after two complete no-follow scans bind every member and the
+root to the original device/inode identity. Staging rollback accepts only a subset of
+manifest paths with the installer-created root-owned modes; admitted rollback additionally
+requires the complete manifest inventory. Any parent/root/member identity drift, rollback-tree mode drift, unsafe mode, linked or
+special entry, unexpected path, removal failure or ambiguous rename result fails closed,
+emits no success receipt and preserves the remainder for exact manual recovery rather than
+deleting or overwriting an unknown path. A successful receipt records
+`"rollbackOnFailure":true`; services remain disabled/inactive throughout. The success
+path independently requires the staged and admitted trees to contain exactly
 the manifest-derived directory/file inventory with root:root ownership, `0555` directories,
 `0444` single-link files and no linked or non-regular entries.
 

@@ -18,7 +18,7 @@ INSTALLER_RELATIVE = Path("tools/ci/install_local_app_bundle.py")
 RELEASE_VALIDATOR_RELATIVE = Path("tools/ci/validate_local_native_release.py")
 RELEASE_SCHEMA_RELATIVE = Path("tools/ci/local-native-release-v1.schema.json")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
-EXPECTED_INSTALLER_SHA256 = "4b5f3d61f674463baa24ed64a596241126c08d101905225db82f22710e70ffd0"
+EXPECTED_INSTALLER_SHA256 = "a2b85a21ac76c08cc3af47cc7a5b0c8cfc366272fd888929b2cb142cf3be343b"
 MAX_SOURCE_BYTES = 64 * 1024
 MAX_README_BYTES = 128 * 1024
 
@@ -76,6 +76,26 @@ def module_constants(text: str) -> dict[str, Any]:
 def require_once(text: str, fragment: str, label: str) -> None:
     if text.count(fragment) != 1:
         fail(f"{label} must contain the reviewed fragment exactly once: {fragment!r}")
+
+
+def require_identity_bound_removals(text: str) -> None:
+    try:
+        tree = ast.parse(text)
+    except SyntaxError as error:
+        raise ContractError("Installer is not valid Python") from error
+    counts = {"unlink": 0, "rmdir": 0}
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+            continue
+        if node.func.attr not in counts:
+            continue
+        if not isinstance(node.func.value, ast.Name) or node.func.value.id != "os":
+            fail("Application rollback removals must use os.* with a verified parent descriptor")
+        if not any(keyword.arg == "dir_fd" for keyword in node.keywords):
+            fail("Application rollback removals must remain descriptor-relative")
+        counts[node.func.attr] += 1
+    if counts != {"unlink": 1, "rmdir": 2}:
+        fail("Application rollback must keep one file unlink and two directory removals")
 
 
 def validate_install_contract(
@@ -152,7 +172,26 @@ def validate_install_contract(
         'renameat2 = getattr(libc, "renameat2", None)',
         'renameat2 is unavailable; no replacement-capable fallback is allowed',
         'renameat2-RENAME_NOREPLACE',
+        'def _rollback_created_tree(',
+        'def _same_directory_state(left: os.stat_result, right: os.stat_result) -> bool:',
+        'stat.S_IMODE(left.st_mode) == stat.S_IMODE(right.st_mode)',
+        'root_leaf = _resolve_created_tree_leaf(parent_fd, staging_leaf, root_fd, expected_root)',
+        'first_scan = _scan_rollback_tree(root_fd, members, require_complete=require_complete)',
+        'second_scan = _scan_rollback_tree(root_fd, members, require_complete=require_complete)',
+        'if not _same_rollback_scan(first_scan, second_scan):',
+        'second_root, second_entries = second_scan',
+        'or not _same_directory_state(observed_root, root_path_info)',
+        'require_root_state()\n    visit(root_fd, "")\n    require_root_state()',
+        'def _close_descriptor_noexcept(descriptor: int) -> None:',
+        '_close_descriptor_noexcept(staging_root_fd)',
+        'os.unlink(name, dir_fd=directory_fd)',
+        'os.rmdir(name, dir_fd=directory_fd)',
+        'os.rmdir(root_leaf, dir_fd=parent_fd)',
+        'application installation failed closed with incomplete automatic rollback',
+        'manual recovery is required',
+        'install_committed = True',
         '"status": "installed-inert-bundle"',
+        '"rollbackOnFailure": True',
         '"serviceMutation": "none"',
         '"externalConfigurationMutation": "none"',
         '"liveProductionAcceptance": "pending"',
@@ -170,13 +209,16 @@ def validate_install_contract(
         fail("Installer must define sealed-tree validation and apply it to staging and admitted targets")
     if installer.count("source_receipt") < 5:
         fail("Installer must bind all admission receipts to one source receipt")
+    if installer.count("_rollback_created_tree(") != 2:
+        fail("Installer must define and invoke exactly one identity-bound rollback")
+    require_identity_bound_removals(installer)
 
     forbidden_fragments = (
         "import subprocess",
         "from subprocess",
         "import shutil",
         "shutil.rmtree",
-        ".unlink(",
+        "from os import",
         "os.remove(",
         "os.replace(",
         "os.rename(",
@@ -201,9 +243,11 @@ def validate_install_contract(
         "The application bundle installer has not been executed on the Guest.",
         "The existing\nlocal DLL predates the current production source",
         "It does not create the\nparent directory, users, groups, namespaces or external role configuration, read\nsecrets, alter systemd",
-        "no success receipt is emitted and the installer does not delete or\nsilently resume it.",
+        "failed invocation automatically rolls back only the private staging or admitted tree\ncreated by that invocation",
+        "Any parent/root/member identity drift, rollback-tree mode drift, unsafe mode, linked or\nspecial entry, unexpected path, removal failure or ambiguous rename result fails closed,\nemits no success receipt",
+        "preserves the remainder for exact manual recovery rather than\ndeleting or overwriting an unknown path.",
+        '`"rollbackOnFailure":true`',
         "root:root ownership, `0555` directories,\n`0444` single-link files",
-        "requires exact operator inspection rather than overwrite or blind retry",
         "**repository/local contract passed; live production acceptance pending**",
     )
     for fragment in readme_fragments:

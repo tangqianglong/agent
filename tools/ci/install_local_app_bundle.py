@@ -2,9 +2,11 @@
 """Install one independently admitted local application bundle without replacement.
 
 The fixed target is /opt/coding-agent/app. This entrypoint never creates identities,
-reads secrets, changes systemd state, or removes an existing/partial installation.
+reads secrets, changes systemd state, or removes an installation it did not create.
 It requires the separately pinned local-native release validator to accept the source,
-the private staged copy, and the admitted tree before it emits a success receipt.
+the private staged copy, and the admitted tree before it emits a success receipt. A
+failed invocation rolls back only its identity-bound staging or admitted tree; drift
+is preserved for manual recovery rather than followed or overwritten.
 """
 from __future__ import annotations
 
@@ -463,6 +465,268 @@ def _validate_sealed_tree(root: Path, members: Sequence[dict[str, Any]]) -> None
     _require_sealed_inventory(observed_directories, observed_files, expected_directories, expected_files)
 
 
+def _node_identity(info: os.stat_result) -> tuple[int, int, int, int, int]:
+    return (info.st_dev, info.st_ino, stat.S_IFMT(info.st_mode), info.st_uid, info.st_gid)
+
+
+def _same_node_identity(left: os.stat_result, right: os.stat_result) -> bool:
+    return _node_identity(left) == _node_identity(right)
+
+
+def _same_directory_state(left: os.stat_result, right: os.stat_result) -> bool:
+    return (_same_node_identity(left, right)
+            and stat.S_IMODE(left.st_mode) == stat.S_IMODE(right.st_mode))
+
+
+def _require_fixed_parent_identity(parent_fd: int, expected: os.stat_result) -> None:
+    try:
+        path_info = TARGET_PARENT.lstat()
+        opened_info = os.fstat(parent_fd)
+    except OSError as error:
+        raise InstallError("cannot verify the fixed application parent identity") from error
+    for info in (path_info, opened_info):
+        if (_is_symlink_or_reparse(info) or not stat.S_ISDIR(info.st_mode)
+                or info.st_uid != 0 or not _mode_is_private(info.st_mode)):
+            fail("fixed application parent changed type, ownership, or mode")
+    if not _same_node_identity(expected, path_info) or not _same_node_identity(expected, opened_info):
+        fail("fixed application parent identity drifted")
+
+
+def _stat_created_root(parent_fd: int, leaf: str) -> os.stat_result | None:
+    try:
+        return os.stat(leaf, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        raise InstallError(f"cannot inspect application installation path {leaf!r}") from error
+
+
+def _resolve_created_tree_leaf(
+    parent_fd: int,
+    staging_leaf: str,
+    root_fd: int,
+    expected_root: os.stat_result,
+) -> str:
+    current_root = os.fstat(root_fd)
+    if not _same_node_identity(expected_root, current_root):
+        fail("application installation root descriptor identity drifted")
+    matching: list[str] = []
+    for leaf in (staging_leaf, TARGET_NAME):
+        if not leaf or PurePosixPath(leaf).name != leaf:
+            fail("application installation leaf is not canonical")
+        info = _stat_created_root(parent_fd, leaf)
+        if (info is not None and not _is_symlink_or_reparse(info) and stat.S_ISDIR(info.st_mode)
+                and _same_node_identity(expected_root, info)):
+            matching.append(leaf)
+    if len(matching) != 1:
+        fail("application installation tree identity drifted or became ambiguous")
+    return matching[0]
+
+
+def _require_created_root_identity(
+    parent_fd: int,
+    expected_leaf: str,
+    staging_leaf: str,
+    root_fd: int,
+    expected_root: os.stat_result,
+) -> None:
+    if _resolve_created_tree_leaf(parent_fd, staging_leaf, root_fd, expected_root) != expected_leaf:
+        fail(f"application installation tree is not at the expected path {expected_leaf!r}")
+
+
+def _require_rollback_entry(info: os.stat_result, relative: str, *, directory: bool) -> None:
+    expected_type = stat.S_ISDIR if directory else stat.S_ISREG
+    if _is_symlink_or_reparse(info) or not expected_type(info.st_mode):
+        fail(f"rollback refused a linked or special application entry: {relative!r}")
+    allowed_modes = {0o700, 0o555} if directory else {0o400, 0o444}
+    if info.st_uid != 0 or info.st_gid != 0 or stat.S_IMODE(info.st_mode) not in allowed_modes:
+        fail(f"rollback refused application entry ownership or mode drift: {relative!r}")
+    if not directory and info.st_nlink != 1:
+        fail(f"rollback refused a multiply linked application file: {relative!r}")
+
+
+def _scan_rollback_tree(
+    root_fd: int,
+    members: Sequence[dict[str, Any]],
+    *,
+    require_complete: bool,
+) -> tuple[os.stat_result, dict[str, tuple[bool, os.stat_result]]]:
+    allowed_files = {str(member["path"]) for member in members}
+    allowed_directories = _expected_sealed_directories(members) - {""}
+    observed: dict[str, tuple[bool, os.stat_result]] = {}
+
+    root_info = os.fstat(root_fd)
+    _require_rollback_entry(root_info, "", directory=True)
+
+    def visit(directory_fd: int, prefix: str) -> None:
+        try:
+            with os.scandir(directory_fd) as iterator:
+                entries = sorted(iterator, key=lambda item: item.name)
+        except OSError as error:
+            raise InstallError("cannot enumerate the application rollback tree") from error
+        for entry in entries:
+            relative = f"{prefix}/{entry.name}" if prefix else entry.name
+            try:
+                info = entry.stat(follow_symlinks=False)
+            except OSError as error:
+                raise InstallError(f"cannot inspect application rollback entry {relative!r}") from error
+            if stat.S_ISDIR(info.st_mode) and not _is_symlink_or_reparse(info):
+                if relative not in allowed_directories or relative in observed:
+                    fail(f"rollback refused an unexpected application directory: {relative!r}")
+                _require_rollback_entry(info, relative, directory=True)
+                child_fd = _open_directory_at(directory_fd, entry.name, f"rollback directory {relative!r}")
+                try:
+                    if not _same_directory_state(info, os.fstat(child_fd)):
+                        fail(f"application rollback directory drifted while opening: {relative!r}")
+                    observed[relative] = (True, info)
+                    visit(child_fd, relative)
+                finally:
+                    os.close(child_fd)
+            elif stat.S_ISREG(info.st_mode) and not _is_symlink_or_reparse(info):
+                if relative not in allowed_files or relative in observed:
+                    fail(f"rollback refused an unexpected application file: {relative!r}")
+                _require_rollback_entry(info, relative, directory=False)
+                observed[relative] = (False, info)
+            else:
+                fail(f"rollback refused a linked or special application entry: {relative!r}")
+
+    visit(root_fd, "")
+    observed_directories = {relative for relative, (directory, _) in observed.items() if directory}
+    observed_files = {relative for relative, (directory, _) in observed.items() if not directory}
+    if require_complete and (observed_directories != allowed_directories or observed_files != allowed_files):
+        fail("admitted application rollback tree is incomplete or differs from the manifest")
+    return root_info, observed
+
+
+def _same_rollback_scan(
+    before: tuple[os.stat_result, dict[str, tuple[bool, os.stat_result]]],
+    after: tuple[os.stat_result, dict[str, tuple[bool, os.stat_result]]],
+) -> bool:
+    before_root, before_entries = before
+    after_root, after_entries = after
+    if not _same_directory_state(before_root, after_root) or set(before_entries) != set(after_entries):
+        return False
+    for relative, (before_directory, before_info) in before_entries.items():
+        after_directory, after_info = after_entries[relative]
+        if before_directory != after_directory:
+            return False
+        if before_directory:
+            if not _same_directory_state(before_info, after_info):
+                return False
+        elif not _same_identity(before_info, after_info):
+            return False
+    return True
+
+
+def _delete_verified_rollback_tree(
+    parent_fd: int,
+    root_leaf: str,
+    root_fd: int,
+    expected_root: os.stat_result,
+    observed_root: os.stat_result,
+    observed: dict[str, tuple[bool, os.stat_result]],
+) -> None:
+    def visit(directory_fd: int, prefix: str) -> None:
+        expected_names = {
+            PurePosixPath(relative).name
+            for relative in observed
+            if str(PurePosixPath(relative).parent) == (prefix or ".")
+        }
+        try:
+            with os.scandir(directory_fd) as iterator:
+                entries = {entry.name: entry for entry in iterator}
+        except OSError as error:
+            raise InstallError("cannot enumerate the verified application rollback tree") from error
+        if set(entries) != expected_names:
+            fail("application rollback tree changed after verification")
+        for name in sorted(entries):
+            relative = f"{prefix}/{name}" if prefix else name
+            directory, expected_info = observed[relative]
+            try:
+                path_info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+            except OSError as error:
+                raise InstallError(f"cannot re-inspect application rollback entry {relative!r}") from error
+            if directory:
+                if not _same_directory_state(expected_info, path_info):
+                    fail(f"application rollback directory identity or mode drifted: {relative!r}")
+                child_fd = _open_directory_at(directory_fd, name, f"rollback directory {relative!r}")
+                try:
+                    if not _same_directory_state(expected_info, os.fstat(child_fd)):
+                        fail(f"application rollback directory drifted while reopening: {relative!r}")
+                    visit(child_fd, relative)
+                    final_path_info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                    if (not _same_directory_state(expected_info, final_path_info)
+                            or not _same_directory_state(expected_info, os.fstat(child_fd))):
+                        fail(f"application rollback directory drifted before removal: {relative!r}")
+                    os.rmdir(name, dir_fd=directory_fd)
+                    if os.fstat(child_fd).st_nlink != 0:
+                        fail(f"application rollback directory remained linked after removal: {relative!r}")
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(child_fd)
+            else:
+                if not _same_identity(expected_info, path_info):
+                    fail(f"application rollback file identity drifted: {relative!r}")
+                flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+                try:
+                    file_fd = os.open(name, flags, dir_fd=directory_fd)
+                except OSError as error:
+                    raise InstallError(f"cannot securely open application rollback file {relative!r}") from error
+                try:
+                    opened_info = os.fstat(file_fd)
+                    final_path_info = os.stat(name, dir_fd=directory_fd, follow_symlinks=False)
+                    if (not _same_identity(expected_info, opened_info)
+                            or not _same_identity(opened_info, final_path_info)):
+                        fail(f"application rollback file drifted before removal: {relative!r}")
+                    os.unlink(name, dir_fd=directory_fd)
+                    if os.fstat(file_fd).st_nlink != 0:
+                        fail(f"application rollback file remained linked after removal: {relative!r}")
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(file_fd)
+
+    def require_root_state() -> None:
+        root_path_info = os.stat(root_leaf, dir_fd=parent_fd, follow_symlinks=False)
+        opened_root_info = os.fstat(root_fd)
+        if (not _same_node_identity(expected_root, root_path_info)
+                or not _same_node_identity(expected_root, opened_root_info)
+                or not _same_directory_state(observed_root, root_path_info)
+                or not _same_directory_state(observed_root, opened_root_info)):
+            fail("application rollback root identity or mode drifted before removal")
+
+    require_root_state()
+    visit(root_fd, "")
+    require_root_state()
+    os.rmdir(root_leaf, dir_fd=parent_fd)
+    if os.fstat(root_fd).st_nlink != 0:
+        fail("application rollback root remained linked after removal")
+    os.fsync(parent_fd)
+
+
+def _rollback_created_tree(
+    parent_fd: int,
+    staging_leaf: str,
+    root_fd: int,
+    expected_root: os.stat_result,
+    parent_identity: os.stat_result,
+    members: Sequence[dict[str, Any]],
+) -> str:
+    _require_fixed_parent_identity(parent_fd, parent_identity)
+    root_leaf = _resolve_created_tree_leaf(parent_fd, staging_leaf, root_fd, expected_root)
+    require_complete = root_leaf == TARGET_NAME
+    first_scan = _scan_rollback_tree(root_fd, members, require_complete=require_complete)
+    second_scan = _scan_rollback_tree(root_fd, members, require_complete=require_complete)
+    if not _same_rollback_scan(first_scan, second_scan):
+        fail("application rollback tree drifted during pre-removal verification")
+    _require_fixed_parent_identity(parent_fd, parent_identity)
+    _require_created_root_identity(parent_fd, root_leaf, staging_leaf, root_fd, expected_root)
+    second_root, second_entries = second_scan
+    _delete_verified_rollback_tree(
+        parent_fd, root_leaf, root_fd, expected_root, second_root, second_entries
+    )
+    return root_leaf
+
+
 def _target_absent(parent_fd: int) -> None:
     try:
         os.stat(TARGET_NAME, dir_fd=parent_fd, follow_symlinks=False)
@@ -486,7 +750,6 @@ def _rename_noreplace(parent_fd: int, source_leaf: str) -> None:
         if error_number == errno.EEXIST:
             fail("fixed application target already exists; replacement is forbidden")
         raise InstallError(f"renameat2 no-replacement admission failed with errno {error_number}")
-    os.fsync(parent_fd)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -501,6 +764,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--approved-rollback", required=True)
     parser.add_argument("--validation-time", type=_canonical_validation_time, required=True)
     return parser
+
+
+def _close_descriptor_noexcept(descriptor: int) -> None:
+    try:
+        os.close(descriptor)
+    except OSError:
+        # close(2) may leave descriptor state ambiguous after an error. Retrying can
+        # close a reused descriptor, and a committed install must not lose its receipt.
+        # This entrypoint is a one-shot process, so process exit provides the backstop.
+        pass
 
 
 def install(args: argparse.Namespace) -> dict[str, Any]:
@@ -524,48 +797,98 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
     validator = _load_release_validator(args.release_validator)
     source_receipt = _validate_release(validator, args, args.artifact_root)
 
-    parent_fd = os.open(TARGET_PARENT, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0))
-    source_root_fd = os.open(
-        args.artifact_root,
-        os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0),
-    )
-    if not _same_identity(target_parent_info, os.fstat(parent_fd)):
-        os.close(source_root_fd)
-        os.close(parent_fd)
-        fail("fixed application parent drifted while opening")
-    if not _same_identity(artifact_root_info, os.fstat(source_root_fd)):
-        os.close(source_root_fd)
-        os.close(parent_fd)
-        fail("artifact root drifted while opening")
-    staging_path: Path | None = None
+    parent_fd = -1
+    source_root_fd = -1
+    staging_root_fd = -1
+    staging_leaf: str | None = None
+    staging_root_identity: os.stat_result | None = None
+    install_committed = False
     try:
+        parent_fd = os.open(
+            TARGET_PARENT,
+            os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0),
+        )
+        source_root_fd = os.open(
+            args.artifact_root,
+            os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0),
+        )
+        if not _same_identity(target_parent_info, os.fstat(parent_fd)):
+            fail("fixed application parent drifted while opening")
+        if not _same_identity(artifact_root_info, os.fstat(source_root_fd)):
+            fail("artifact root drifted while opening")
+
+        _require_fixed_parent_identity(parent_fd, target_parent_info)
         _target_absent(parent_fd)
         staging_path = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=TARGET_PARENT))
         staging_leaf = staging_path.name
-        staging_root_fd = os.open(
-            staging_path,
-            os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0),
+        if not staging_leaf.startswith(STAGING_PREFIX) or PurePosixPath(staging_leaf).name != staging_leaf:
+            fail("private application staging leaf is not canonical")
+        _require_fixed_parent_identity(parent_fd, target_parent_info)
+        staging_root_fd = _open_directory_at(parent_fd, staging_leaf, "private application staging root")
+        staging_root_identity = os.fstat(staging_root_fd)
+        _require_created_root_identity(
+            parent_fd, staging_leaf, staging_leaf, staging_root_fd, staging_root_identity
         )
-        try:
-            for member in members:
-                _copy_member(source_root_fd, staging_root_fd, member)
-        finally:
-            os.close(staging_root_fd)
+
+        for member in members:
+            _copy_member(source_root_fd, staging_root_fd, member)
+        _require_fixed_parent_identity(parent_fd, target_parent_info)
+        _require_created_root_identity(
+            parent_fd, staging_leaf, staging_leaf, staging_root_fd, staging_root_identity
+        )
         _seal_directories(staging_path)
+        _require_created_root_identity(
+            parent_fd, staging_leaf, staging_leaf, staging_root_fd, staging_root_identity
+        )
         staged_receipt = _validate_release(validator, args, staging_path)
         if staged_receipt != source_receipt:
             fail("staged release receipt differs from the approved source receipt")
         _validate_sealed_tree(staging_path, members)
+        _require_fixed_parent_identity(parent_fd, target_parent_info)
+        _require_created_root_identity(
+            parent_fd, staging_leaf, staging_leaf, staging_root_fd, staging_root_identity
+        )
         _target_absent(parent_fd)
         _rename_noreplace(parent_fd, staging_leaf)
-        staging_path = None
+        os.fsync(parent_fd)
+        _require_fixed_parent_identity(parent_fd, target_parent_info)
+        _require_created_root_identity(
+            parent_fd, TARGET_NAME, staging_leaf, staging_root_fd, staging_root_identity
+        )
         admitted_receipt = _validate_release(validator, args, TARGET_PATH)
         if admitted_receipt != source_receipt:
             fail("admitted release receipt differs from the approved source receipt")
         _validate_sealed_tree(TARGET_PATH, members)
+        _require_created_root_identity(
+            parent_fd, TARGET_NAME, staging_leaf, staging_root_fd, staging_root_identity
+        )
+        install_committed = True
+    except BaseException as error:
+        if staging_leaf is not None and not install_committed:
+            try:
+                if staging_root_fd < 0 or staging_root_identity is None or parent_fd < 0:
+                    fail("application staging exists without a usable identity-bound descriptor")
+                _rollback_created_tree(
+                    parent_fd,
+                    staging_leaf,
+                    staging_root_fd,
+                    staging_root_identity,
+                    target_parent_info,
+                    members,
+                )
+            except BaseException as rollback_error:
+                raise InstallError(
+                    "application installation failed closed with incomplete automatic rollback; "
+                    f"manual recovery is required: {rollback_error}"
+                ) from error
+        raise
     finally:
-        os.close(source_root_fd)
-        os.close(parent_fd)
+        if staging_root_fd >= 0:
+            _close_descriptor_noexcept(staging_root_fd)
+        if source_root_fd >= 0:
+            _close_descriptor_noexcept(source_root_fd)
+        if parent_fd >= 0:
+            _close_descriptor_noexcept(parent_fd)
 
     return {
         "schema": "coding-agent-local-app-installation/v1",
@@ -578,6 +901,7 @@ def install(args: argparse.Namespace) -> dict[str, Any]:
         "sourceSha": args.expected_source_sha,
         "releaseSequence": args.approved_sequence,
         "admission": "renameat2-RENAME_NOREPLACE",
+        "rollbackOnFailure": True,
         "serviceMutation": "none",
         "externalConfigurationMutation": "none",
         "liveProductionAcceptance": "pending",
