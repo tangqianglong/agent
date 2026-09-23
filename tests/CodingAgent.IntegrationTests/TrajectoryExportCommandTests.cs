@@ -133,6 +133,56 @@ public sealed class TrajectoryExportCommandTests
         Assert.False(integrity.GetProperty("isClean").GetBoolean());
     }
 
+    [Theory]
+    [InlineData("job-start-before-creation")]
+    [InlineData("job-completion-before-start")]
+    [InlineData("result-start-before-creation")]
+    [InlineData("result-completion-before-start")]
+    public async Task ReversedLifecycleTimestamp_IsIntegrityFailure(string mutation)
+    {
+        using var directory = new TemporaryDirectory();
+        var storePath = System.IO.Path.Combine(directory.Path, "jobs");
+        var outputPath = System.IO.Path.Combine(directory.Path, "trajectory.json");
+        var jobId = Guid.NewGuid();
+        var snapshot = CreateSnapshot(
+            jobId,
+            Guid.NewGuid(),
+            Guid.NewGuid(),
+            [CreateEvent(jobId, 1, "job.completed", "done", AgentRunStatus.Succeeded)]);
+
+        switch (mutation)
+        {
+            case "job-start-before-creation":
+                snapshot.Job.StartedAt = BaseTime.AddMilliseconds(-1);
+                break;
+            case "job-completion-before-start":
+                snapshot.Job.CompletedAt = snapshot.Job.StartedAt!.Value.AddMilliseconds(-1);
+                break;
+            case "result-start-before-creation":
+                snapshot.Job.Result!.StartedAt = BaseTime.AddMilliseconds(-1);
+                break;
+            case "result-completion-before-start":
+                snapshot.Job.Result!.CompletedAt = snapshot.Job.Result.StartedAt.AddMilliseconds(-1);
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(mutation));
+        }
+
+        await SaveSnapshotAsync(storePath, snapshot);
+
+        var exitCode = await TrajectoryExportCommand.RunAsync(
+            BuildFileArguments(storePath, jobId, outputPath),
+            new StringWriter(),
+            new StringWriter(),
+            CancellationToken.None);
+
+        Assert.Equal(TrajectoryExportCommand.IntegrityFailureExitCode, exitCode);
+        using var document = JsonDocument.Parse(await File.ReadAllTextAsync(outputPath));
+        var integrity = document.RootElement.GetProperty("integrity");
+        Assert.True(integrity.GetProperty("malformedSource").GetBoolean());
+        Assert.False(integrity.GetProperty("isClean").GetBoolean());
+    }
+
     [Fact]
     public async Task MaxEvents_TruncatesExplicitlyAndCannotReturnSuccess()
     {

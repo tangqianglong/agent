@@ -264,15 +264,27 @@ internal static class TrajectoryExporter
 
 
     private static bool HasMalformedJob(AgentRunJob job) =>
-        job.Request is null || HasMalformedResult(job.Result);
+        job.Request is null ||
+        IsBefore(job.StartedAt, job.CreatedAt) ||
+        IsBefore(job.CompletedAt, job.CreatedAt) ||
+        IsBefore(job.CompletedAt, job.StartedAt) ||
+        HasMalformedResult(job.Result, job.CreatedAt);
 
-    private static bool HasMalformedResult(AgentRunResult? result) =>
+    private static bool HasMalformedResult(AgentRunResult? result, DateTimeOffset jobCreatedAt) =>
         result is not null &&
         (result.Changes is null ||
          result.Reviews is null ||
          result.PatchSelections is null ||
          result.Validation is null ||
-         result.Validation.QualityGates is null);
+         result.Validation.QualityGates is null ||
+         result.StartedAt < jobCreatedAt ||
+         IsBefore(result.CompletedAt, jobCreatedAt) ||
+         IsBefore(result.CompletedAt, result.StartedAt));
+
+    private static bool IsBefore(DateTimeOffset? value, DateTimeOffset? lowerBound) =>
+        value is DateTimeOffset timestamp &&
+        lowerBound is DateTimeOffset minimum &&
+        timestamp < minimum;
 
     private static TrajectoryEventCategory ClassifyEvent(string? eventType, AgentRunStatus status)
     {
