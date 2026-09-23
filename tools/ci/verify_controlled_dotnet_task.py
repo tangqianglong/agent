@@ -1,0 +1,348 @@
+#!/usr/bin/env python3
+"""Fail-closed verifier for one controlled, human-approved .NET Agent task.
+
+Consumes only metadata JSON emitted by CodingAgent.TrajectoryExport. It writes no
+receipt and never accesses SQL, source files, or command output. Passing proves
+the supplied trajectory contract only; it is not proof that a live run occurred.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import stat
+import sys
+import uuid
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Any, NoReturn
+
+TRAJECTORY_SCHEMA = "coding-agent-trajectory/v1"
+REDACTION_SCHEMA = "coding-agent-trajectory-redaction/v1"
+VERIFICATION_SCHEMA = "coding-agent-controlled-dotnet-task-verification/v1"
+MAX_TRAJECTORY_BYTES = 4 * 1024 * 1024
+VERIFICATION_FAILURE_EXIT_CODE = 3
+
+TOP_KEYS = {"schemaVersion", "redactionPolicyVersion", "exportId", "generatedAtUtc", "provider", "readOnly", "job", "events", "integrity", "redaction", "limitations"}
+JOB_KEYS = {"status", "runStatus", "attempt", "cancellationRequested", "isTerminal", "durationMilliseconds", "commitRequested", "requiresHumanApproval", "approvalMode", "result"}
+RESULT_KEYS = {"status", "llmCalls", "reviewIterations", "buildFixIterations", "changeCount", "reviewCount", "patchSelectionCount", "hasCommit", "hasFailureReason", "validation"}
+VALIDATION_KEYS = {"isSuccessful", "restore", "build", "test", "qualityGateCount", "successfulQualityGates", "failedQualityGates", "otherQualityGates"}
+COMMAND_KEYS = {"status", "exitCode", "durationMilliseconds", "totalTests", "passedTests", "failedTests", "skippedTests"}
+EVENT_KEYS = {"sequence", "elapsedMilliseconds", "status", "category", "attempt", "approved"}
+INTEGRITY_KEYS = {"expectedLastSequence", "observedLastSequence", "eventsExported", "missingSequences", "duplicateOrOutOfOrderEvents", "jobIdMismatches", "timestampRegressions", "oversizedPages", "nonAdvancingPages", "lastSequenceMismatch", "sourceChangedDuringExport", "nonTerminalSource", "insufficientSample", "malformedSource", "truncated", "isClean"}
+REDACTION_KEYS = {"rawTextExcluded", "excludedFieldClasses"}
+EXPECTED_REDACTIONS = {
+    "job/run/conversation/source identifiers",
+    "task, prompt, model response, and conversation text",
+    "project, workspace, repository, and source identity paths",
+    "event messages, work item identifiers, and role names",
+    "plans, patches, reviews, and source code",
+    "command file names, arguments, stdout, and stderr",
+    "failure text, commit hashes, approval branches, and worktree metadata",
+}
+RUN_STATUSES = {"Pending", "Planning", "Developing", "Reviewing", "Validating", "Integrating", "AwaitingApproval", "Succeeded", "Failed", "TimedOut", "Cancelled", "MaxIterationsExceeded"}
+CATEGORIES = {"Job", "Approval", "Planning", "Development", "Review", "Validation", "Integration", "Selection", "Other"}
+
+
+class VerificationError(ValueError):
+    pass
+
+
+@dataclass(frozen=True)
+class VerificationSummary:
+    trajectory_sha256: str
+    events_verified: int
+    build_fix_iterations: int
+    tests_passed: int
+    quality_gates_passed: int
+
+
+def _fail(message: str) -> NoReturn:
+    raise VerificationError(message)
+
+
+def _strict_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            _fail(f"JSON contains duplicate key: {key}")
+        result[key] = value
+    return result
+
+
+def _object(value: Any, name: str, keys: set[str]) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        _fail(f"{name} must be an object")
+    actual = set(value)
+    if actual != keys:
+        _fail(f"{name} fields differ; missing={sorted(keys-actual)}, unknown={sorted(actual-keys)}")
+    return value
+
+
+def _boolean(value: Any, name: str, expected: bool | None = None) -> bool:
+    if type(value) is not bool:
+        _fail(f"{name} must be a boolean")
+    if expected is not None and value is not expected:
+        _fail(f"{name} must be {str(expected).lower()}")
+    return value
+
+
+def _integer(value: Any, name: str, minimum: int = 0) -> int:
+    if type(value) is not int or value < minimum:
+        _fail(f"{name} must be an integer >= {minimum}")
+    return value
+
+
+def _string(value: Any, name: str, exact: str | None = None) -> str:
+    if not isinstance(value, str) or not value or len(value) > 4096:
+        _fail(f"{name} must be a non-empty bounded string")
+    if exact is not None and value != exact:
+        _fail(f"{name} must equal {exact}")
+    return value
+
+
+def _nullable_integer(value: Any, name: str) -> int | None:
+    return None if value is None else _integer(value, name)
+
+
+def _is_reparse(st: os.stat_result) -> bool:
+    return bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
+
+
+def _read_stable_file(path_value: str) -> bytes:
+    supplied = Path(path_value)
+    if not supplied.is_absolute():
+        _fail("trajectory path must be absolute")
+    try:
+        resolved = supplied.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise VerificationError("trajectory path cannot be resolved") from exc
+    if resolved != supplied:
+        _fail("trajectory path must already be canonical")
+    current = Path(resolved.anchor)
+    for part in resolved.parts[1:]:
+        current /= part
+        try:
+            inspected = os.lstat(current)
+        except OSError as exc:
+            raise VerificationError("trajectory path component cannot be inspected") from exc
+        if stat.S_ISLNK(inspected.st_mode) or _is_reparse(inspected):
+            _fail("trajectory path must not traverse a symlink or reparse point")
+    try:
+        before = os.stat(resolved, follow_symlinks=False)
+    except OSError as exc:
+        raise VerificationError("trajectory file could not be inspected before reading") from exc
+    if not stat.S_ISREG(before.st_mode):
+        _fail("trajectory path must name a regular file")
+    if before.st_size <= 0 or before.st_size > MAX_TRAJECTORY_BYTES:
+        _fail(f"trajectory file must contain 1..{MAX_TRAJECTORY_BYTES} bytes")
+    try:
+        with resolved.open("rb") as stream:
+            opened = os.fstat(stream.fileno())
+            if (opened.st_dev, opened.st_ino, opened.st_size) != (before.st_dev, before.st_ino, before.st_size):
+                _fail("trajectory file changed before it was read")
+            payload = stream.read(MAX_TRAJECTORY_BYTES + 1)
+    except OSError as exc:
+        raise VerificationError("trajectory file could not be read") from exc
+    try:
+        after = os.stat(resolved, follow_symlinks=False)
+    except OSError as exc:
+        raise VerificationError("trajectory file could not be inspected after reading") from exc
+    if len(payload) != before.st_size or len(payload) > MAX_TRAJECTORY_BYTES:
+        _fail("trajectory file size changed while it was read")
+    if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns):
+        _fail("trajectory file changed while it was read")
+    return payload
+
+
+def _parse(payload: bytes) -> dict[str, Any]:
+    if payload.startswith(b"\xef\xbb\xbf"):
+        _fail("trajectory JSON must not contain a UTF-8 BOM")
+    try:
+        text = payload.decode("utf-8", errors="strict")
+        value = json.loads(text, object_pairs_hook=_strict_object)
+    except VerificationError:
+        raise
+    except (UnicodeDecodeError, json.JSONDecodeError, RecursionError) as exc:
+        raise VerificationError("trajectory JSON is malformed or not strict UTF-8") from exc
+    return _object(value, "trajectory", TOP_KEYS)
+
+
+def _timestamp(value: Any) -> None:
+    text = _string(value, "generatedAtUtc")
+    normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        parsed = datetime.fromisoformat(normalized)
+    except ValueError as exc:
+        raise VerificationError("generatedAtUtc is not an ISO-8601 timestamp") from exc
+    if parsed.utcoffset() is None or parsed.utcoffset().total_seconds() != 0:
+        _fail("generatedAtUtc must have an explicit UTC offset")
+
+
+def _command(value: Any, name: str, require_tests: bool) -> dict[str, Any]:
+    command = _object(value, name, COMMAND_KEYS)
+    _string(command["status"], f"{name}.status", "Succeeded")
+    if _nullable_integer(command["exitCode"], f"{name}.exitCode") != 0:
+        _fail(f"{name}.exitCode must be 0")
+    _integer(command["durationMilliseconds"], f"{name}.durationMilliseconds")
+    counts = [_nullable_integer(command[field], f"{name}.{field}") for field in ("totalTests", "passedTests", "failedTests", "skippedTests")]
+    if require_tests:
+        if any(item is None for item in counts):
+            _fail(f"{name} must include all test counts")
+        total, passed, failed, skipped = (int(item) for item in counts)
+        if total <= 0 or passed <= 0 or failed != 0 or total != passed + failed + skipped:
+            _fail(f"{name} test counts do not prove a successful non-empty suite")
+    elif any(item is not None for item in counts):
+        _fail(f"{name} must not report test counts")
+    return command
+
+
+def _events(value: Any) -> list[dict[str, Any]]:
+    if not isinstance(value, list) or not value or len(value) > 100_000:
+        _fail("events must be a non-empty bounded array")
+    result: list[dict[str, Any]] = []
+    previous_elapsed = -1
+    for index, raw in enumerate(value, start=1):
+        event = _object(raw, f"events[{index-1}]", EVENT_KEYS)
+        if _integer(event["sequence"], f"events[{index-1}].sequence", 1) != index:
+            _fail("event sequences must be contiguous and start at 1")
+        elapsed = _integer(event["elapsedMilliseconds"], f"events[{index-1}].elapsedMilliseconds")
+        if elapsed < previous_elapsed:
+            _fail("event elapsed time must be monotonic")
+        previous_elapsed = elapsed
+        if _string(event["status"], f"events[{index-1}].status") not in RUN_STATUSES:
+            _fail(f"events[{index-1}].status is unknown")
+        if _string(event["category"], f"events[{index-1}].category") not in CATEGORIES:
+            _fail(f"events[{index-1}].category is unknown")
+        if event["attempt"] is not None:
+            _integer(event["attempt"], f"events[{index-1}].attempt", 1)
+        if event["approved"] is not None:
+            _boolean(event["approved"], f"events[{index-1}].approved")
+        result.append(event)
+    return result
+
+
+def _integrity(value: Any, count: int) -> None:
+    integrity = _object(value, "integrity", INTEGRITY_KEYS)
+    for field in ("missingSequences", "duplicateOrOutOfOrderEvents", "jobIdMismatches", "timestampRegressions", "oversizedPages", "nonAdvancingPages"):
+        if _integer(integrity[field], f"integrity.{field}") != 0:
+            _fail(f"integrity.{field} must be zero")
+    for field in ("lastSequenceMismatch", "sourceChangedDuringExport", "nonTerminalSource", "insufficientSample", "malformedSource", "truncated"):
+        _boolean(integrity[field], f"integrity.{field}", False)
+    _boolean(integrity["isClean"], "integrity.isClean", True)
+    for field in ("expectedLastSequence", "observedLastSequence", "eventsExported"):
+        if _integer(integrity[field], f"integrity.{field}", 1) != count:
+            _fail("integrity sequence/count fields must equal the exported event count")
+
+
+def _next(events: list[dict[str, Any]], category: str, after: int) -> int:
+    for index in range(after + 1, len(events)):
+        if events[index]["category"] == category:
+            return index
+    _fail(f"trajectory lacks ordered {category} evidence")
+
+
+def _lifecycle(events: list[dict[str, Any]]) -> None:
+    planning = _next(events, "Planning", -1)
+    development = _next(events, "Development", planning)
+    review = _next(events, "Review", development)
+    initial_validation = _next(events, "Validation", review)
+    repair = _next(events, "Development", initial_validation)
+    repair_review = _next(events, "Review", repair)
+    final_validation = _next(events, "Validation", repair_review)
+    integration = _next(events, "Integration", final_validation)
+    approval = next((i for i in range(integration + 1, len(events)) if events[i]["category"] == "Approval" and events[i]["approved"] is True and events[i]["status"] == "Succeeded"), None)
+    if approval is None:
+        _fail("trajectory lacks final successful human approval after integration")
+    if approval != len(events) - 1:
+        _fail("final successful human approval must be the terminal event")
+
+
+def verify_trajectory_file(path_value: str) -> VerificationSummary:
+    payload = _read_stable_file(path_value)
+    document = _parse(payload)
+    _string(document["schemaVersion"], "schemaVersion", TRAJECTORY_SCHEMA)
+    _string(document["redactionPolicyVersion"], "redactionPolicyVersion", REDACTION_SCHEMA)
+    try:
+        export_id = uuid.UUID(_string(document["exportId"], "exportId"))
+    except ValueError as exc:
+        raise VerificationError("exportId must be a UUID") from exc
+    if export_id.int == 0:
+        _fail("exportId must not be empty")
+    _timestamp(document["generatedAtUtc"])
+    _string(document["provider"], "provider", "SqlServer")
+    _boolean(document["readOnly"], "readOnly", True)
+
+    redaction = _object(document["redaction"], "redaction", REDACTION_KEYS)
+    _boolean(redaction["rawTextExcluded"], "redaction.rawTextExcluded", True)
+    classes = redaction["excludedFieldClasses"]
+    if not isinstance(classes, list) or any(not isinstance(item, str) for item in classes) or len(classes) != len(set(classes)) or set(classes) != EXPECTED_REDACTIONS:
+        _fail("redaction exclusions do not match the reviewed trajectory contract")
+    limitations = document["limitations"]
+    if not isinstance(limitations, list) or len(limitations) != 3:
+        _fail("SQL trajectory limitations must remain explicit")
+    for index, item in enumerate(limitations):
+        _string(item, f"limitations[{index}]")
+
+    events = _events(document["events"])
+    _integrity(document["integrity"], len(events))
+    _lifecycle(events)
+
+    job = _object(document["job"], "job", JOB_KEYS)
+    _string(job["status"], "job.status", "Succeeded")
+    _string(job["runStatus"], "job.runStatus", "Succeeded")
+    _integer(job["attempt"], "job.attempt", 1)
+    _boolean(job["cancellationRequested"], "job.cancellationRequested", False)
+    _boolean(job["isTerminal"], "job.isTerminal", True)
+    _integer(job["durationMilliseconds"], "job.durationMilliseconds", 1)
+    _boolean(job["commitRequested"], "job.commitRequested", True)
+    _boolean(job["requiresHumanApproval"], "job.requiresHumanApproval", True)
+    _string(job["approvalMode"], "job.approvalMode", "CherryPick")
+
+    result = _object(job["result"], "job.result", RESULT_KEYS)
+    _string(result["status"], "job.result.status", "Succeeded")
+    _integer(result["llmCalls"], "job.result.llmCalls", 1)
+    _integer(result["reviewIterations"], "job.result.reviewIterations", 2)
+    repairs = _integer(result["buildFixIterations"], "job.result.buildFixIterations", 1)
+    _integer(result["changeCount"], "job.result.changeCount", 1)
+    _integer(result["reviewCount"], "job.result.reviewCount", 2)
+    _integer(result["patchSelectionCount"], "job.result.patchSelectionCount")
+    _boolean(result["hasCommit"], "job.result.hasCommit", True)
+    _boolean(result["hasFailureReason"], "job.result.hasFailureReason", False)
+
+    validation = _object(result["validation"], "job.result.validation", VALIDATION_KEYS)
+    _boolean(validation["isSuccessful"], "job.result.validation.isSuccessful", True)
+    if validation["restore"] is not None:
+        _command(validation["restore"], "job.result.validation.restore", False)
+    _command(validation["build"], "job.result.validation.build", False)
+    test = _command(validation["test"], "job.result.validation.test", True)
+    gate_count = _integer(validation["qualityGateCount"], "job.result.validation.qualityGateCount", 1)
+    successful = _integer(validation["successfulQualityGates"], "job.result.validation.successfulQualityGates", 1)
+    failed = _integer(validation["failedQualityGates"], "job.result.validation.failedQualityGates")
+    other = _integer(validation["otherQualityGates"], "job.result.validation.otherQualityGates")
+    if failed != 0 or other != 0 or successful != gate_count:
+        _fail("all quality gates must have succeeded")
+
+    return VerificationSummary(hashlib.sha256(payload).hexdigest(), len(events), repairs, int(test["passedTests"]), successful)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Verify one SQL-backed, repaired, reviewed, tested, integrated, human-approved .NET task.")
+    parser.add_argument("--trajectory", required=True, help="Canonical absolute path to trajectory JSON")
+    try:
+        args = parser.parse_args(argv)
+        summary = verify_trajectory_file(args.trajectory)
+    except VerificationError as exc:
+        print(f"controlled task verification failed: {exc}", file=sys.stderr)
+        return VERIFICATION_FAILURE_EXIT_CODE
+    except OSError:
+        print("controlled task verification failed: trajectory file could not be read", file=sys.stderr)
+        return VERIFICATION_FAILURE_EXIT_CODE
+    print(json.dumps({"schemaVersion": VERIFICATION_SCHEMA, "status": "passed", "trajectorySha256": summary.trajectory_sha256, "eventsVerified": summary.events_verified, "buildFixIterations": summary.build_fix_iterations, "testsPassed": summary.tests_passed, "qualityGatesPassed": summary.quality_gates_passed}, sort_keys=True, separators=(",", ":")))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,0 +1,326 @@
+from __future__ import annotations
+
+import copy
+import importlib.util
+import io
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+import uuid
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+SCRIPT = Path(__file__).resolve().parents[1] / "verify_controlled_dotnet_task.py"
+SPEC = importlib.util.spec_from_file_location("verify_controlled_dotnet_task", SCRIPT)
+assert SPEC is not None and SPEC.loader is not None
+MODULE = importlib.util.module_from_spec(SPEC)
+sys.modules[SPEC.name] = MODULE
+SPEC.loader.exec_module(MODULE)
+
+REDACTIONS = [
+    "job/run/conversation/source identifiers",
+    "task, prompt, model response, and conversation text",
+    "project, workspace, repository, and source identity paths",
+    "event messages, work item identifiers, and role names",
+    "plans, patches, reviews, and source code",
+    "command file names, arguments, stdout, and stderr",
+    "failure text, commit hashes, approval branches, and worktree metadata",
+]
+
+
+def command(*, tests: bool = False) -> dict[str, object]:
+    return {
+        "status": "Succeeded",
+        "exitCode": 0,
+        "durationMilliseconds": 100,
+        "totalTests": 12 if tests else None,
+        "passedTests": 12 if tests else None,
+        "failedTests": 0 if tests else None,
+        "skippedTests": 0 if tests else None,
+    }
+
+
+def event(sequence: int, status: str, category: str, approved: bool | None = None) -> dict[str, object]:
+    return {
+        "sequence": sequence,
+        "elapsedMilliseconds": sequence * 100,
+        "status": status,
+        "category": category,
+        "attempt": 1,
+        "approved": approved,
+    }
+
+
+def valid_document() -> dict[str, object]:
+    events = [
+        event(1, "Pending", "Job"),
+        event(2, "Planning", "Planning"),
+        event(3, "Developing", "Development"),
+        event(4, "Reviewing", "Review"),
+        event(5, "Validating", "Validation"),
+        event(6, "Developing", "Development"),
+        event(7, "Reviewing", "Review"),
+        event(8, "Validating", "Validation"),
+        event(9, "Integrating", "Integration"),
+        event(10, "Succeeded", "Approval", True),
+    ]
+    count = len(events)
+    return {
+        "schemaVersion": "coding-agent-trajectory/v1",
+        "redactionPolicyVersion": "coding-agent-trajectory-redaction/v1",
+        "exportId": str(uuid.UUID("2a21d92a-3af2-4d11-b513-eb6b99f3532f")),
+        "generatedAtUtc": "2026-09-23T00:00:00+00:00",
+        "provider": "SqlServer",
+        "readOnly": True,
+        "job": {
+            "status": "Succeeded",
+            "runStatus": "Succeeded",
+            "attempt": 1,
+            "cancellationRequested": False,
+            "isTerminal": True,
+            "durationMilliseconds": 1000,
+            "commitRequested": True,
+            "requiresHumanApproval": True,
+            "approvalMode": "CherryPick",
+            "result": {
+                "status": "Succeeded",
+                "llmCalls": 3,
+                "reviewIterations": 2,
+                "buildFixIterations": 1,
+                "changeCount": 1,
+                "reviewCount": 2,
+                "patchSelectionCount": 0,
+                "hasCommit": True,
+                "hasFailureReason": False,
+                "validation": {
+                    "isSuccessful": True,
+                    "restore": command(),
+                    "build": command(),
+                    "test": command(tests=True),
+                    "qualityGateCount": 2,
+                    "successfulQualityGates": 2,
+                    "failedQualityGates": 0,
+                    "otherQualityGates": 0,
+                },
+            },
+        },
+        "events": events,
+        "integrity": {
+            "expectedLastSequence": count,
+            "observedLastSequence": count,
+            "eventsExported": count,
+            "missingSequences": 0,
+            "duplicateOrOutOfOrderEvents": 0,
+            "jobIdMismatches": 0,
+            "timestampRegressions": 0,
+            "oversizedPages": 0,
+            "nonAdvancingPages": 0,
+            "lastSequenceMismatch": False,
+            "sourceChangedDuringExport": False,
+            "nonTerminalSource": False,
+            "insufficientSample": False,
+            "malformedSource": False,
+            "truncated": False,
+            "isClean": True,
+        },
+        "redaction": {
+            "rawTextExcluded": True,
+            "excludedFieldClasses": list(REDACTIONS),
+        },
+        "limitations": [
+            "SELECT-only identity is required.",
+            "Snapshot consistency must be externally guaranteed.",
+            "Raw content and durable identifiers are excluded.",
+        ],
+    }
+
+
+class ControlledDotnetTaskVerifierTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory(prefix="controlled-dotnet-task-")
+        self.addCleanup(self.directory.cleanup)
+        self.path = (Path(self.directory.name) / "trajectory.json").resolve()
+
+    def write(self, document: dict[str, object]) -> None:
+        self.path.write_text(json.dumps(document, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+    def verify(self, document: dict[str, object]):
+        self.write(document)
+        return MODULE.verify_trajectory_file(str(self.path))
+
+    def test_valid_sql_trajectory_passes_and_cli_emits_bounded_receipt(self) -> None:
+        summary = self.verify(valid_document())
+        self.assertEqual(10, summary.events_verified)
+        self.assertEqual(1, summary.build_fix_iterations)
+        self.assertEqual(12, summary.tests_passed)
+        self.assertEqual(2, summary.quality_gates_passed)
+
+        process = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--trajectory", str(self.path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(0, process.returncode, process.stderr)
+        receipt = json.loads(process.stdout)
+        self.assertEqual("coding-agent-controlled-dotnet-task-verification/v1", receipt["schemaVersion"])
+        self.assertEqual("passed", receipt["status"])
+        self.assertEqual(64, len(receipt["trajectorySha256"]))
+        self.assertEqual("", process.stderr)
+
+    def test_optional_restore_may_be_absent_but_build_and_test_are_required(self) -> None:
+        document = valid_document()
+        document["job"]["result"]["validation"]["restore"] = None
+        self.verify(document)
+        document["job"]["result"]["validation"]["build"] = None
+        with self.assertRaises(MODULE.VerificationError):
+            self.verify(document)
+
+    def test_rejects_missing_or_out_of_order_lifecycle_evidence(self) -> None:
+        mutations = []
+
+        def no_repair_event(value):
+            del value["events"][5]
+            for index, item in enumerate(value["events"], 1):
+                item["sequence"] = index
+            for field in ("expectedLastSequence", "observedLastSequence", "eventsExported"):
+                value["integrity"][field] -= 1
+
+        def approval_before_integration(value):
+            value["events"][8], value["events"][9] = value["events"][9], value["events"][8]
+            for index, item in enumerate(value["events"], 1):
+                item["sequence"] = index
+
+        mutations.extend([no_repair_event, approval_before_integration])
+        for mutation in mutations:
+            with self.subTest(mutation=mutation.__name__):
+                document = valid_document()
+                mutation(document)
+                with self.assertRaises(MODULE.VerificationError):
+                    self.verify(document)
+
+    def test_rejects_weakened_job_result_or_validation_contracts(self) -> None:
+        cases = {
+            "file-provider": lambda d: d.update(provider="File"),
+            "not-read-only": lambda d: d.update(readOnly=False),
+            "not-terminal": lambda d: d["job"].update(isTerminal=False),
+            "cancelled": lambda d: d["job"].update(cancellationRequested=True),
+            "no-human-approval": lambda d: d["job"].update(requiresHumanApproval=False),
+            "commit-only": lambda d: d["job"].update(approvalMode="CommitOnly"),
+            "no-commit": lambda d: d["job"]["result"].update(hasCommit=False),
+            "no-repair": lambda d: d["job"]["result"].update(buildFixIterations=0),
+            "one-review": lambda d: d["job"]["result"].update(reviewIterations=1),
+            "failed-tests": lambda d: d["job"]["result"]["validation"]["test"].update(failedTests=1),
+            "empty-tests": lambda d: d["job"]["result"]["validation"]["test"].update(totalTests=0, passedTests=0),
+            "failed-gate": lambda d: d["job"]["result"]["validation"].update(successfulQualityGates=1, failedQualityGates=1),
+        }
+        for name, mutate in cases.items():
+            with self.subTest(name=name):
+                document = valid_document()
+                mutate(document)
+                with self.assertRaises(MODULE.VerificationError):
+                    self.verify(document)
+
+    def test_rejects_integrity_redaction_and_schema_drift(self) -> None:
+        cases = {
+            "not-clean": lambda d: d["integrity"].update(isClean=False),
+            "truncated": lambda d: d["integrity"].update(truncated=True),
+            "count-drift": lambda d: d["integrity"].update(eventsExported=9),
+            "missing-redaction": lambda d: d["redaction"]["excludedFieldClasses"].pop(),
+            "raw-text": lambda d: d["redaction"].update(rawTextExcluded=False),
+            "unknown-field": lambda d: d.update(secret="unexpected"),
+            "wrong-schema": lambda d: d.update(schemaVersion="coding-agent-trajectory/v2"),
+            "non-utc-time": lambda d: d.update(generatedAtUtc="2026-09-23T08:00:00+08:00"),
+        }
+        for name, mutate in cases.items():
+            with self.subTest(name=name):
+                document = valid_document()
+                mutate(document)
+                with self.assertRaises(MODULE.VerificationError):
+                    self.verify(document)
+
+    def test_cli_maps_file_inspection_errors_to_bounded_failure(self) -> None:
+        self.write(valid_document())
+        real_stat = MODULE.os.stat
+
+        def run_with_stat(side_effect):
+            stdout = io.StringIO()
+            stderr = io.StringIO()
+            with mock.patch.object(MODULE.os, "stat", side_effect=side_effect):
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    exit_code = MODULE.main(["--trajectory", str(self.path)])
+            self.assertEqual(MODULE.VERIFICATION_FAILURE_EXIT_CODE, exit_code)
+            self.assertEqual("", stdout.getvalue())
+            self.assertNotIn("Traceback", stderr.getvalue())
+            return stderr.getvalue()
+
+        def fail_before(path, *args, **kwargs):
+            if kwargs.get("follow_symlinks") is False:
+                raise PermissionError("simulated pre-read inspection failure")
+            return real_stat(path, *args, **kwargs)
+
+        stderr = run_with_stat(fail_before)
+        self.assertEqual(
+            "controlled task verification failed: trajectory file could not be inspected before reading\n",
+            stderr,
+        )
+
+        inspection_calls = 0
+
+        def fail_after(path, *args, **kwargs):
+            nonlocal inspection_calls
+            if kwargs.get("follow_symlinks") is False:
+                inspection_calls += 1
+                if inspection_calls == 2:
+                    raise PermissionError("simulated post-read inspection failure")
+            return real_stat(path, *args, **kwargs)
+
+        stderr = run_with_stat(fail_after)
+        self.assertEqual(
+            "controlled task verification failed: trajectory file could not be inspected after reading\n",
+            stderr,
+        )
+
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        with mock.patch.object(MODULE, "verify_trajectory_file", side_effect=OSError("private OS detail")):
+            with redirect_stdout(stdout), redirect_stderr(stderr):
+                exit_code = MODULE.main(["--trajectory", str(self.path)])
+        self.assertEqual(MODULE.VERIFICATION_FAILURE_EXIT_CODE, exit_code)
+        self.assertEqual("", stdout.getvalue())
+        self.assertEqual(
+            "controlled task verification failed: trajectory file could not be read\n",
+            stderr.getvalue(),
+        )
+        self.assertNotIn("private OS detail", stderr.getvalue())
+
+    def test_rejects_duplicate_keys_bom_relative_path_and_symlink(self) -> None:
+        payload = json.dumps(valid_document(), separators=(",", ":"))
+        duplicate = payload.replace('"provider":"SqlServer"', '"provider":"SqlServer","provider":"SqlServer"', 1)
+        self.path.write_text(duplicate, encoding="utf-8")
+        with self.assertRaises(MODULE.VerificationError):
+            MODULE.verify_trajectory_file(str(self.path))
+
+        self.path.write_bytes(b"\xef\xbb\xbf" + json.dumps(valid_document()).encode("utf-8"))
+        with self.assertRaises(MODULE.VerificationError):
+            MODULE.verify_trajectory_file(str(self.path))
+
+        with self.assertRaises(MODULE.VerificationError):
+            MODULE.verify_trajectory_file("trajectory.json")
+
+        self.write(valid_document())
+        link = self.path.with_name("trajectory-link.json")
+        try:
+            link.symlink_to(self.path)
+        except OSError:
+            self.skipTest("symlink creation is not available")
+        with self.assertRaises(MODULE.VerificationError):
+            MODULE.verify_trajectory_file(str(link))
+
+
+if __name__ == "__main__":
+    unittest.main()

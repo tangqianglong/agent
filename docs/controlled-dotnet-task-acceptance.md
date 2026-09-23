@@ -1,0 +1,48 @@
+# 受控真实 .NET 任务验收
+
+此入口用于首发本机部署的决定性验收：Agent 必须在隔离工作区中完成一次真实 C#/.NET 任务，经历规划、修改、首次验证失败、修复、复审、最终构建/测试、受控源码集成和用户批准。GitHub 只负责版本管理；本合同不依赖 GitHub Actions、Azure、GHCR 或 Kubernetes。
+
+## 输入边界
+
+`tools/ci/verify_controlled_dotnet_task.py` 只读取 `CodingAgent.TrajectoryExport` 生成的 metadata-only JSON。它要求：
+
+- `provider=SqlServer`、`readOnly=true`、trajectory v1 与脱敏 v1；
+- 完整、连续、无漂移、未截断的终态事件序列；
+- Job/Run/Result 均为 `Succeeded`，未取消，真实请求 commit 与人工审批；
+- `approvalMode=CherryPick`，因此批准后候选提交已受控集成，而不是仅保留一个待人工再集成的 commit；
+- 至少一个真实变更、一次 build-fix 迭代、两轮审核；
+- 生命周期顺序至少为 Planning → Development → Review → Validation → repair Development → repair Review → Validation → Integration → final approved；
+- Build 与非空 Test 均成功，测试计数自洽，所有 Quality Gate 成功；
+- 最终事件是 `Succeeded` 且 `approved=true` 的 Approval；
+- 原始 prompt、源码、patch、路径、命令与输出继续由 trajectory 脱敏合同排除。
+
+路径必须是规范绝对路径，任何 symlink/reparse、重复 JSON 键、BOM、未知字段、未知枚举、尺寸/mtime 漂移或合同缺项均返回非零。验收器不连接 SQL、不读取源码、不执行命令、不写 receipt。
+
+## 现场步骤
+
+1. 以 `CommitChanges=true`、`RequireHumanApproval=true`、`ApprovalMode=CherryPick` 提交一个批准的、有意包含可修复失败的真实 .NET 任务。
+2. Agent 完成最终测试并停在源码集成审批点后，由用户审核成果并批准；拒绝或未确认不得改写成通过。
+3. Job 在 SQL Server 中成为终态后，使用 SELECT-only 身份和已构建的同 digest Release 工具导出：
+
+```powershell
+$env:ConnectionStrings__CodingAgent = '<select-only-sql-connection-string>'
+
+$trajectory = 'F:\kakou\artifacts\current\evidence\controlled-dotnet-task-trajectory.json'
+dotnet run --project F:\kakou\tools\CodingAgent.TrajectoryExport -c Release --no-build -- `
+  --provider sqlserver `
+  --connection-string-env ConnectionStrings__CodingAgent `
+  --job-id <terminal-job-guid> `
+  --output $trajectory `
+  --page-size 250 `
+  --max-events 100000
+
+py -3 -B F:\kakou\tools\ci\verify_controlled_dotnet_task.py --trajectory $trajectory
+```
+
+成功时 stdout 只有一个有界 JSON 摘要，包含输入字节的 SHA-256、验证事件数、修复次数、通过测试数和通过 Gate 数。合同拒绝和文件读取/检查错误均只写有界 stderr、固定返回退出码 3，不输出 traceback 或底层路径细节。
+
+## 证据边界
+
+此校验器通过只表示“给定 SQL trajectory 满足受控任务闭环合同”。在真实 SQL Job、真实模型调用、真实隔离工作区、最终用户批准和导出物尚未出现前，单元测试或合成 trajectory 不能冒充现场验收。它也不替代本地 systemd/VM、恢复演练、权限、可观测性、NuGet 漏洞审计、Replay 或完整回归。
+
+固定阶段结论仍为：**repository/local contract passed; live production acceptance pending**。
