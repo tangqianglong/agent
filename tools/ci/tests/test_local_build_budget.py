@@ -101,8 +101,30 @@ class LocalBuildBudgetTests(unittest.TestCase):
         report = self.inspect()
         self.assertEqual('stop', report['status'])
         self.assertEqual('total-stop-threshold', report['reason'])
-        self.assertFalse(report['measurementComplete'])
+        self.assertTrue(report['measurementComplete'])
         self.assertEqual(self.policy.STOP_AT_BYTES, report['observedBytes'])
+
+    def test_stop_report_completes_bounded_measurement_instead_of_returning_partial(self):
+        self.tree.add('build/a.dll', self.policy.STOP_AT_BYTES)
+        self.tree.add('tmp/late.bin', 17)
+        report = self.inspect()
+        self.assertEqual('stop', report['status'])
+        self.assertEqual('total-stop-threshold', report['reason'])
+        self.assertTrue(report['measurementComplete'])
+        self.assertEqual(self.policy.STOP_AT_BYTES + 17, report['observedBytes'])
+        self.assertEqual(17, report['roles']['tmp']['observedBytes'])
+        self.assertEqual(2, report['filesObserved'])
+
+    def test_role_stop_report_also_completes_the_bounded_measurement(self):
+        self.tree.add('evidence/log.bin', self.policy.ROLE_LIMITS['evidence'])
+        self.tree.add('tmp/late.bin', 17)
+        report = self.inspect()
+        self.assertEqual('stop', report['status'])
+        self.assertEqual('role-limit', report['reason'])
+        self.assertTrue(report['measurementComplete'])
+        self.assertEqual(self.policy.ROLE_LIMITS['evidence'] + 17, report['observedBytes'])
+        self.assertEqual(17, report['roles']['tmp']['observedBytes'])
+        self.assertEqual(2, report['filesObserved'])
 
     def test_one_byte_below_total_stop_threshold_can_continue(self):
         build_bytes = self.policy.ROLE_LIMITS['build'] - 1

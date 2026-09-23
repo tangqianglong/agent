@@ -114,14 +114,20 @@ def inspect_budget(root: Path) -> dict:
                     report["observedBytes"] += info.st_size
                     report["filesObserved"] += 1
                     report["roles"][child_role]["observedBytes"] += info.st_size
-                    if report["observedBytes"] >= STOP_AT_BYTES:
-                        report.update(status="stop", reason="total-stop-threshold")
-                        return report
-                    if report["roles"][child_role]["observedBytes"] >= ROLE_LIMITS[child_role]:
-                        report.update(status="stop", reason="role-limit")
-                        return report
+        # A breached threshold still denies the next workload, but a safe scan that
+        # remains inside its fixed bounds must finish so operators receive complete
+        # cleanup diagnostics rather than an arbitrary traversal-order lower bound.
         check_scan_limit(0)
-        report.update(status="continue", reason="within-budget", measurementComplete=True)
+        report["measurementComplete"] = True
+        if report["observedBytes"] >= STOP_AT_BYTES:
+            report.update(status="stop", reason="total-stop-threshold")
+        elif any(
+            report["roles"][role]["observedBytes"] >= limit
+            for role, limit in ROLE_LIMITS.items()
+        ):
+            report.update(status="stop", reason="role-limit")
+        else:
+            report.update(status="continue", reason="within-budget")
     except _Unavailable as error:
         report["reason"] = str(error)
     except (OSError, ValueError, TypeError, AttributeError, OverflowError) as error:
