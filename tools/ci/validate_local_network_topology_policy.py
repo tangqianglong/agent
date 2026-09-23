@@ -7,6 +7,7 @@ firewall rules, namespaces, services or live-acceptance evidence.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import stat
@@ -18,6 +19,7 @@ MAX_SOURCE_BYTES = 131072
 POLICY_PATH = Path("deploy/local-network-topology-policy.json")
 README_PATH = Path("deploy/local-systemd/README.md")
 MANAGER_PATH = Path("tools/ci/manage_local_network_namespaces.sh")
+RUNTIME_MANAGER_PATH = Path("tools/ci/manage_local_network_topology.py")
 API_UNIT_PATH = Path("deploy/local-systemd/coding-agent-api.service")
 WORKER_UNIT_PATH = Path("deploy/local-systemd/coding-agent-worker.service")
 HEALTH_CHECK_PATH = Path("src/CodingAgent.Api/Health/AgentConfigurationHealthCheck.cs")
@@ -25,6 +27,8 @@ OPENAI_TRANSPORT_PATH = Path("src/CodingAgent.Infrastructure/Agents/OpenAITransp
 PRODUCTION_CONFIG_PATH = Path("src/CodingAgent.Api/appsettings.Production.json")
 VALIDATOR_COMMAND = "python -B tools/ci/validate_local_network_topology_policy.py"
 TEST_COMMAND = "python -B -m unittest tools.ci.tests.test_local_network_topology_policy -v"
+RUNTIME_TEST_COMMAND = "python -B -m unittest tools.ci.tests.test_manage_local_network_topology -v"
+EXPECTED_RUNTIME_MANAGER_SHA256 = "0961593daf00f2c65b10b990fbe1251864677ed183c4759ba1936e940396911f"
 
 
 class ContractError(ValueError):
@@ -191,6 +195,31 @@ def validate(root: Path) -> None:
     policy = _load_json(policy_text, "local network topology policy")
     _require_equal(policy, _expected_policy(), "local network topology policy")
 
+    runtime_manager = _read_bounded_text(root, RUNTIME_MANAGER_PATH, "network topology runtime helper")
+    runtime_manager_sha256 = hashlib.sha256(runtime_manager.encode("utf-8")).hexdigest()
+    _require_equal(
+        runtime_manager_sha256,
+        EXPECTED_RUNTIME_MANAGER_SHA256,
+        "network topology runtime helper digest",
+    )
+    policy_sha256 = hashlib.sha256(policy_text.encode("utf-8")).hexdigest()
+    _require_once(
+        runtime_manager,
+        f'EXPECTED_POLICY_SHA256 = "{policy_sha256}"',
+        "network topology runtime policy binding",
+    )
+    for fragment in (
+        'STATE_DIRECTORY = Path("/run/coding-agent-network-topology")',
+        'RFC1918_NETWORKS = tuple(',
+        '            applied.append(role)\n            _apply_role(runner, role)',
+        "_require_role_rollback_complete(runner, role)",
+        '"liveProductionAcceptance": "pending"',
+    ):
+        _require_once(runtime_manager, fragment, "network topology runtime fail-closed implementation")
+    for forbidden in ("shell=True", "os.system(", "subprocess.Popen("):
+        if forbidden in runtime_manager:
+            raise ContractError("network topology runtime helper contains an unreviewed command path")
+
     manager = _read_bounded_text(root, MANAGER_PATH, "network namespace manager")
     for fragment in (
         '/usr/sbin/ip netns add "${API_NAMESPACE}"',
@@ -249,6 +278,8 @@ def validate(root: Path) -> None:
         "### Fail-closed first-deployment network topology policy",
         VALIDATOR_COMMAND,
         TEST_COMMAND,
+        RUNTIME_TEST_COMMAND,
+        "reviewed but not installed or invoked by the current namespace lifecycle",
         "does not create veth links, routes, relays, firewall rules or live acceptance evidence",
         "Worker model traffic must use the application's explicit CONNECT proxy contract",
     ):

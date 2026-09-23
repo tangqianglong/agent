@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -33,6 +34,7 @@ class LocalNetworkTopologyPolicyTests(unittest.TestCase):
                 cls.contract.POLICY_PATH,
                 cls.contract.README_PATH,
                 cls.contract.MANAGER_PATH,
+                cls.contract.RUNTIME_MANAGER_PATH,
                 cls.contract.API_UNIT_PATH,
                 cls.contract.WORKER_UNIT_PATH,
                 cls.contract.HEALTH_CHECK_PATH,
@@ -142,6 +144,36 @@ class LocalNetworkTopologyPolicyTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(self.contract.ContractError, "duplicate JSON property"):
             self.validate_sources({self.contract.POLICY_PATH: mutated})
+
+    def test_rejects_runtime_helper_fail_closed_source_drift(self) -> None:
+        runtime_manager = self.sources[self.contract.RUNTIME_MANAGER_PATH]
+        mutations = (
+            runtime_manager.replace(
+                "            applied.append(role)\n            _apply_role(runner, role)",
+                "            _apply_role(runner, role)\n            applied.append(role)",
+                1,
+            ),
+            runtime_manager.replace(
+                "_require_role_rollback_complete(runner, role)",
+                "# rollback verification removed",
+                1,
+            ),
+            runtime_manager.replace(
+                '"liveProductionAcceptance": "pending"',
+                '"liveProductionAcceptance": "passed"',
+                1,
+            ),
+            runtime_manager.replace(
+                hashlib.sha256(self.sources[self.contract.POLICY_PATH].encode("utf-8")).hexdigest(),
+                "0" * 64,
+                1,
+            ),
+        )
+        for mutated in mutations:
+            with self.subTest(digest=hashlib.sha256(mutated.encode()).hexdigest()):
+                self.assertNotEqual(runtime_manager, mutated)
+                with self.assertRaisesRegex(self.contract.ContractError, "runtime helper digest"):
+                    self.validate_sources({self.contract.RUNTIME_MANAGER_PATH: mutated})
 
     def test_rejects_runtime_manager_network_enablement_before_review(self) -> None:
         manager = self.sources[self.contract.MANAGER_PATH]

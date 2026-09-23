@@ -284,11 +284,20 @@ Every host-veth boundary is default-drop and may allow only the reviewed role po
 The policy deliberately leaves runtime status pending until live allowed/denied
 traffic, TLS identities, readiness and restart recovery are exercised.
 
-The repository-only policy and mutation checks are:
+`tools/ci/manage_local_network_topology.py` is the hash-bound runtime helper for
+creating the two reviewed `/30` veth links and namespace-local default-drop nftables
+rules. It accepts only a root-owned `0600` input at
+`/etc/coding-agent/network-topology.json`, writes bounded state below
+`/run/coding-agent-network-topology`, rejects non-RFC1918 or colliding subnets, and
+proves rollback returned each namespace to loopback-only state. It is reviewed but not installed or invoked by the current namespace lifecycle, so this source addition
+has not changed the Guest network.
+
+The repository-only policy, runtime-helper and mutation checks are:
 
 ```powershell
 python -B tools/ci/validate_local_network_topology_policy.py
 python -B -m unittest tools.ci.tests.test_local_network_topology_policy -v
+python -B -m unittest tools.ci.tests.test_manage_local_network_topology -v
 ```
 
 A pass protects the design boundary only. It neither makes the current loopback-only
