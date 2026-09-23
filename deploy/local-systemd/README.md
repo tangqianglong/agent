@@ -264,6 +264,36 @@ TemporaryFileSystem) and `man/systemd.service.xml` (Type=exec), in the
 
 **repository/local contract passed; live production acceptance pending**
 
+### Fail-closed first-deployment network topology policy
+
+`deploy/local-network-topology-policy.json` freezes the minimum network shape for
+the first Ubuntu Hyper-V Guest deployment before any host networking is changed.
+The existing namespace manager remains loopback-only. This source policy
+does not create veth links, routes, relays, firewall rules or live acceptance evidence.
+It requires per-role point-to-point admission with no default route, forwarding,
+NAT, ambient proxy fallback, unrestricted DNS or inter-role routing; installation-
+specific addresses must be root-owned, hash-bound, collision-checked inputs rather
+than committed defaults.
+
+The API admits only host-local public, management and TLS-pass-through operator
+relays on 8080, 8081 and 8443. The Worker admits only host-local management probing
+on 8081. Both roles require role-dedicated DNS, SQL and OTLP relays.
+Worker model traffic must use the application's explicit CONNECT proxy contract; direct
+model sockets denied, and sandboxd remains a separate mTLS/pinned-identity channel.
+Every host-veth boundary is default-drop and may allow only the reviewed role ports.
+The policy deliberately leaves runtime status pending until live allowed/denied
+traffic, TLS identities, readiness and restart recovery are exercised.
+
+The repository-only policy and mutation checks are:
+
+```powershell
+python -B tools/ci/validate_local_network_topology_policy.py
+python -B -m unittest tools.ci.tests.test_local_network_topology_policy -v
+```
+
+A pass protects the design boundary only. It neither makes the current loopback-only
+namespaces usable by the Agent nor proves DNS, SQL, model, OTLP, sandbox, ingress or
+recovery acceptance.
 ### Restart-safe network namespace lifecycle
 
 The API and Worker units refer to volatile `/run/netns/agent-api` and

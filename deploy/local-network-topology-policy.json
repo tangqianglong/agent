@@ -1,0 +1,102 @@
+{
+  "schema": "coding-agent-local-network-topology-policy/v1",
+  "policyId": "hyperv-guest-local-systemd-first-deployment",
+  "reviewedAsOf": "2026-09-23",
+  "scope": {
+    "deployment": "single-ubuntu-hyperv-guest",
+    "roles": ["api", "worker"],
+    "sourceContractOnly": true,
+    "liveProductionAcceptance": "pending"
+  },
+  "failClosedDefaults": {
+    "defaultRoute": false,
+    "ipForwarding": false,
+    "nat": false,
+    "hostNetworkFallback": false,
+    "ambientProxyFallback": false,
+    "unrestrictedDns": false,
+    "interRoleRouting": false,
+    "hostVethFirewallDefault": "drop"
+  },
+  "addressAdmission": {
+    "source": "operator-supplied-root-owned-hash-bound-input",
+    "literalAddressesCommitted": false,
+    "collisionPreflightRequired": true,
+    "mustBeDisjointFrom": [
+      "host-routes",
+      "hyperv-switch-routes",
+      "vpn-routes",
+      "docker-routes",
+      "agent-other-role-link"
+    ]
+  },
+  "roles": [
+    {
+      "id": "api",
+      "namespacePath": "/run/netns/agent-api",
+      "ingress": [
+        {"id": "public", "protocol": "tcp", "port": 8080, "source": "host-local-ingress-relay", "tls": "application-contract"},
+        {"id": "management", "protocol": "tcp", "port": 8081, "source": "host-local-health-prober", "tls": "application-contract"},
+        {"id": "operator", "protocol": "tcp", "port": 8443, "source": "host-local-tls-passthrough", "tls": "application-mtls"}
+      ],
+      "egress": [
+        {"id": "dns-udp", "protocol": "udp", "port": 53, "destination": "api-dns-relay"},
+        {"id": "dns-tcp", "protocol": "tcp", "port": 53, "destination": "api-dns-relay"},
+        {"id": "sql", "protocol": "tcp", "port": 1433, "destination": "api-sql-relay"},
+        {"id": "otlp", "protocol": "tcp", "port": 4317, "destination": "api-otlp-relay"}
+      ]
+    },
+    {
+      "id": "worker",
+      "namespacePath": "/run/netns/agent-worker",
+      "ingress": [
+        {"id": "management", "protocol": "tcp", "port": 8081, "source": "host-local-health-prober", "tls": "application-contract"}
+      ],
+      "egress": [
+        {"id": "dns-udp", "protocol": "udp", "port": 53, "destination": "worker-dns-relay"},
+        {"id": "dns-tcp", "protocol": "tcp", "port": 53, "destination": "worker-dns-relay"},
+        {"id": "sql", "protocol": "tcp", "port": 1433, "destination": "worker-sql-relay"},
+        {"id": "otlp", "protocol": "tcp", "port": 4317, "destination": "worker-otlp-relay"},
+        {"id": "model-connect-proxy", "protocol": "tcp", "port": 3128, "destination": "worker-model-connect-proxy"},
+        {"id": "sandbox-daemon", "protocol": "tcp", "port": 2376, "destination": "worker-sandboxd-mtls"}
+      ]
+    }
+  ],
+  "relayRequirements": {
+    "bindAddress": "dedicated-role-host-veth-peer-only",
+    "wildcardListenersForbidden": true,
+    "roleDedicatedIdentityRequired": true,
+    "exactPortFirewallAllowlistRequired": true,
+    "dnsHostnameAllowlistSource": "effective-role-config-without-secret-values",
+    "modelProxyMode": "explicit-connect-authority-allowlist",
+    "modelDirectSocketFallback": false,
+    "operatorTlsTermination": "application-only",
+    "sqlTlsAndIdentityValidation": "application-contract",
+    "otlpMutualTls": "application-contract",
+    "sandboxDaemonMutualTlsAndPins": "application-contract"
+  },
+  "runtimeAcceptance": {
+    "status": "pending",
+    "requiredChecks": [
+      "role-links-use-admitted-disjoint-addresses",
+      "role-route-tables-have-no-default-route",
+      "host-forwarding-and-nat-remain-disabled",
+      "host-veth-firewall-allows-only-reviewed-role-ports",
+      "unreviewed-host-ports-and-inter-role-traffic-are-denied",
+      "dns-allows-only-admitted-effective-hostnames",
+      "api-and-worker-sql-identities-connect-over-validated-tls",
+      "both-roles-export-otlp-over-distinct-mtls-identities",
+      "worker-model-call-uses-explicit-connect-proxy-and-direct-egress-is-denied",
+      "worker-sandbox-daemon-uses-mtls-and-pinned-daemon-identity",
+      "api-public-management-and-operator-ingress-use-only-reviewed-host-local-relays",
+      "worker-public-and-operator-ingress-remain-denied",
+      "restart-and-network-policy-recovery-preserve-the-same-deny-by-default-state"
+    ]
+  },
+  "interpretationConstraints": [
+    "This policy does not install links, routes, relays, firewall rules or services.",
+    "A passing source validator is not DNS, SQL, model, OTLP, sandbox, readiness or recovery evidence.",
+    "The existing loopback-only namespace lifecycle remains the runtime fail-closed baseline until a separately reviewed implementation satisfies this policy.",
+    "repository/local contract passed; live production acceptance pending"
+  ]
+}
