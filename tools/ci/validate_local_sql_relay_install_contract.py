@@ -24,7 +24,7 @@ WORKER_UNIT_RELATIVE = Path("deploy/local-systemd/coding-agent-worker.service")
 LIFECYCLE_UNIT_RELATIVE = Path("deploy/local-systemd/coding-agent-network-namespaces.service")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
 SHELL_LINT_RELATIVE = Path("tools/ci/lint_shell_scripts.sh")
-EXPECTED_INSTALLER_SHA256 = "20b7913f14cbc1b151bc3365fb0366540716b80ce391b00b57293ccb660567a6"
+EXPECTED_INSTALLER_SHA256 = "06d13c6af30b34745178d648a0f244c68fde358ce5a504b2f6aeb3ee1ffc4b16"
 MAX_SOURCE_BYTES = 131_072
 TEST_COMMAND = "python -B -m unittest tools.ci.tests.test_local_sql_relay_install_contract -v"
 INSTALL_COMMAND = (
@@ -37,6 +37,8 @@ BOUNDARY = "Installation does not start, stop, restart or enable any Agent or re
 ROLLBACK_DOCUMENTATION = (
     "A failed process-level invocation rolls back the seven admitted hard links and two role-service drop-in directories created by that invocation",
     "The SQL-relay success receipt is synchronously written while the EXIT rollback trap and private staging identity links remain active",
+    "HUP, INT and TERM are converted to a failing exit before private render staging is created and remain armed across the installation transaction",
+    "Both cleanup paths disarm EXIT/HUP/INT/TERM before render or identity-bound rollback to prevent re-entry",
     "This SQL-relay installation process-level ordering cannot recover from SIGKILL, host power loss or a kernel crash",
     'SQL-relay receipt records `"rollbackOnFailure":true`',
 )
@@ -193,6 +195,8 @@ def validate_install_contract(
         'for ((index=${#created_directory_paths[@]} - 1; index >= 0; index--)); do',
         "if (( daemon_reload_attempted == 1 && rollback_failed == 0 )); then",
         "Local SQL relay installation failed closed with incomplete automatic rollback.",
+        "  trap - EXIT HUP INT TERM",
+        "trap cleanup_render_on_exit EXIT\ntrap 'exit 1' HUP INT TERM\nrender_directory=\"$(/usr/bin/mktemp",
         "trap cleanup_on_exit EXIT",
         'create_tracked_exact_directory "${api_dropin_directory}" 755 "API SQL relay dependency drop-in directory"',
         'create_tracked_exact_directory "${worker_dropin_directory}" 755 "Worker SQL relay dependency drop-in directory"',
@@ -209,7 +213,7 @@ def validate_install_contract(
         '"schema":"coding-agent-local-sql-relay-installation/v1"',
         '"unitFileState":"static","active":false,"startStopMutation":"none","rollbackOnFailure":true',
         '"sqlConnectivity":"unverified","sqlTlsIdentity":"application-contract-pending","liveProductionAcceptance":"pending"',
-        "install_committed=1\ntrap - EXIT\ncleanup_install || true\ncleanup_render || true",
+        "install_committed=1\ntrap - EXIT HUP INT TERM\ncleanup_install || true\ncleanup_render || true",
     )
     for fragment in required_fragments:
         if fragment not in installer:
@@ -222,6 +226,8 @@ def validate_install_contract(
     if installer.count("/usr/bin/systemctl daemon-reload") != 2:
         fail("SQL relay installer must reload systemd on admission and after complete rollback")
     ordered = (
+        "trap cleanup_render_on_exit EXIT\ntrap 'exit 1' HUP INT TERM",
+        'render_directory="$(/usr/bin/mktemp',
         "trap cleanup_on_exit EXIT",
         'install_directory="$(/usr/bin/mktemp',
         'create_tracked_exact_directory "${api_dropin_directory}"',
@@ -231,11 +237,15 @@ def validate_install_contract(
         '/usr/bin/systemd-analyze --recursive-errors=yes verify',
         '/usr/bin/sha256sum --check --strict --status -- "${PROXY_MANIFEST_TARGET}"',
         'printf \'{"schema":"coding-agent-local-sql-relay-installation/v1"',
-        "install_committed=1\ntrap - EXIT\ncleanup_install || true\ncleanup_render || true",
+        "install_committed=1\ntrap - EXIT HUP INT TERM\ncleanup_install || true\ncleanup_render || true",
     )
     positions = [installer.index(fragment) for fragment in ordered]
     if positions != sorted(positions):
         fail("SQL relay installer transaction ordering drifted")
+    if (installer.count("  trap - EXIT HUP INT TERM") != 2
+            or installer.count("trap 'exit 1' HUP INT TERM") != 1
+            or installer.count("install_committed=1\ntrap - EXIT HUP INT TERM") != 1):
+        fail("SQL relay installer cancellation rollback must remain complete, single and non-reentrant")
 
     forbidden_fragments = (
         "/usr/bin/systemctl enable",

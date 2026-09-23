@@ -197,8 +197,7 @@ for entry in "${entries[@]}"; do
   (( found == 1 )) || fail "SQL relay staging directory contains an unreviewed artifact"
 done
 
-render_directory="$(/usr/bin/mktemp --directory /run/coding-agent-sql-relay-render.XXXXXX)" \
-  || fail "cannot create private SQL relay render staging"
+render_directory=""
 rendered_paths=()
 cleanup_render() {
   local rendered_path
@@ -224,11 +223,14 @@ cleanup_render() {
 }
 cleanup_render_on_exit() {
   local exit_code=$?
-  trap - EXIT
+  trap - EXIT HUP INT TERM
   cleanup_render || true
   exit "${exit_code}"
 }
 trap cleanup_render_on_exit EXIT
+trap 'exit 1' HUP INT TERM
+render_directory="$(/usr/bin/mktemp --directory /run/coding-agent-sql-relay-render.XXXXXX)" \
+  || fail "cannot create private SQL relay render staging"
 for artifact_name in "${ARTIFACT_NAMES[@]}"; do
   rendered_path="${render_directory}/${artifact_name}"
   rendered_paths+=("${rendered_path}")
@@ -412,7 +414,7 @@ cleanup_on_exit() {
   local exit_code=$?
   local rollback_failed=0
   local index
-  trap - EXIT
+  trap - EXIT HUP INT TERM
 
   if (( exit_code != 0 && install_committed == 0 )); then
     for ((index=${#admitted_hard_link_targets[@]} - 1; index >= 0; index--)); do
@@ -545,6 +547,6 @@ printf '{"schema":"coding-agent-local-sql-relay-installation/v1","status":"insta
   "$(sha256_file "${UNIT_DIRECTORY}/coding-agent-worker-sql-relay.service")" \
   "$(sha256_file "${PROXY_MANIFEST_TARGET}")"
 install_committed=1
-trap - EXIT
+trap - EXIT HUP INT TERM
 cleanup_install || true
 cleanup_render || true

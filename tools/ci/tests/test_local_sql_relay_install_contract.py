@@ -146,6 +146,36 @@ class LocalSqlRelayInstallContractTests(unittest.TestCase):
         self.assertLess(trap_disable, install_cleanup)
         self.assertLess(install_cleanup, render_cleanup)
 
+    def test_cancellation_signals_keep_render_and_install_rollback_armed_through_receipt(self) -> None:
+        text = self.installer.decode("utf-8", errors="strict")
+        render_disarm = "  trap - EXIT HUP INT TERM"
+        render_exit_trap = "trap cleanup_render_on_exit EXIT"
+        signal_trap = "trap 'exit 1' HUP INT TERM"
+        first_render_mutation = 'render_directory="$(/usr/bin/mktemp'
+        install_exit_trap = "trap cleanup_on_exit EXIT"
+        first_install_mutation = 'install_directory="$(/usr/bin/mktemp'
+        receipt = 'printf \'{"schema":"coding-agent-local-sql-relay-installation/v1"'
+        commit_and_disarm = "install_committed=1\ntrap - EXIT HUP INT TERM"
+
+        self.assertEqual(2, text.count(render_disarm))
+        self.assertEqual(1, text.count(signal_trap))
+        self.assertEqual(1, text.count(commit_and_disarm))
+
+        render_exit_position = text.index(render_exit_trap)
+        signal_position = text.index(signal_trap)
+        render_mutation_position = text.index(first_render_mutation)
+        install_exit_position = text.index(install_exit_trap)
+        install_mutation_position = text.index(first_install_mutation)
+        receipt_position = text.index(receipt)
+        commit_position = text.index(commit_and_disarm)
+
+        self.assertLess(render_exit_position, signal_position)
+        self.assertLess(signal_position, render_mutation_position)
+        self.assertLess(render_mutation_position, install_exit_position)
+        self.assertLess(install_exit_position, install_mutation_position)
+        self.assertLess(install_mutation_position, receipt_position)
+        self.assertLess(receipt_position, commit_position)
+
     def test_identity_bound_hard_link_and_directory_rollback_execute_on_temp_paths(self) -> None:
         bash = shutil.which("bash")
         if bash is None and os.name == "nt":

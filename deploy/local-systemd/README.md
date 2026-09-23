@@ -408,9 +408,12 @@ systemd only after complete removal. Drift, a non-empty directory, removal failu
 or rollback reload failure fails closed, emits no receipt and preserves the
 remainder. The SQL-relay success receipt is synchronously written while the EXIT
 rollback trap and private staging identity links remain active; a stdout write
-failure triggers rollback even though partial bytes may escape. This SQL-relay
-installation process-level ordering cannot recover from SIGKILL, host power loss or
-a kernel crash. A successfully published SQL-relay receipt records
+failure triggers rollback even though partial bytes may escape. HUP, INT and TERM
+are converted to a failing exit before private render staging is created and remain
+armed across the installation transaction. Both cleanup paths disarm
+EXIT/HUP/INT/TERM before render or identity-bound rollback to prevent re-entry. This
+SQL-relay installation process-level ordering cannot recover from SIGKILL, host
+power loss or a kernel crash. A successfully published SQL-relay receipt records
 `"rollbackOnFailure":true`; an incomplete run requires exact inspection.
 
 This installation proves only immutable admission and systemd dependency/syntax
