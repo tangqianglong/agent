@@ -34,6 +34,8 @@ internal static class TrajectoryExporter
         var initialSnapshot = await source.LoadJobAsync(jobId, cancellationToken)
             ?? throw new TrajectorySourceException("The requested job was not found.");
         var initialJob = initialSnapshot.Job;
+        var initialJobSummary = CreateJobSummary(initialJob);
+        var initialSnapshotMalformed = HasMalformedJob(initialJob);
         var expectedLastSequence = Math.Max(0, initialJob.LastEventSequence);
         var events = new List<SanitizedTrajectoryEvent>(Math.Min(maxEvents, 4096));
         long afterSequence = 0;
@@ -45,7 +47,7 @@ internal static class TrajectoryExporter
         var nonAdvancingPages = 0;
         var truncated = false;
         var sourceChangedDuringExport = initialJob.LastEventSequence < 0;
-        var malformedSource = initialJob.Request is null || HasMalformedResult(initialJob.Result);
+        var malformedSource = initialSnapshotMalformed;
         long? previousElapsedMilliseconds = null;
 
         while (true)
@@ -143,10 +145,9 @@ internal static class TrajectoryExporter
         var finalSnapshot = await source.LoadJobAsync(jobId, cancellationToken);
         if (finalSnapshot is null ||
             finalSnapshot.Job.LastEventSequence != initialJob.LastEventSequence ||
-            finalSnapshot.Job.Status != initialJob.Status ||
-            finalSnapshot.Job.RunStatus != initialJob.RunStatus ||
-            finalSnapshot.Job.Attempt != initialJob.Attempt ||
-            finalSnapshot.Job.CompletedAt != initialJob.CompletedAt)
+            finalSnapshot.Job.CreatedAt != initialJob.CreatedAt ||
+            HasMalformedJob(finalSnapshot.Job) != initialSnapshotMalformed ||
+            CreateJobSummary(finalSnapshot.Job) != initialJobSummary)
         {
             sourceChangedDuringExport = true;
         }
@@ -260,6 +261,9 @@ internal static class TrajectoryExporter
                 result.FailedTests,
                 result.SkippedTests);
 
+
+    private static bool HasMalformedJob(AgentRunJob job) =>
+        job.Request is null || HasMalformedResult(job.Result);
 
     private static bool HasMalformedResult(AgentRunResult? result) =>
         result is not null &&

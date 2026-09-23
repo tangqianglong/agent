@@ -192,6 +192,53 @@ public sealed class TrajectoryExportCommandTests
         Assert.False(integrity.GetProperty("isClean").GetBoolean());
     }
 
+    [Theory]
+    [InlineData("request")]
+    [InlineData("result")]
+    [InlineData("validation")]
+    [InlineData("createdAt")]
+    [InlineData("malformed")]
+    public async Task AcceptanceRelevantSnapshotDrift_IsReportedAsConcurrentSourceChange(string drift)
+    {
+        var jobId = Guid.NewGuid();
+        var runId = Guid.NewGuid();
+        var conversationId = Guid.NewGuid();
+        AgentJobEvent[] events = [CreateEvent(jobId, 1, "job.completed", "done")];
+        var initial = CreateSnapshot(jobId, runId, conversationId, events);
+        var final = CreateSnapshot(jobId, runId, conversationId, events);
+        switch (drift)
+        {
+            case "request":
+                final.Job.Request.CommitChanges = !initial.Job.Request.CommitChanges;
+                break;
+            case "result":
+                final.Job.Result!.LlmCalls++;
+                break;
+            case "validation":
+                final.Job.Result!.Validation.Test!.Status = CommandExecutionStatus.Failed;
+                break;
+            case "createdAt":
+                final.Job.CreatedAt = initial.Job.CreatedAt.AddSeconds(1);
+                break;
+            case "malformed":
+                final.Job.Result!.Changes = null!;
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(drift));
+        }
+
+        await using var source = new SequencedTrajectoryExportSource(initial, final);
+        var report = await TrajectoryExporter.ExportAsync(
+            source,
+            jobId,
+            pageSize: 1,
+            maxEvents: 10,
+            CancellationToken.None);
+
+        Assert.True(report.Integrity.SourceChangedDuringExport);
+        Assert.False(report.Integrity.IsClean);
+    }
+
     [Fact]
     public async Task FileProvider_RejectsOutputInsideJobStore()
     {
@@ -435,6 +482,51 @@ public sealed class TrajectoryExportCommandTests
         var store = new FileAgentJobStore(path, NullLogger<FileAgentJobStore>.Instance);
         await store.InitializeAsync(CancellationToken.None);
         await store.SaveAsync(snapshot, CancellationToken.None);
+    }
+
+    private sealed class SequencedTrajectoryExportSource(
+        AgentJobSnapshot initialSnapshot,
+        AgentJobSnapshot finalSnapshot) : ITrajectoryExportSource
+    {
+        private int _jobLoads;
+
+        public string ProviderName => "Test";
+
+        public IReadOnlyList<string> Limitations { get; } = [];
+
+        public Task InitializeAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return Task.CompletedTask;
+        }
+
+        public Task<AgentJobSnapshot?> LoadJobAsync(Guid jobId, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Assert.Equal(initialSnapshot.Job.JobId, jobId);
+            var snapshot = Interlocked.Increment(ref _jobLoads) == 1
+                ? initialSnapshot
+                : finalSnapshot;
+            return Task.FromResult<AgentJobSnapshot?>(snapshot);
+        }
+
+        public Task<IReadOnlyList<AgentJobEvent>> LoadEventPageAsync(
+            Guid jobId,
+            long afterSequence,
+            int maxCount,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Assert.Equal(initialSnapshot.Job.JobId, jobId);
+            IReadOnlyList<AgentJobEvent> page = initialSnapshot.Events
+                .Where(jobEvent => jobEvent.Sequence > afterSequence)
+                .OrderBy(jobEvent => jobEvent.Sequence)
+                .Take(maxCount)
+                .ToArray();
+            return Task.FromResult(page);
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
     private sealed class TemporaryDirectory : IDisposable
