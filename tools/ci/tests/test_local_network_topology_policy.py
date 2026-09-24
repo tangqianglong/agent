@@ -182,6 +182,7 @@ class LocalNetworkTopologyPolicyTests(unittest.TestCase):
             manager.replace("      run_topology verify\n      run_topology remove", "      run_topology remove\n      run_topology verify", 1),
             manager.replace("  run_topology apply", "  run_topology apply || true", 1),
             manager.replace("  trap 'exit 1' HUP INT TERM", "  trap 'exit 1' INT TERM", 1),
+            manager.replace("  trap '' HUP INT TERM", "  : # signal commit barrier removed", 1),
             manager.replace("  trap - EXIT HUP INT TERM", "  trap - EXIT INT TERM", 1),
             manager.replace(',"rollbackOnFailure":true', "", 1),
             manager.replace(

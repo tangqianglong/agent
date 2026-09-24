@@ -90,6 +90,7 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
             (b'      run_topology verify\n      run_topology remove', b'      run_topology remove\n      run_topology verify'),
             (b'  run_topology apply', b'  run_topology apply || true'),
             (b"  trap 'exit 1' HUP INT TERM", b"  trap 'exit 1' INT TERM"),
+            (b"  trap '' HUP INT TERM", b"  : # signal commit barrier removed"),
             (b"  trap - EXIT HUP INT TERM", b"  trap - EXIT INT TERM"),
             (b'"rollbackOnFailure":true', b'"rollbackOnFailure":false'),
             (b'"egressConfigured":false', b'"egressConfigured":true'),
@@ -118,22 +119,33 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
         with self.subTest(boundary="publication-order"):
             self.assertLess(receipt, trap_disable)
 
-    def test_manager_cancellation_signals_cover_hup_through_started_receipt(self) -> None:
+    def test_manager_cancellation_commit_barrier_prevents_post_receipt_rollback(self) -> None:
         text = self.manager.decode("utf-8")
         exit_trap = "  trap cleanup_created_on_exit EXIT"
         signal_trap = "  trap 'exit 1' HUP INT TERM"
+        commit_barrier = "  trap '' HUP INT TERM"
         cleanup_disarm = "  trap - EXIT HUP INT TERM"
+        apply = text.index("  run_topology apply")
+        verify = text.index("  run_topology verify", apply)
         receipt = text.index(
             'printf \'{"schema":"coding-agent-local-network-namespace-lifecycle/v1",'
-            '"status":"started-isolated-filtered"'
+            '"status":"started-isolated-filtered"',
+            verify,
         )
 
         self.assertEqual(1, text.count(exit_trap))
         self.assertEqual(1, text.count(signal_trap))
+        self.assertEqual(1, text.count(commit_barrier))
         self.assertEqual(2, text.count(cleanup_disarm))
-        self.assertLess(text.index(exit_trap), text.index(signal_trap))
-        self.assertLess(text.index(signal_trap), receipt)
-        self.assertLess(receipt, text.rindex(cleanup_disarm))
+        cleanup_disarm_index = text.index(cleanup_disarm)
+        exit_trap_index = text.index(exit_trap)
+        signal_trap_index = text.index(signal_trap, exit_trap_index)
+        commit_barrier_index = text.index(commit_barrier, verify)
+        success_disarm_index = text.index(cleanup_disarm, receipt)
+        self.assertLess(
+            (cleanup_disarm_index, exit_trap_index, signal_trap_index, apply, verify, commit_barrier_index, receipt),
+            (exit_trap_index, signal_trap_index, apply, verify, commit_barrier_index, receipt, success_disarm_index),
+        )
 
     def test_rejects_topology_manager_hash_or_fail_closed_drift(self) -> None:
         mutations = (

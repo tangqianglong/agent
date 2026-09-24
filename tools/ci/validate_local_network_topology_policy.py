@@ -246,7 +246,7 @@ def validate(root: Path) -> None:
         'require_topology_manager\nrequire_input_manifest',
         '  run_topology verify-absent\n  if [[ ! -e "${NETNS_ROOT}" && ! -L "${NETNS_ROOT}" ]]; then',
         "  trap cleanup_created_on_exit EXIT\n  trap 'exit 1' HUP INT TERM",
-        '  run_topology apply\n  run_topology verify\n' + started_receipt + '\n  trap - EXIT HUP INT TERM',
+        "  run_topology apply\n  run_topology verify\n  trap '' HUP INT TERM\n" + started_receipt + '\n  trap - EXIT HUP INT TERM',
         '      run_topology verify\n      run_topology remove\n    else\n      run_topology verify-absent',
         started_receipt,
         stopped_receipt,
@@ -255,12 +255,14 @@ def validate(root: Path) -> None:
     cleanup_disarm = manager.index("  trap - EXIT HUP INT TERM")
     exit_trap = manager.index("  trap cleanup_created_on_exit EXIT")
     signal_trap = manager.index("  trap 'exit 1' HUP INT TERM", exit_trap)
-    receipt = manager.index(started_receipt, signal_trap)
+    commit_barrier = manager.index("  trap '' HUP INT TERM", signal_trap)
+    receipt = manager.index(started_receipt, commit_barrier)
     success_disarm = manager.index("  trap - EXIT HUP INT TERM", receipt)
-    if not cleanup_disarm < exit_trap < signal_trap < receipt < success_disarm:
+    if not cleanup_disarm < exit_trap < signal_trap < commit_barrier < receipt < success_disarm:
         raise ContractError("network namespace topology binding cancellation ordering differs")
     if (manager.count("  trap cleanup_created_on_exit EXIT") != 1
             or manager.count("  trap 'exit 1' HUP INT TERM") != 1
+            or manager.count("  trap '' HUP INT TERM") != 1
             or manager.count("  trap - EXIT HUP INT TERM") != 2):
         raise ContractError("network namespace topology binding cancellation signal inventory differs")
 

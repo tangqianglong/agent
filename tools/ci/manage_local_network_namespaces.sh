@@ -227,6 +227,7 @@ start_namespaces() {
     || fail "network namespace identities are not isolated"
   run_topology apply
   run_topology verify
+  trap '' HUP INT TERM
   printf '{"schema":"coding-agent-local-network-namespace-lifecycle/v1","status":"started-isolated-filtered","apiNamespace":"agent-api","workerNamespace":"agent-worker","roleLinks":2,"defaultRoutes":0,"networkPolicyConfigured":true,"relayConfigured":false,"egressConfigured":false,"rollbackOnFailure":true,"liveProductionAcceptance":"pending"}\n'
   trap - EXIT HUP INT TERM
 }
