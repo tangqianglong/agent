@@ -26,9 +26,9 @@ EXPECTED_MANAGER_SHA256 = "69a1a138c0cb8efe50d186bda000b60d69c12ca822fd3f2276193
 EXPECTED_TOPOLOGY_MANAGER_SHA256 = "d10f35d155dfe14c4cc056774cc64572962959f4086afb6c2ab3b707229b0d37"
 EXPECTED_SERVICE_SHA256 = "e5c176dcd3eae8cff905cefe01d961a2836254aab382fadbdb211b515343737b"
 EXPECTED_INSTALLER_SHA256 = "239627dc4be12499da9049cffff8a536d32bc8c7fcb67873a5a50cbc87ef2776"
-EXPECTED_RUNTIME_VERIFIER_SHA256 = "c423cb6629921a54e9d898d45963d5d9cfbcb9e01625ced02591c3bfe8eafc62"
+EXPECTED_RUNTIME_VERIFIER_SHA256 = "c7595b735aa5e70cb5ce6a563bfda72f70d0a0f08ba4ef47664f8d8aec1bd366"
 EXPECTED_TRAFFIC_VALIDATOR_SHA256 = "855517fa2ca8e29267171496eb82713115305c513b36e35d886db3228e1142b3"
-EXPECTED_RUNTIME_CYCLE_SHA256 = "8d990a4ed1d644176b2c8b5b50940fbd5fa0286b2ad15b541411706caa68f0ab"
+EXPECTED_RUNTIME_CYCLE_SHA256 = "96e5e13779856312815a641859ff68a3fcec8ff01b9cf03968148b86a5946616"
 
 
 class ContractError(ValueError):
@@ -360,6 +360,17 @@ def validate_runtime_verifier(raw: bytes) -> None:
         'require_unit_state coding-agent-network-namespaces.service inactive dead',
         'systemctl_value coding-agent-network-namespaces.service WantedBy',
         'systemctl_value coding-agent-network-namespaces.service RequiredBy',
+        'found_api_sql_relay_required_by=0',
+        'found_worker_sql_relay_required_by=0',
+        'coding-agent-api-sql-relay.socket) ((found_api_sql_relay_required_by += 1)) ;;',
+        'coding-agent-worker-sql-relay.socket) ((found_worker_sql_relay_required_by += 1)) ;;',
+        'if [[ ${#required_by_units[@]} == 2',
+        '${found_api_sql_relay_required_by} == 0',
+        '${found_worker_sql_relay_required_by} == 0',
+        'elif [[ ${#required_by_units[@]} == 4',
+        '${found_api_sql_relay_required_by} == 1',
+        '${found_worker_sql_relay_required_by} == 1',
+        'fail "lifecycle RequiredBy relationships differ from the admitted pre-relay or relay-bound sets"',
         'systemctl_value coding-agent-network-namespaces.service UpheldBy',
         'require_unit_state "${VALIDATION_ANCHOR}" active exited',
         'systemctl_value "${VALIDATION_ANCHOR}" Transient',
@@ -369,6 +380,12 @@ def validate_runtime_verifier(raw: bytes) -> None:
         '"validationAnchor":"transient-upholds"',
         '"validationAnchorAbsent":true',
     ))
+    if (text.count('coding-agent-api-sql-relay.socket) ((found_api_sql_relay_required_by += 1)) ;;') != 1
+            or text.count('coding-agent-worker-sql-relay.socket) ((found_worker_sql_relay_required_by += 1)) ;;') != 1
+            or text.count('*) fail "lifecycle unit has an unreviewed RequiredBy relationship" ;;') != 1
+            or text.count('[[ ${#required_by_units[@]} == 2') != 1
+            or text.count('elif [[ ${#required_by_units[@]} == 4') != 1):
+        raise ContractError("network namespace runtime verifier lost its exact RequiredBy phase sets")
     if (text.count('"serviceMutation":"none"') != 2
             or text.count('"liveProductionAcceptance":"pending"') != 2
             or text.count('"lifecycleUnitFileState":"enabled"') != 2

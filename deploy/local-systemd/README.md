@@ -467,7 +467,11 @@ root-only SHA-256 manifest, uses no-replacement file links, adds only the two
 requires all three services to remain inactive while the API and Worker remain
 disabled. Those exact `.requires` links make systemd report the lifecycle as
 `UnitFileState=enabled`; the installer separately requires an empty `WantedBy` and
-exactly the API/Worker pair in `RequiredBy`, so no boot target is admitted. A
+exactly the API/Worker pair in `RequiredBy`, so no boot target is admitted. The later
+reviewed SQL-relay installation adds only the two role-dedicated relay sockets to that
+reverse dependency set. Runtime verification therefore admits exactly either the
+pre-relay API/Worker pair or the relay-bound four-member set; a partial relay set,
+duplicate or fifth member fails closed. A
 failed process-level invocation rolls back only hard links, dependency symlinks and
 directories created by that invocation: hard links must still share the private
 staging inode, symlinks must retain the recorded link inode and exact relative target,

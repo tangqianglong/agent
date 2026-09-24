@@ -364,6 +364,22 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
             self.assertTrue(drift.is_symlink())
             self.assertEqual("unknown-target", os.readlink(drift))
 
+    def test_runtime_verifier_required_by_contract_is_exact_for_both_installation_phases(self) -> None:
+        text = self.runtime_verifier.decode("utf-8", errors="strict")
+        for fragment in (
+            'coding-agent-api-sql-relay.socket) ((found_api_sql_relay_required_by += 1)) ;;',
+            'coding-agent-worker-sql-relay.socket) ((found_worker_sql_relay_required_by += 1)) ;;',
+            '*) fail "lifecycle unit has an unreviewed RequiredBy relationship" ;;',
+            '[[ ${#required_by_units[@]} == 2',
+            '${found_api_sql_relay_required_by} == 0',
+            '${found_worker_sql_relay_required_by} == 0',
+            '[[ ${#required_by_units[@]} == 4',
+            '${found_api_sql_relay_required_by} == 1',
+            '${found_worker_sql_relay_required_by} == 1',
+            'lifecycle RequiredBy relationships differ from the admitted pre-relay or relay-bound sets',
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, text)
     def test_rejects_runtime_verifier_topology_mutation_or_false_acceptance(self) -> None:
         mutations = (
             (b'/usr/sbin/ip netns pids "${name}"', b'/usr/bin/true'),

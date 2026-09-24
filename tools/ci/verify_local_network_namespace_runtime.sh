@@ -199,16 +199,29 @@ require_installed_file "${LIFECYCLE_UNIT}" 644 "${EXPECTED_SERVICE_SHA256}" "net
 required_by="$(systemctl_value coding-agent-network-namespaces.service RequiredBy)"
 found_api_required_by=0
 found_worker_required_by=0
+found_api_sql_relay_required_by=0
+found_worker_sql_relay_required_by=0
 read -r -a required_by_units <<< "${required_by}"
 for required_by_unit in "${required_by_units[@]}"; do
   case "${required_by_unit}" in
     coding-agent-api.service) ((found_api_required_by += 1)) ;;
     coding-agent-worker.service) ((found_worker_required_by += 1)) ;;
+    coding-agent-api-sql-relay.socket) ((found_api_sql_relay_required_by += 1)) ;;
+    coding-agent-worker-sql-relay.socket) ((found_worker_sql_relay_required_by += 1)) ;;
     *) fail "lifecycle unit has an unreviewed RequiredBy relationship" ;;
   esac
 done
-[[ ${#required_by_units[@]} == 2 && ${found_api_required_by} == 1 && ${found_worker_required_by} == 1 ]] \
-  || fail "lifecycle RequiredBy relationships differ from the admitted role pair"
+if [[ ${#required_by_units[@]} == 2 \
+   && ${found_api_required_by} == 1 && ${found_worker_required_by} == 1 \
+   && ${found_api_sql_relay_required_by} == 0 && ${found_worker_sql_relay_required_by} == 0 ]]; then
+  : # Exact pre-relay first-install state.
+elif [[ ${#required_by_units[@]} == 4 \
+     && ${found_api_required_by} == 1 && ${found_worker_required_by} == 1 \
+     && ${found_api_sql_relay_required_by} == 1 && ${found_worker_sql_relay_required_by} == 1 ]]; then
+  : # Exact relay-bound state after the reviewed role relay installation.
+else
+  fail "lifecycle RequiredBy relationships differ from the admitted pre-relay or relay-bound sets"
+fi
 upheld_by="$(systemctl_value coding-agent-network-namespaces.service UpheldBy)"
 if [[ ${EXPECT_VALIDATION_ANCHOR} == 1 ]]; then
   [[ "${upheld_by}" == "${VALIDATION_ANCHOR}" ]] \
