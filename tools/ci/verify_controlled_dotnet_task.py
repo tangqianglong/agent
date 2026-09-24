@@ -27,6 +27,7 @@ MAX_TRAJECTORY_BYTES = 4 * 1024 * 1024
 MAX_TRAJECTORY_AGE = timedelta(hours=24)
 MAX_FUTURE_CLOCK_SKEW = timedelta(minutes=5)
 VERIFICATION_FAILURE_EXIT_CODE = 3
+INT32_MAX = 2_147_483_647
 EXPORTER_UTC_TIMESTAMP_PATTERN = re.compile(
     r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?\+00:00",
     flags=re.ASCII,
@@ -125,8 +126,15 @@ def _string(value: Any, name: str, exact: str | None = None) -> str:
     return value
 
 
-def _nullable_integer(value: Any, name: str) -> int | None:
-    return None if value is None else _integer(value, name)
+def _int32(value: Any, name: str, minimum: int = 0) -> int:
+    result = _integer(value, name, minimum)
+    if result > INT32_MAX:
+        _fail(f"{name} must fit a signed 32-bit integer")
+    return result
+
+
+def _nullable_int32(value: Any, name: str) -> int | None:
+    return None if value is None else _int32(value, name)
 
 
 def _is_reparse(st: os.stat_result) -> bool:
@@ -253,10 +261,10 @@ def _timestamp(value: Any) -> datetime:
 def _command(value: Any, name: str, require_tests: bool) -> dict[str, Any]:
     command = _object(value, name, COMMAND_KEYS)
     _string(command["status"], f"{name}.status", "Succeeded")
-    if _nullable_integer(command["exitCode"], f"{name}.exitCode") != 0:
+    if _nullable_int32(command["exitCode"], f"{name}.exitCode") != 0:
         _fail(f"{name}.exitCode must be 0")
     _integer(command["durationMilliseconds"], f"{name}.durationMilliseconds")
-    counts = [_nullable_integer(command[field], f"{name}.{field}") for field in ("totalTests", "passedTests", "failedTests", "skippedTests")]
+    counts = [_nullable_int32(command[field], f"{name}.{field}") for field in ("totalTests", "passedTests", "failedTests", "skippedTests")]
     if require_tests:
         if any(item is None for item in counts):
             _fail(f"{name} must include all test counts")
@@ -286,7 +294,7 @@ def _events(value: Any) -> list[dict[str, Any]]:
         if _string(event["category"], f"events[{index-1}].category") not in CATEGORIES:
             _fail(f"events[{index-1}].category is unknown")
         if event["attempt"] is not None:
-            _integer(event["attempt"], f"events[{index-1}].attempt", 1)
+            _int32(event["attempt"], f"events[{index-1}].attempt", 1)
         if event["approved"] is not None:
             _boolean(event["approved"], f"events[{index-1}].approved")
         result.append(event)
@@ -295,15 +303,19 @@ def _events(value: Any) -> list[dict[str, Any]]:
 
 def _integrity(value: Any, count: int) -> None:
     integrity = _object(value, "integrity", INTEGRITY_KEYS)
-    for field in ("missingSequences", "duplicateOrOutOfOrderEvents", "jobIdMismatches", "timestampRegressions", "oversizedPages", "nonAdvancingPages"):
-        if _integer(integrity[field], f"integrity.{field}") != 0:
+    if _integer(integrity["missingSequences"], "integrity.missingSequences") != 0:
+        _fail("integrity.missingSequences must be zero")
+    for field in ("duplicateOrOutOfOrderEvents", "jobIdMismatches", "timestampRegressions", "oversizedPages", "nonAdvancingPages"):
+        if _int32(integrity[field], f"integrity.{field}") != 0:
             _fail(f"integrity.{field} must be zero")
     for field in ("lastSequenceMismatch", "sourceChangedDuringExport", "nonTerminalSource", "insufficientSample", "malformedSource", "truncated"):
         _boolean(integrity[field], f"integrity.{field}", False)
     _boolean(integrity["isClean"], "integrity.isClean", True)
-    for field in ("expectedLastSequence", "observedLastSequence", "eventsExported"):
+    for field in ("expectedLastSequence", "observedLastSequence"):
         if _integer(integrity[field], f"integrity.{field}", 1) != count:
             _fail("integrity sequence/count fields must equal the exported event count")
+    if _int32(integrity["eventsExported"], "integrity.eventsExported", 1) != count:
+        _fail("integrity sequence/count fields must equal the exported event count")
 
 
 def _next(
@@ -385,7 +397,7 @@ def verify_trajectory_file(path_value: str) -> VerificationSummary:
     job = _object(document["job"], "job", JOB_KEYS)
     _string(job["status"], "job.status", "Succeeded")
     _string(job["runStatus"], "job.runStatus", "Succeeded")
-    _integer(job["attempt"], "job.attempt", 1)
+    _int32(job["attempt"], "job.attempt", 1)
     _boolean(job["cancellationRequested"], "job.cancellationRequested", False)
     _boolean(job["isTerminal"], "job.isTerminal", True)
     _integer(job["durationMilliseconds"], "job.durationMilliseconds", 1)
@@ -395,12 +407,12 @@ def verify_trajectory_file(path_value: str) -> VerificationSummary:
 
     result = _object(job["result"], "job.result", RESULT_KEYS)
     _string(result["status"], "job.result.status", "Succeeded")
-    _integer(result["llmCalls"], "job.result.llmCalls", 1)
-    _integer(result["reviewIterations"], "job.result.reviewIterations", 2)
-    repairs = _integer(result["buildFixIterations"], "job.result.buildFixIterations", 1)
-    _integer(result["changeCount"], "job.result.changeCount", 1)
-    _integer(result["reviewCount"], "job.result.reviewCount", 2)
-    _integer(result["patchSelectionCount"], "job.result.patchSelectionCount")
+    _int32(result["llmCalls"], "job.result.llmCalls", 1)
+    _int32(result["reviewIterations"], "job.result.reviewIterations", 2)
+    repairs = _int32(result["buildFixIterations"], "job.result.buildFixIterations", 1)
+    _int32(result["changeCount"], "job.result.changeCount", 1)
+    _int32(result["reviewCount"], "job.result.reviewCount", 2)
+    _int32(result["patchSelectionCount"], "job.result.patchSelectionCount")
     _boolean(result["hasCommit"], "job.result.hasCommit", True)
     _boolean(result["hasFailureReason"], "job.result.hasFailureReason", False)
 
@@ -410,10 +422,10 @@ def verify_trajectory_file(path_value: str) -> VerificationSummary:
         _command(validation["restore"], "job.result.validation.restore", False)
     _command(validation["build"], "job.result.validation.build", False)
     test = _command(validation["test"], "job.result.validation.test", True)
-    gate_count = _integer(validation["qualityGateCount"], "job.result.validation.qualityGateCount", 1)
-    successful = _integer(validation["successfulQualityGates"], "job.result.validation.successfulQualityGates", 1)
-    failed = _integer(validation["failedQualityGates"], "job.result.validation.failedQualityGates")
-    other = _integer(validation["otherQualityGates"], "job.result.validation.otherQualityGates")
+    gate_count = _int32(validation["qualityGateCount"], "job.result.validation.qualityGateCount", 1)
+    successful = _int32(validation["successfulQualityGates"], "job.result.validation.successfulQualityGates", 1)
+    failed = _int32(validation["failedQualityGates"], "job.result.validation.failedQualityGates")
+    other = _int32(validation["otherQualityGates"], "job.result.validation.otherQualityGates")
     if failed != 0 or other != 0 or successful != gate_count:
         _fail("all quality gates must have succeeded")
 

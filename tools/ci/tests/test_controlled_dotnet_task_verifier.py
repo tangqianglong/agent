@@ -224,6 +224,46 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
                 with mock.patch.object(MODULE, "_utc_now", return_value=observed_at):
                     self.verify(document)
 
+    def test_rejects_numeric_values_outside_dotnet_exporter_field_widths(self) -> None:
+        too_large = 2_147_483_648
+
+        def oversized_test_counts(document: dict[str, object]) -> None:
+            document["job"]["result"]["validation"]["test"].update(
+                totalTests=too_large,
+                passedTests=too_large,
+            )
+
+        def oversized_quality_gate_counts(document: dict[str, object]) -> None:
+            document["job"]["result"]["validation"].update(
+                qualityGateCount=too_large,
+                successfulQualityGates=too_large,
+            )
+
+        cases = {
+            "job-attempt": lambda d: d["job"].update(attempt=too_large),
+            "event-attempt": lambda d: d["events"][0].update(attempt=too_large),
+            "result-count": lambda d: d["job"]["result"].update(llmCalls=too_large),
+            "test-counts": oversized_test_counts,
+            "quality-gate-counts": oversized_quality_gate_counts,
+        }
+        for name, mutate in cases.items():
+            with self.subTest(name=name):
+                document = valid_document()
+                mutate(document)
+                with self.assertRaisesRegex(MODULE.VerificationError, "must fit a signed 32-bit integer"):
+                    self.verify(document)
+
+    def test_accepts_dotnet_int64_duration_fields_above_int32(self) -> None:
+        document = valid_document()
+        above_int32 = 2_147_483_648
+        document["job"]["durationMilliseconds"] = above_int32
+        validation = document["job"]["result"]["validation"]
+        for command_name in ("restore", "build", "test"):
+            validation[command_name]["durationMilliseconds"] = above_int32
+        for index, event_value in enumerate(document["events"]):
+            event_value["elapsedMilliseconds"] = above_int32 + index
+        self.verify(document)
+
     def test_optional_restore_may_be_absent_but_build_and_test_are_required(self) -> None:
         document = valid_document()
         document["job"]["result"]["validation"]["restore"] = None
