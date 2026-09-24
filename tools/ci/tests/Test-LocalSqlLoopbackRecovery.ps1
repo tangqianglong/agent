@@ -177,6 +177,13 @@ Add-Case 'execute-recovers-an-exact-stopped-baseline-with-one-start-and-no-resta
     Assert-Equal 'coding-agent-local-sql-service-start-receipt/v1' $r.startReceipt.schema 'start receipt';Assert-Equal $null $r.restartReceipt 'no restart receipt'
     Assert-Equal 'attempted-via-injected-control-api' $r.serviceStart 'start projection';Assert-Equal 'none' $r.serviceRestart 'restart projection';Assert-Equal $false $r.manualRecoveryRequired 'no manual recovery'
 }
+Add-Case 'control-receipt-process-identity-must-match-final-observation' {
+    Reset-Fake;$script:observations=@((New-DriftRawObservation),(New-BaselineRawObservation -ProcessId 6262));$script:restartReceipt.currentProcessId=[uint32]7007;$r=Invoke-FakeExecute
+    Assert-Contains 'recovery-entry-contract-or-execution-error' $r.blockers 'restart identity blocker';Assert-True ($r.errorMessage-cmatch 'process identity') 'restart identity error';Assert-Equal 1 $script:restartCalls 'one restart';Assert-Equal $true $r.manualRecoveryRequired 'restart mismatch manual recovery'
+
+    Reset-Fake;$script:observations=@((New-StoppedRawObservation),(New-BaselineRawObservation -ProcessId 6262));$script:rollbackResult=New-ValidRollbackResult -State 'already-exact';$script:startReceipt.currentProcessId=[uint32]7007;$r=Invoke-FakeExecute
+    Assert-Contains 'recovery-entry-contract-or-execution-error' $r.blockers 'start identity blocker';Assert-True ($r.errorMessage-cmatch 'process identity') 'start identity error';Assert-Equal 1 $script:startCalls 'one start';Assert-Equal $true $r.manualRecoveryRequired 'start mismatch manual recovery'
+}
 Add-Case 'invalid-control-api-stops-before-rollback' {
     Reset-Fake;$script:observations=@(New-DriftRawObservation)
     $badFactory={$script:controlFactoryCalls++;return @{}}

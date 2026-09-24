@@ -269,20 +269,24 @@ function Invoke-LocalSqlLoopbackRecoveryCore {
         }
         $result.mutation=[string]$rollback.mutation;$result.wmiMutation=[string]$rollback.wmiMutation
 
+        [uint32]$expectedRecoveredProcessId=0
         if ([string]$initialService.state -ceq 'Stopped') {
             $start=& $controlApi.StartSqlService 1
             Assert-LocalSqlLoopbackRecoveryStartReceipt -Receipt $start
+            $expectedRecoveredProcessId=[uint32]$start.currentProcessId
             $result.startReceipt=$start;$result.serviceStart='attempted-via-injected-control-api'
         }
         else {
             $restart=& $controlApi.RestartSqlService 1
             Assert-LocalSqlLoopbackTransitionRestartReceipt -Receipt $restart -ExpectedAttempt 1 `
                 -ExpectedPreviousProcessId ([Nullable[uint32]]([uint32]$initialService.processId))
+            $expectedRecoveredProcessId=[uint32]$restart.currentProcessId
             $result.restartReceipt=$restart;$result.serviceRestart='attempted-via-injected-control-api'
         }
 
         $recovered=ConvertTo-LocalSqlLoopbackTransitionObservation -Observation (& $ConfigurationApi.ReadObservation)
         $result.currentObservationCanonical=$true;$result.currentObservationSha256=[string]$recovered.digest
+        if ([uint32]$recovered.serviceProcessId -ne $expectedRecoveredProcessId) { throw 'The recovered SQL service process identity does not match the control receipt.' }
         if ([string]$recovered.digest -cne [string]$record.baselineObservationSha256) { throw 'The recovered SQL observation is not baseline-equivalent.' }
 
         $result.status='recovery-complete-baseline-verified';$result.state='baseline-restored';$result.recoveryRequired=$false;$result.blockers=@();$result.manualRecoveryRequired=$false

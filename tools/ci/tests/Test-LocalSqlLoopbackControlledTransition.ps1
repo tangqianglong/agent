@@ -135,6 +135,7 @@ function New-MockControlApi {
             if($mode-ceq'bad-schema'){$receipt.schema='wrong/v1'}
             if($mode-ceq'same-pid'){$receipt.currentProcessId=$previous}
             if($mode-ceq'wrong-lineage'){$receipt.previousProcessId=[uint32]9999}
+            if($mode-ceq'forged-current'){$receipt.currentProcessId=[uint32](9000+$Attempt)}
             return [pscustomobject]$receipt
         }
     }
@@ -253,6 +254,20 @@ Add-Test 'primary-lineage-mismatch-recovers' {
     $r=Invoke-MockTransition
     Assert-Equal 'transition-failed-rolled-back-and-recovered' $r.status 'wrong primary lineage recovered'
     Assert-Contains 'primary-restart-or-receipt-failed' $r.blockers 'primary lineage blocker'
+}
+Add-Test 'primary-receipt-current-pid-must-match-runtime-observation' {
+    $script:primaryMode='forged-current'
+    $r=Invoke-MockTransition
+    Assert-Equal 'transition-failed-rolled-back-and-recovered' $r.status 'forged primary recovered'
+    Assert-Contains 'primary-restart-observation-identity-mismatch' $r.blockers 'primary observation identity blocker'
+    Assert-Equal 2 $r.restartAttempts 'forged primary triggers bounded recovery'
+}
+Add-Test 'recovery-receipt-current-pid-must-match-recovered-observation' {
+    $script:primaryMode='runtime-missing';$script:recoveryMode='forged-current'
+    $r=Invoke-MockTransition
+    Assert-Contains 'recovery-restart-observation-identity-mismatch' $r.blockers 'recovery observation identity blocker'
+    Assert-Contains 'recovery-verification-failed' $r.blockers 'recovery verification blocker'
+    Assert-Equal $true $r.manualRecoveryRequired 'forged recovery receipt requires manual action'
 }
 Add-Test 'recovery-lineage-mismatch-requires-manual-action' {
     $script:primaryMode='runtime-missing';$script:recoveryMode='wrong-lineage'

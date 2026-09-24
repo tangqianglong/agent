@@ -186,19 +186,27 @@ function Invoke-LocalSqlLoopbackControlledTransition {
 
         $result.phase = 'runtime-verification'
         $runtimePassed = $false
+        $primaryProcessIdentityBound = $false
+        [Nullable[uint32]]$primaryObservedProcessId = $null
         try {
             $runtimeObservation = & $ConfigurationApi.ReadObservation
             $runtime = Test-LocalSqlLoopbackRuntimeObservation -PolicySha256 $PolicySha256 -SqlService $runtimeObservation.sqlService -Protocol $runtimeObservation.protocol -IpEntries @($runtimeObservation.ipEntries) -Listeners @($runtimeObservation.listeners)
+            $runtimeCanonical = ConvertTo-LocalSqlLoopbackTransitionObservation -Observation $runtimeObservation
+            $primaryObservedProcessId = [Nullable[uint32]]([uint32]$runtimeCanonical.serviceProcessId)
             $result.runtimeVerification = $runtime
             $runtimePassed = [string]$runtime.status -ceq 'read-only-runtime-verification-passed' -and
                 [string]$runtime.state -ceq 'exact'
             if (-not $runtimePassed) { $result.blockers += 'post-restart-runtime-verification-failed' }
+            if ($primaryRestartValid) {
+                $primaryProcessIdentityBound = [uint32]$runtimeCanonical.serviceProcessId -eq [uint32]$primary.currentProcessId
+                if (-not $primaryProcessIdentityBound) { $result.blockers += 'primary-restart-observation-identity-mismatch' }
+            }
         }
         catch {
             $result.blockers += 'post-restart-runtime-observation-failed'
         }
 
-        if ($primaryRestartValid -and $runtimePassed) {
+        if ($primaryRestartValid -and $runtimePassed -and $primaryProcessIdentityBound) {
             $result.status = 'transition-complete-runtime-verified'
             $result.state = 'exact'
             $result.phase = 'complete'
@@ -224,7 +232,13 @@ function Invoke-LocalSqlLoopbackControlledTransition {
         try {
             $recovery = & $ControlApi.RestartSqlService ([int]2)
             $result.recoveryRestartReceipt = $recovery
-            $expectedPrevious = if ($primaryRestartValid) { [Nullable[uint32]]([uint32]$result.primaryRestartReceipt.currentProcessId) } else { $null }
+            $expectedPrevious = if ($null -ne $primaryObservedProcessId) {
+                [Nullable[uint32]]([uint32]$primaryObservedProcessId)
+            }
+            elseif ($primaryRestartValid) {
+                [Nullable[uint32]]([uint32]$result.primaryRestartReceipt.currentProcessId)
+            }
+            else { $null }
             Assert-LocalSqlLoopbackTransitionRestartReceipt -Receipt $recovery -ExpectedAttempt 2 -ExpectedPreviousProcessId $expectedPrevious
         }
         catch {
@@ -238,6 +252,10 @@ function Invoke-LocalSqlLoopbackControlledTransition {
         try {
             $recovered = ConvertTo-LocalSqlLoopbackTransitionObservation -Observation (& $ConfigurationApi.ReadObservation)
             $result.recoveryObservationSha256 = [string]$recovered.digest
+            if ([uint32]$recovered.serviceProcessId -ne [uint32]$recovery.currentProcessId) {
+                $result.blockers += 'recovery-restart-observation-identity-mismatch'
+                throw 'The recovered SQL service process identity does not match the recovery restart receipt.'
+            }
             if ([string]$recovered.digest -cne [string]$baseline.digest -or
                 [string]$recovered.configurationSha256 -cne $expectedDigest) {
                 throw 'The recovered SQL observation is not baseline-equivalent.'
