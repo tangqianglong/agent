@@ -10,6 +10,8 @@ traffic are exercised separately.
 from __future__ import annotations
 
 import argparse
+import ctypes
+import errno
 import hashlib
 import ipaddress
 import json
@@ -692,6 +694,72 @@ def _require_state_directory(expected_entries: set[str], create: bool = False) -
         raise TopologyError("topology state directory inventory differs")
 
 
+def _rename_noreplace(source: Path, destination: Path) -> None:
+    """Atomically publish source without ever replacing destination."""
+    if sys.platform != "linux":
+        raise TopologyError("atomic no-replace state publication is unavailable")
+    try:
+        library = ctypes.CDLL(None, use_errno=True)
+        renameat2 = library.renameat2
+    except (AttributeError, OSError) as error:
+        raise TopologyError("atomic no-replace state publication is unavailable") from error
+    renameat2.argtypes = (
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_int,
+        ctypes.c_char_p,
+        ctypes.c_uint,
+    )
+    renameat2.restype = ctypes.c_int
+    ctypes.set_errno(0)
+    result = renameat2(
+        -100,  # AT_FDCWD
+        os.fsencode(source),
+        -100,  # AT_FDCWD
+        os.fsencode(destination),
+        1,  # RENAME_NOREPLACE
+    )
+    if result == 0:
+        return
+    error_number = ctypes.get_errno()
+    if error_number == errno.EEXIST:
+        raise TopologyError("topology state appeared during admission")
+    unavailable = {errno.ENOSYS, errno.EINVAL, errno.ENOTSUP}
+    if hasattr(errno, "EOPNOTSUPP"):
+        unavailable.add(errno.EOPNOTSUPP)
+    if error_number in unavailable:
+        raise TopologyError("atomic no-replace state publication is unavailable")
+    error_name = errno.errorcode.get(error_number, "UNKNOWN")
+    raise TopologyError(f"atomic no-replace state publication failed ({error_name})")
+
+
+def _fsync_state_directory() -> None:
+    flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(STATE_DIRECTORY, flags)
+    try:
+        metadata = os.fstat(descriptor)
+        if (not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != 0 or metadata.st_gid != 0
+                or stat.S_IMODE(metadata.st_mode) != 0o700):
+            raise TopologyError("topology state directory metadata differs during fsync")
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
+def _unlink_published_state(expected_identity: tuple[int, int]) -> None:
+    try:
+        metadata = os.lstat(STATE_PATH)
+    except FileNotFoundError:
+        _fsync_state_directory()
+        return
+    actual_identity = (metadata.st_dev, metadata.st_ino)
+    if (not stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode)
+            or metadata.st_nlink != 1 or actual_identity != expected_identity):
+        raise TopologyError("published topology state identity changed during cleanup")
+    STATE_PATH.unlink()
+    _fsync_state_directory()
+
+
 def _write_state(state: Mapping[str, Any]) -> None:
     _require_state_directory(set(), create=True)
     raw = (json.dumps(state, sort_keys=True, separators=(",", ":")) + "\n").encode("utf-8")
@@ -699,6 +767,7 @@ def _write_state(state: Mapping[str, Any]) -> None:
         raise TopologyError("topology state exceeds its bound")
     descriptor, temporary_name = tempfile.mkstemp(prefix=".state.", dir=STATE_DIRECTORY)
     temporary_path = Path(temporary_name)
+    prepared_identity: tuple[int, int] | None = None
     try:
         os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "wb", closefd=True) as stream:
@@ -706,18 +775,23 @@ def _write_state(state: Mapping[str, Any]) -> None:
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
-        if STATE_PATH.exists() or STATE_PATH.is_symlink():
-            raise TopologyError("topology state appeared during admission")
-        os.replace(temporary_path, STATE_PATH)
-        directory_descriptor = os.open(STATE_DIRECTORY, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
-        try:
-            os.fsync(directory_descriptor)
-        finally:
-            os.close(directory_descriptor)
+            metadata = os.fstat(stream.fileno())
+            prepared_identity = (metadata.st_dev, metadata.st_ino)
+        _rename_noreplace(temporary_path, STATE_PATH)
+        _fsync_state_directory()
+    except BaseException:
+        if prepared_identity is not None and not os.path.lexists(temporary_path):
+            try:
+                _unlink_published_state(prepared_identity)
+            except BaseException as cleanup_error:
+                raise TopologyError(
+                    "topology state publication failed and identity-bound cleanup was incomplete"
+                ) from cleanup_error
+        raise
     finally:
         if descriptor >= 0:
             os.close(descriptor)
-        if temporary_path.exists() or temporary_path.is_symlink():
+        if os.path.lexists(temporary_path):
             temporary_path.unlink()
 
 

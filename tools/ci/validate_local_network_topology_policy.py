@@ -29,7 +29,7 @@ PRODUCTION_CONFIG_PATH = Path("src/CodingAgent.Api/appsettings.Production.json")
 VALIDATOR_COMMAND = "python -B tools/ci/validate_local_network_topology_policy.py"
 TEST_COMMAND = "python -B -m unittest tools.ci.tests.test_local_network_topology_policy -v"
 RUNTIME_TEST_COMMAND = "python -B -m unittest tools.ci.tests.test_manage_local_network_topology -v"
-EXPECTED_RUNTIME_MANAGER_SHA256 = "6853dece09207403345e140ac40ce1c9dd05bdf8088880213f974daae517756c"
+EXPECTED_RUNTIME_MANAGER_SHA256 = "d10f35d155dfe14c4cc056774cc64572962959f4086afb6c2ab3b707229b0d37"
 
 
 class ContractError(ValueError):
@@ -230,7 +230,8 @@ def validate(root: Path) -> None:
         '"status":"started-isolated-filtered","apiNamespace":"agent-api",'
         '"workerNamespace":"agent-worker","roleLinks":2,"defaultRoutes":0,'
         '"networkPolicyConfigured":true,"relayConfigured":false,'
-        '"egressConfigured":false,"liveProductionAcceptance":"pending"}\\n\''
+        '"egressConfigured":false,"rollbackOnFailure":true,'
+        '"liveProductionAcceptance":"pending"}\\n\''
     )
     stopped_receipt = (
         '  printf \'{"schema":"coding-agent-local-network-namespace-lifecycle/v1",'
@@ -244,7 +245,7 @@ def validate(root: Path) -> None:
         'output="$(/usr/bin/python3 -B "${TOPOLOGY_MANAGER}" "${action}")"',
         'require_topology_manager\nrequire_input_manifest',
         '  run_topology verify-absent\n  if [[ ! -e "${NETNS_ROOT}" && ! -L "${NETNS_ROOT}" ]]; then',
-        '  run_topology apply\n  run_topology verify\n  trap - EXIT INT TERM',
+        '  run_topology apply\n  run_topology verify\n' + started_receipt + '\n  trap - EXIT INT TERM',
         '      run_topology verify\n      run_topology remove\n    else\n      run_topology verify-absent',
         started_receipt,
         stopped_receipt,

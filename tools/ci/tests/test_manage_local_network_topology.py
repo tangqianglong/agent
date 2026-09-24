@@ -298,6 +298,137 @@ class LocalNetworkTopologyRuntimeTests(unittest.TestCase):
 
         self.assertEqual(["api"], rolled_back)
 
+    def test_state_publication_race_never_replaces_competing_state(self) -> None:
+        helper = self.helper
+        state = {"schema": helper.STATE_SCHEMA, "configSha256": "1" * 64}
+        competitor = b'{"owner":"competing-invocation"}\n'
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state_directory = Path(temporary_directory) / "state"
+            state_path = state_directory / "state.json"
+            state_directory.mkdir()
+
+            def publish_race(_source: Path, destination: Path) -> None:
+                destination.write_bytes(competitor)
+                raise helper.TopologyError("topology state appeared during admission")
+
+            with (
+                mock.patch.object(helper, "STATE_DIRECTORY", state_directory),
+                mock.patch.object(helper, "STATE_PATH", state_path),
+                mock.patch.object(helper, "_require_state_directory"),
+                mock.patch.object(helper.os, "fchmod", create=True),
+                mock.patch.object(helper, "_rename_noreplace", side_effect=publish_race),
+            ):
+                with self.assertRaisesRegex(helper.TopologyError, "appeared during admission"):
+                    helper._write_state(state)
+
+            self.assertEqual(competitor, state_path.read_bytes())
+            self.assertEqual(["state.json"], sorted(path.name for path in state_directory.iterdir()))
+
+    def test_atomic_state_publication_unavailable_fails_closed(self) -> None:
+        helper = self.helper
+        with (
+            mock.patch.object(helper.sys, "platform", "linux"),
+            mock.patch.object(helper.ctypes, "CDLL", side_effect=OSError("frozen unavailable primitive")),
+        ):
+            with self.assertRaisesRegex(helper.TopologyError, "atomic no-replace state publication is unavailable"):
+                helper._rename_noreplace(Path("/tmp/source"), Path("/tmp/destination"))
+
+    def test_atomic_state_publication_maps_existing_destination_without_fallback(self) -> None:
+        helper = self.helper
+        renameat2 = mock.Mock(return_value=-1)
+        library = mock.Mock()
+        library.renameat2 = renameat2
+
+        with (
+            mock.patch.object(helper.sys, "platform", "linux"),
+            mock.patch.object(helper.ctypes, "CDLL", return_value=library),
+            mock.patch.object(helper.ctypes, "set_errno"),
+            mock.patch.object(helper.ctypes, "get_errno", return_value=helper.errno.EEXIST),
+        ):
+            with self.assertRaisesRegex(helper.TopologyError, "appeared during admission"):
+                helper._rename_noreplace(Path("/tmp/source"), Path("/tmp/destination"))
+
+        renameat2.assert_called_once()
+        self.assertEqual(1, renameat2.call_args.args[4])
+    def test_post_publication_fsync_failure_removes_only_committed_state(self) -> None:
+        helper = self.helper
+        state = {"schema": helper.STATE_SCHEMA, "configSha256": "2" * 64}
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state_directory = Path(temporary_directory) / "state"
+            state_path = state_directory / "state.json"
+            state_directory.mkdir()
+
+            def publish(source: Path, destination: Path) -> None:
+                source.rename(destination)
+
+            with (
+                mock.patch.object(helper, "STATE_DIRECTORY", state_directory),
+                mock.patch.object(helper, "STATE_PATH", state_path),
+                mock.patch.object(helper, "_require_state_directory"),
+                mock.patch.object(helper.os, "fchmod", create=True),
+                mock.patch.object(helper, "_rename_noreplace", side_effect=publish),
+                mock.patch.object(
+                    helper,
+                    "_fsync_state_directory",
+                    side_effect=(OSError("frozen directory fsync failure"), None),
+                ) as directory_fsync,
+            ):
+                with self.assertRaisesRegex(OSError, "frozen directory fsync failure"):
+                    helper._write_state(state)
+
+            self.assertFalse(state_path.exists())
+            self.assertEqual([], list(state_directory.iterdir()))
+            self.assertEqual(2, directory_fsync.call_count)
+
+    def test_state_publication_fsyncs_file_and_parent_directory(self) -> None:
+        helper = self.helper
+        state = {"schema": helper.STATE_SCHEMA, "configSha256": "3" * 64}
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state_directory = Path(temporary_directory) / "state"
+            state_path = state_directory / "state.json"
+            state_directory.mkdir()
+
+            def publish(source: Path, destination: Path) -> None:
+                source.rename(destination)
+
+            with (
+                mock.patch.object(helper, "STATE_DIRECTORY", state_directory),
+                mock.patch.object(helper, "STATE_PATH", state_path),
+                mock.patch.object(helper, "_require_state_directory"),
+                mock.patch.object(helper.os, "fchmod", create=True),
+                mock.patch.object(helper, "_rename_noreplace", side_effect=publish),
+                mock.patch.object(helper, "_fsync_state_directory") as directory_fsync,
+                mock.patch.object(helper.os, "fsync", wraps=helper.os.fsync) as file_fsync,
+            ):
+                helper._write_state(state)
+
+            self.assertEqual(self.encode(state), state_path.read_bytes())
+            self.assertEqual(1, file_fsync.call_count)
+            directory_fsync.assert_called_once_with()
+
+    def test_committed_state_cleanup_refuses_unknown_inode(self) -> None:
+        helper = self.helper
+        competitor = b'{"owner":"unknown"}\n'
+
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            state_directory = Path(temporary_directory) / "state"
+            state_directory.mkdir()
+            state_path = state_directory / "state.json"
+            state_path.write_bytes(competitor)
+            metadata = state_path.stat()
+            unknown_identity = (metadata.st_dev, metadata.st_ino + 1)
+
+            with (
+                mock.patch.object(helper, "STATE_DIRECTORY", state_directory),
+                mock.patch.object(helper, "STATE_PATH", state_path),
+            ):
+                with self.assertRaisesRegex(helper.TopologyError, "identity changed"):
+                    helper._unlink_published_state(unknown_identity)
+
+            self.assertEqual(competitor, state_path.read_bytes())
     def test_rollback_proves_veth_namespace_and_nft_state_are_clean(self) -> None:
         helper = self.helper
         role = self.parse().role("api")

@@ -181,6 +181,12 @@ class LocalNetworkTopologyPolicyTests(unittest.TestCase):
             manager.replace("  run_topology apply\n  run_topology verify", "  run_topology verify\n  run_topology apply", 1),
             manager.replace("      run_topology verify\n      run_topology remove", "      run_topology remove\n      run_topology verify", 1),
             manager.replace("  run_topology apply", "  run_topology apply || true", 1),
+            manager.replace(',"rollbackOnFailure":true', "", 1),
+            manager.replace(
+                '"liveProductionAcceptance":"pending"}\\n\'\n  trap - EXIT INT TERM',
+                '"liveProductionAcceptance":"pending"}\\n\'\n  :\n  trap - EXIT INT TERM',
+                1,
+            ),
             manager.replace(
                 "start_namespaces() {",
                 "start_namespaces() {\n  /usr/sbin/ip link add bypass-host type veth peer name bypass-ns",
