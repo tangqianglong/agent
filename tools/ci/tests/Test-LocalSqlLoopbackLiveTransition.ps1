@@ -38,6 +38,8 @@ function Reset-Fake {
     $script:observation=New-BaseObservation
     $script:policyHash=$script:LocalSqlLoopbackLivePolicySha256
     $script:policyCalls=0;$script:observationCalls=0;$script:journalCalls=0;$script:controlFactoryCalls=0;$script:transitionCalls=0;$script:setterCalls=0
+    $script:leaseAcquireCalls=0;$script:leaseReleaseCalls=0;$script:leaseAcquireFailure=$false;$script:leaseReleaseFailure=$false
+    $script:leaseAcquireStatus='transition-lease-acquired';$script:leaseReceiptOverride=$null;$script:leaseReleaseReceiptOverride=$null
     $script:journalFailure=$false;$script:journalReceiptOverride=$null;$script:events=@()
     $script:factoryResult=@{RestartSqlService={param([int]$Attempt);throw 'must not be called by entrypoint unit test'};StartSqlService={param([int]$Attempt);throw 'must not be called by entrypoint unit test'}}
     $script:transitionResult=[pscustomobject]@{
@@ -92,14 +94,34 @@ function New-FakeTransitionInvoker {
         return $script:transitionResult
     }
 }
+function New-FakeTransitionLeaseApi {
+    return @{
+        Acquire={
+            param([string]$ApprovalId)
+            $script:leaseAcquireCalls++;$script:events+='lease-acquire'
+            if($script:leaseAcquireFailure){throw 'injected transition lease acquisition failure'}
+            if($null-ne$script:leaseReceiptOverride){return $script:leaseReceiptOverride}
+            $token=$(if($script:leaseAcquireStatus-ceq'transition-lease-acquired'){'11111111-1111-1111-1111-111111111111'}else{''})
+            return New-LocalSqlLoopbackTransitionLeaseReceipt -Status $script:leaseAcquireStatus -ApprovalId $ApprovalId -LeaseToken $token
+        }
+        Release={
+            param($LeaseReceipt)
+            $script:leaseReleaseCalls++;$script:events+='lease-release'
+            if($script:leaseReleaseFailure){throw 'injected transition lease release failure'}
+            if($null-ne$script:leaseReleaseReceiptOverride){return $script:leaseReleaseReceiptOverride}
+            return [pscustomobject][ordered]@{schema='coding-agent-local-sql-loopback-transition-lease-release-receipt/v1';status='transition-lease-released';released=$true;identity=$script:LocalSqlLoopbackTransitionLeaseIdentity;name=$script:LocalSqlLoopbackTransitionLeaseName;approvalId=[string]$LeaseReceipt.approvalId;leaseToken=[string]$LeaseReceipt.leaseToken;liveProductionAcceptance='pending'}
+        }
+    }
+}
 function Invoke-FakeCore {
-    param([string]$Mode='Preflight',[string]$ExpectedPlan='',[string]$ExpectedSnapshot='',[string]$ApprovalId='',[string]$Acknowledgement='',[Collections.IDictionary]$ConfigurationApi,[scriptblock]$RecoveryJournalWriter)
+    param([string]$Mode='Preflight',[string]$ExpectedPlan='',[string]$ExpectedSnapshot='',[string]$ApprovalId='',[string]$Acknowledgement='',[Collections.IDictionary]$ConfigurationApi,[scriptblock]$RecoveryJournalWriter,[Collections.IDictionary]$TransitionLeaseApi)
     if($null-eq$ConfigurationApi){$ConfigurationApi=New-FakeConfigurationApi}
     if($null-eq$RecoveryJournalWriter){$RecoveryJournalWriter=New-FakeRecoveryJournalWriter}
+    if($null-eq$TransitionLeaseApi){$TransitionLeaseApi=New-FakeTransitionLeaseApi}
     $script:lastConfigurationApi=$ConfigurationApi
     return Invoke-LocalSqlLoopbackLiveTransitionCore -Mode $Mode -PolicyPath 'mock-policy.json' -ReadPolicy (New-FakeReadPolicy) `
         -ConfigurationApi $ConfigurationApi -RecoveryJournalWriter $RecoveryJournalWriter -ControlApiFactory (New-FakeControlFactory) -TransitionInvoker (New-FakeTransitionInvoker) `
-        -ExpectedPlanSha256 $ExpectedPlan -ExpectedSnapshotSha256 $ExpectedSnapshot -ApprovalId $ApprovalId -ExecutionAcknowledgement $Acknowledgement
+        -TransitionLeaseApi $TransitionLeaseApi -ExpectedPlanSha256 $ExpectedPlan -ExpectedSnapshotSha256 $ExpectedSnapshot -ApprovalId $ApprovalId -ExecutionAcknowledgement $Acknowledgement
 }
 function Invoke-FakeExecuteFromPreflight {
     param($Preflight,[string]$ExpectedPlan=$Preflight.planSha256,[string]$ExpectedSnapshot=$Preflight.snapshotSha256,[string]$ApprovalId='12345678-1234-1234-1234-1234567890ab',[string]$Acknowledgement='APPROVE-SHARED-MSSQLSERVER-LOOPBACK-TRANSITION',[Collections.IDictionary]$ConfigurationApi)
@@ -151,7 +173,7 @@ Add-Case 'execute-validates-full-configuration-api-before-control-construction' 
 }
 Add-Case 'recovery-journal-failure-stops-before-control-construction' {
     Reset-Fake;$p=Invoke-FakeCore;$script:journalFailure=$true;$r=Invoke-FakeExecuteFromPreflight $p
-    Assert-Contains 'entry-contract-or-execution-error' $r.blockers 'journal failure blocker';Assert-Equal 1 $script:journalCalls 'journal call';Assert-Equal 0 $script:controlFactoryCalls 'no control';Assert-Equal 0 $script:transitionCalls 'no transition';Assert-Equal $false $r.recoveryJournalPrepared 'not prepared';Assert-Equal 'journal' ($script:events-join ',') 'failure ordering'
+    Assert-Contains 'entry-contract-or-execution-error' $r.blockers 'journal failure blocker';Assert-Equal 1 $script:journalCalls 'journal call';Assert-Equal 0 $script:controlFactoryCalls 'no control';Assert-Equal 0 $script:transitionCalls 'no transition';Assert-Equal $false $r.recoveryJournalPrepared 'not prepared';Assert-Equal 'lease-acquire,journal,lease-release' ($script:events-join ',') 'failure ordering';Assert-Equal 1 $script:leaseReleaseCalls 'lease released after journal failure'
 }
 Add-Case 'mismatched-recovery-journal-receipt-stops-before-control-construction' {
     Reset-Fake;$p=Invoke-FakeCore;$script:journalReceiptOverride=New-FakeJournalReceipt -ApprovalId '12345678-1234-1234-1234-1234567890ab' -PolicySha256 $script:LocalSqlLoopbackLivePolicySha256 -PlanSha256 ('0'*64) -SnapshotSha256 $p.snapshotSha256 -BaselineObservationSha256 $p.baselineObservationSha256;$r=Invoke-FakeExecuteFromPreflight $p
@@ -159,7 +181,7 @@ Add-Case 'mismatched-recovery-journal-receipt-stops-before-control-construction'
 }
 Add-Case 'execute-wires-exact-plan-journal-apis-and-result' {
     Reset-Fake;$p=Invoke-FakeCore;$r=Invoke-FakeExecuteFromPreflight $p
-    Assert-Equal 1 $script:journalCalls 'journal calls';Assert-Equal $p.baselineObservationSha256 $r.baselineObservationSha256 'baseline digest preserved';Assert-Equal 'journal,control,transition' ($script:events-join ',') 'admission ordering';Assert-Equal $true $r.recoveryJournalPrepared 'journal prepared';Assert-Equal (Get-LocalSqlLoopbackRecoveryJournalPath -ApprovalId '12345678-1234-1234-1234-1234567890ab') $r.recoveryJournalPath 'journal path';Assert-Equal ('c'*64) $r.recoveryJournalSha256 'journal hash';Assert-Equal 1 $script:controlFactoryCalls 'factory calls';Assert-Equal 1 $script:transitionCalls 'transition calls';Assert-Equal $true $r.controlApiConstructed 'control constructed';Assert-Equal 'transition-complete-runtime-verified' $r.status 'transition status';Assert-Equal 'exact' $r.state 'transition state';Assert-Equal 'attempted-via-injected-api' $r.mutation 'mutation projection';Assert-Equal 'attempted-via-injected-control-api' $r.serviceRestart 'restart projection';Assert-Equal 'none' $r.serviceStart 'start projection';Assert-Equal $false $r.manualRecoveryRequired 'manual recovery';Assert-Equal 'pending' $r.liveProductionAcceptance 'acceptance pending'
+    Assert-Equal 1 $script:journalCalls 'journal calls';Assert-Equal $p.baselineObservationSha256 $r.baselineObservationSha256 'baseline digest preserved';Assert-Equal 'lease-acquire,journal,control,transition,lease-release' ($script:events-join ',') 'admission ordering';Assert-Equal $true $r.transitionLeaseAcquired 'lease acquired';Assert-Equal $true $r.transitionLeaseReleased 'lease released';Assert-Equal $true $r.recoveryJournalPrepared 'journal prepared';Assert-Equal (Get-LocalSqlLoopbackRecoveryJournalPath -ApprovalId '12345678-1234-1234-1234-1234567890ab') $r.recoveryJournalPath 'journal path';Assert-Equal ('c'*64) $r.recoveryJournalSha256 'journal hash';Assert-Equal 1 $script:controlFactoryCalls 'factory calls';Assert-Equal 1 $script:transitionCalls 'transition calls';Assert-Equal $true $r.controlApiConstructed 'control constructed';Assert-Equal 'transition-complete-runtime-verified' $r.status 'transition status';Assert-Equal 'exact' $r.state 'transition state';Assert-Equal 'attempted-via-injected-api' $r.mutation 'mutation projection';Assert-Equal 'attempted-via-injected-control-api' $r.serviceRestart 'restart projection';Assert-Equal 'none' $r.serviceStart 'start projection';Assert-Equal $false $r.manualRecoveryRequired 'manual recovery';Assert-Equal 'pending' $r.liveProductionAcceptance 'acceptance pending'
 }
 Add-Case 'recovery-start-projection-is-preserved' {
     Reset-Fake;$p=Invoke-FakeCore;$script:transitionResult.serviceRestart='attempted-via-injected-control-api';$script:transitionResult.serviceStart='attempted-via-injected-control-api';$r=Invoke-FakeExecuteFromPreflight $p;Assert-Equal 'attempted-via-injected-control-api' $r.serviceStart 'recovery start projection'
@@ -177,14 +199,85 @@ Add-Case 'transition-manual-recovery-is-preserved' {
     Reset-Fake;$p=Invoke-FakeCore;$script:transitionResult.status='transition-failed-stopped-no-fallback';$script:transitionResult.state='failed-stopped-no-fallback';$script:transitionResult.blockers=@('recovery-restart-or-receipt-failed');$script:transitionResult.manualRecoveryRequired=$true;$r=Invoke-FakeExecuteFromPreflight $p;Assert-Contains 'recovery-restart-or-receipt-failed' $r.blockers 'transition blocker';Assert-Equal $true $r.manualRecoveryRequired 'manual recovery preserved'
 }
 
+Add-Case 'lease-acquisition-failure-stops-before-policy-or-observation' {
+    Reset-Fake;$p=Invoke-FakeCore;$script:policyCalls=0;$script:observationCalls=0;$script:events=@();$script:leaseAcquireFailure=$true
+    $r=Invoke-FakeExecuteFromPreflight $p
+    Assert-Contains 'transition-lease-acquisition-or-receipt-failed' $r.blockers 'lease acquisition blocker';Assert-Equal 0 $script:policyCalls 'no policy';Assert-Equal 0 $script:observationCalls 'no observation';Assert-Equal 0 $script:journalCalls 'no journal';Assert-Equal 0 $script:controlFactoryCalls 'no control';Assert-Equal 0 $script:leaseReleaseCalls 'nothing to release'
+}
+Add-Case 'malformed-lease-receipt-stops-before-policy-or-observation' {
+    Reset-Fake;$p=Invoke-FakeCore;$script:policyCalls=0;$script:observationCalls=0;$script:events=@();$script:leaseReceiptOverride=[pscustomobject]@{status='transition-lease-acquired'}
+    $r=Invoke-FakeExecuteFromPreflight $p
+    Assert-Contains 'transition-lease-acquisition-or-receipt-failed' $r.blockers 'malformed receipt blocker';Assert-Equal 0 $script:policyCalls 'no policy';Assert-Equal 0 $script:observationCalls 'no observation';Assert-Equal 0 $script:journalCalls 'no journal';Assert-Equal 0 $script:leaseReleaseCalls 'invalid receipt not released by core'
+}
+Add-Case 'abandoned-lease-requires-manual-recovery-before-policy-or-observation' {
+    Reset-Fake;$p=Invoke-FakeCore;$script:policyCalls=0;$script:observationCalls=0;$script:events=@();$script:leaseAcquireStatus='transition-lease-abandoned'
+    $r=Invoke-FakeExecuteFromPreflight $p
+    Assert-Contains 'transition-lease-abandoned' $r.blockers 'abandoned blocker';Assert-Equal $true $r.manualRecoveryRequired 'manual recovery';Assert-Equal 0 $script:policyCalls 'no policy';Assert-Equal 0 $script:observationCalls 'no observation';Assert-Equal 0 $script:journalCalls 'no journal';Assert-Equal $false $r.transitionLeaseAcquired 'abandoned not admitted'
+}
+Add-Case 'lease-release-failure-fails-closed-after-transition-without-retry' {
+    Reset-Fake;$p=Invoke-FakeCore;$script:leaseReleaseFailure=$true;$r=Invoke-FakeExecuteFromPreflight $p
+    Assert-Contains 'transition-lease-release-failed' $r.blockers 'release blocker';Assert-Equal 'entry-failed-stopped-no-fallback' $r.status 'release failure status';Assert-Equal 'failed-stopped-no-fallback' $r.state 'release failure state';Assert-Equal $true $r.manualRecoveryRequired 'release failure manual recovery';Assert-Equal 1 $script:transitionCalls 'transition executed once';Assert-Equal 1 $script:leaseReleaseCalls 'single release attempt';Assert-Equal $false $r.transitionLeaseReleased 'release not admitted'
+}
+Add-Case 'malformed-lease-release-receipt-fails-closed-without-retry' {
+    Reset-Fake;$p=Invoke-FakeCore;$script:leaseReleaseReceiptOverride=[pscustomobject]@{status='transition-lease-released'};$r=Invoke-FakeExecuteFromPreflight $p
+    Assert-Contains 'transition-lease-release-failed' $r.blockers 'release receipt blocker';Assert-Equal $true $r.manualRecoveryRequired 'malformed release manual recovery';Assert-Equal 1 $script:leaseReleaseCalls 'single release call';Assert-Equal $false $r.transitionLeaseReleased 'malformed release not admitted'
+}
+Add-Case 'post-acquisition-plan-rejection-still-releases-the-lease' {
+    Reset-Fake;$p=Invoke-FakeCore;$script:observation.sqlService.state='Stopped';$script:observation.sqlService.processId=0;$r=Invoke-FakeExecuteFromPreflight $p
+    Assert-Contains 'entry-contract-or-execution-error' $r.blockers 'plan rejection';Assert-Equal 1 $script:leaseAcquireCalls 'lease acquired';Assert-Equal 1 $script:leaseReleaseCalls 'lease released';Assert-Equal $true $r.transitionLeaseReleased 'release admitted';Assert-Equal 0 $script:journalCalls 'no journal';Assert-Equal 0 $script:controlFactoryCalls 'no control'
+}
+Add-Case 'different-approval-execute-is-rejected-while-shared-transition-lease-is-held' {
+    Reset-Fake
+    $preflight=Invoke-FakeCore
+    $script:leaseHeld=$false;$script:leaseAcquireCalls=0;$script:leaseReleaseCalls=0
+    $leaseApi=@{
+        Acquire={
+            param([string]$ApprovalId)
+            $script:leaseAcquireCalls++
+            if($script:leaseHeld){
+                return [pscustomobject][ordered]@{schema='coding-agent-local-sql-loopback-transition-lease-receipt/v1';status='transition-lease-unavailable';acquired=$false;abandoned=$false;identity=$script:LocalSqlLoopbackTransitionLeaseIdentity;name=$script:LocalSqlLoopbackTransitionLeaseName;approvalId=$ApprovalId.ToLowerInvariant();leaseToken='';liveProductionAcceptance='pending'}
+            }
+            $script:leaseHeld=$true
+            return [pscustomobject][ordered]@{schema='coding-agent-local-sql-loopback-transition-lease-receipt/v1';status='transition-lease-acquired';acquired=$true;abandoned=$false;identity=$script:LocalSqlLoopbackTransitionLeaseIdentity;name=$script:LocalSqlLoopbackTransitionLeaseName;approvalId=$ApprovalId.ToLowerInvariant();leaseToken='11111111-1111-1111-1111-111111111111';liveProductionAcceptance='pending'}
+        }
+        Release={
+            param($LeaseReceipt)
+            $script:leaseReleaseCalls++;$script:leaseHeld=$false
+            return [pscustomobject][ordered]@{schema='coding-agent-local-sql-loopback-transition-lease-release-receipt/v1';status='transition-lease-released';released=$true;identity=$script:LocalSqlLoopbackTransitionLeaseIdentity;name=$script:LocalSqlLoopbackTransitionLeaseName;approvalId=[string]$LeaseReceipt.approvalId;leaseToken=[string]$LeaseReceipt.leaseToken;liveProductionAcceptance='pending'}
+        }
+    }
+    $firstApproval='aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa'
+    $secondApproval='bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'
+    $heldReceipt=& $leaseApi.Acquire $firstApproval
+    try{
+        $script:policyCalls=0;$script:observationCalls=0;$script:journalCalls=0;$script:controlFactoryCalls=0;$script:transitionCalls=0
+        $configurationApi=New-FakeConfigurationApi;$script:lastConfigurationApi=$configurationApi
+        $result=Invoke-LocalSqlLoopbackLiveTransitionCore -Mode Execute -PolicyPath 'mock-policy.json' -ReadPolicy (New-FakeReadPolicy) `
+            -ConfigurationApi $configurationApi -RecoveryJournalWriter (New-FakeRecoveryJournalWriter) -ControlApiFactory (New-FakeControlFactory) `
+            -TransitionInvoker (New-FakeTransitionInvoker) -TransitionLeaseApi $leaseApi -ExpectedPlanSha256 $preflight.planSha256 `
+            -ExpectedSnapshotSha256 $preflight.snapshotSha256 -ApprovalId $secondApproval `
+            -ExecutionAcknowledgement 'APPROVE-SHARED-MSSQLSERVER-LOOPBACK-TRANSITION'
+        Assert-Contains 'transition-lease-unavailable' $result.blockers 'shared lease blocker'
+        Assert-Equal 0 $script:policyCalls 'no policy read while another approval holds lease'
+        Assert-Equal 0 $script:observationCalls 'no observation while another approval holds lease'
+        Assert-Equal 0 $script:journalCalls 'no journal while another approval holds lease'
+        Assert-Equal 0 $script:controlFactoryCalls 'no control construction while another approval holds lease'
+        Assert-Equal 0 $script:transitionCalls 'no transition while another approval holds lease'
+        Assert-Equal $false $result.transitionLeaseAcquired 'second approval did not acquire lease'
+    }finally{
+        [void](& $leaseApi.Release $heldReceipt)
+    }
+    Assert-Equal 2 $script:leaseAcquireCalls 'two distinct approval acquisitions'
+    Assert-Equal 1 $script:leaseReleaseCalls 'first approval release'
+}
 Add-Case 'public-entrypoint-exposes-no-injection-parameters' {
     $parameters=(Get-Command Invoke-LocalSqlLoopbackLiveTransition).Parameters.Keys
-    foreach($forbidden in @('ReadPolicy','ConfigurationApi','RecoveryJournalWriter','ControlApiFactory','TransitionInvoker','LowLevelApi')){Assert-NotContains $forbidden $parameters "public parameter $forbidden"}
+    foreach($forbidden in @('ReadPolicy','ConfigurationApi','RecoveryJournalWriter','ControlApiFactory','TransitionInvoker','TransitionLeaseApi','LowLevelApi')){Assert-NotContains $forbidden $parameters "public parameter $forbidden"}
     foreach($required in @('Preflight','Execute','ExpectedPlanSha256','ExpectedSnapshotSha256','ApprovalId','ExecutionAcknowledgement','PolicyPath')){Assert-Contains $required $parameters "public parameter $required"}
 }
 Add-Case 'source-defaults-to-preflight-and-has-no-output-or-fallback' {
     $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\Invoke-LocalSqlLoopbackLiveTransition.ps1'))
-    foreach($required in @("DefaultParameterSetName='Preflight'",'APPROVE-SHARED-MSSQLSERVER-LOOPBACK-TRANSITION','ExpectedPlanSha256','ExpectedSnapshotSha256','baselineObservationSha256','New-LocalSqlLoopbackRecoveryJournal','Assert-LocalSqlLoopbackRecoveryJournalReceipt','New-LocalSqlLoopbackWmiProvider','New-LocalSqlLoopbackServiceControlAdapter','Invoke-LocalSqlLoopbackControlledTransition')){Assert-True ($source-cmatch[regex]::Escape($required)) "required live-entry contract missing: $required"}
+    foreach($required in @("DefaultParameterSetName='Preflight'",'APPROVE-SHARED-MSSQLSERVER-LOOPBACK-TRANSITION','ExpectedPlanSha256','ExpectedSnapshotSha256','baselineObservationSha256','New-LocalSqlLoopbackRecoveryJournal','Assert-LocalSqlLoopbackRecoveryJournalReceipt','New-LocalSqlLoopbackTransitionLeaseApi','Assert-LocalSqlLoopbackTransitionLeaseReceipt','New-LocalSqlLoopbackWmiProvider','New-LocalSqlLoopbackServiceControlAdapter','Invoke-LocalSqlLoopbackControlledTransition')){Assert-True ($source-cmatch[regex]::Escape($required)) "required live-entry contract missing: $required"}
     foreach($forbidden in @('Restart-Service','Stop-Service','Start-Service','Set-ItemProperty','Invoke-Sqlcmd','sqlcmd.exe','Out-File','Set-Content','Add-Content','Export-Clixml','New-CimSession','ComputerName','X509Store','X509Certificate','\.pfx')){Assert-True ($source-cnotmatch[regex]::Escape($forbidden)) "forbidden side path: $forbidden"}
 }
 Add-Case 'core-result-never-claims-production-acceptance' {

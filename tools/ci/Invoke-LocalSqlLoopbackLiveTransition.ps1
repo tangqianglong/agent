@@ -9,6 +9,7 @@
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'Get-LocalSqlLoopbackConfigurationPlan.ps1')
 . (Join-Path $PSScriptRoot 'New-LocalSqlLoopbackRecoveryJournal.ps1')
+. (Join-Path $PSScriptRoot 'New-LocalSqlLoopbackTransitionLease.ps1')
 . (Join-Path $PSScriptRoot 'New-LocalSqlLoopbackWmiProvider.ps1')
 . (Join-Path $PSScriptRoot 'New-LocalSqlLoopbackServiceControlAdapter.ps1')
 . (Join-Path $PSScriptRoot 'Invoke-LocalSqlLoopbackControlledTransition.ps1')
@@ -33,7 +34,8 @@ function Assert-LocalSqlLoopbackLiveEntryApi {
         [Parameter(Mandatory)][Collections.IDictionary]$ConfigurationApi,
         [Parameter(Mandatory)][scriptblock]$RecoveryJournalWriter,
         [Parameter(Mandatory)][scriptblock]$ControlApiFactory,
-        [Parameter(Mandatory)][scriptblock]$TransitionInvoker
+        [Parameter(Mandatory)][scriptblock]$TransitionInvoker,
+        [Parameter(Mandatory)][Collections.IDictionary]$TransitionLeaseApi
     )
 
     if (-not $ConfigurationApi.Contains('ReadObservation') -or
@@ -43,6 +45,7 @@ function Assert-LocalSqlLoopbackLiveEntryApi {
     if ($RecoveryJournalWriter -isnot [scriptblock]) {
         throw 'The live SQL entry recovery journal writer is invalid.'
     }
+    Assert-LocalSqlLoopbackTransitionLeaseApi -Api $TransitionLeaseApi
 }
 
 function Get-LocalSqlLoopbackLiveRequiredMember {
@@ -64,6 +67,7 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
         [Parameter(Mandatory)][scriptblock]$RecoveryJournalWriter,
         [Parameter(Mandatory)][scriptblock]$ControlApiFactory,
         [Parameter(Mandatory)][scriptblock]$TransitionInvoker,
+        [Parameter(Mandatory)][Collections.IDictionary]$TransitionLeaseApi,
         [AllowEmptyString()][string]$ExpectedPlanSha256 = '',
         [AllowEmptyString()][string]$ExpectedSnapshotSha256 = '',
         [AllowEmptyString()][string]$ApprovalId = '',
@@ -71,7 +75,7 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
     )
 
     $result = [ordered]@{
-        schema='coding-agent-local-sql-loopback-live-transition-entry/v1'
+        schema='coding-agent-local-sql-loopback-live-transition-entry/v2'
         status='entry-failed-stopped-no-fallback'
         state='failed-stopped-no-fallback'
         mode=$Mode.ToLowerInvariant()
@@ -87,6 +91,10 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
         recoveryJournalSha256=$null
         recoveryJournalLength=$null
         controlApiConstructed=$false
+        transitionLeaseIdentity=$script:LocalSqlLoopbackTransitionLeaseIdentity
+        transitionLeaseName=$script:LocalSqlLoopbackTransitionLeaseName
+        transitionLeaseAcquired=$false
+        transitionLeaseReleased=$false
         blockers=@()
         manualRecoveryRequired=$false
         mutation='none'
@@ -101,9 +109,42 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
         liveProductionAcceptance='pending'
     }
 
+    $leaseReceipt = $null
     try {
         Assert-LocalSqlLoopbackLiveEntryApi -ReadPolicy $ReadPolicy -ConfigurationApi $ConfigurationApi `
-            -RecoveryJournalWriter $RecoveryJournalWriter -ControlApiFactory $ControlApiFactory -TransitionInvoker $TransitionInvoker
+            -RecoveryJournalWriter $RecoveryJournalWriter -ControlApiFactory $ControlApiFactory -TransitionInvoker $TransitionInvoker `
+            -TransitionLeaseApi $TransitionLeaseApi
+
+        if ($Mode -ceq 'Execute') {
+            if ($ExecutionAcknowledgement -cne $script:LocalSqlLoopbackExecutionAcknowledgement) {
+                throw 'The shared MSSQLSERVER execution acknowledgement is missing or invalid.'
+            }
+            if ($ApprovalId -cnotmatch '^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') {
+                throw 'The shared MSSQLSERVER change approval identifier is not an exact GUID.'
+            }
+            if ($ExpectedPlanSha256 -cnotmatch '^[0-9a-fA-F]{64}$' -or
+                $ExpectedSnapshotSha256 -cnotmatch '^[0-9a-fA-F]{64}$') {
+                throw 'Execute requires exact 64-hex plan and snapshot digests.'
+            }
+            try {
+                $leaseReceipt = & $TransitionLeaseApi.Acquire $ApprovalId
+                Assert-LocalSqlLoopbackTransitionLeaseReceipt -Receipt $leaseReceipt -ApprovalId $ApprovalId
+            }
+            catch {
+                $result.blockers = @($result.blockers + 'transition-lease-acquisition-or-receipt-failed' | Sort-Object -Unique)
+                throw
+            }
+            if ([string]$leaseReceipt.status -ceq 'transition-lease-unavailable') {
+                $result.blockers = @($result.blockers + 'transition-lease-unavailable' | Sort-Object -Unique)
+                throw 'Another approved shared MSSQLSERVER transition currently owns the fixed transition lease.'
+            }
+            if ([string]$leaseReceipt.status -ceq 'transition-lease-abandoned') {
+                $result.blockers = @($result.blockers + 'transition-lease-abandoned' | Sort-Object -Unique)
+                $result.manualRecoveryRequired = $true
+                throw 'The previous shared MSSQLSERVER transition abandoned its lease; manual recovery is required.'
+            }
+            $result.transitionLeaseAcquired = $true
+        }
 
         $policy = & $ReadPolicy $PolicyPath
         $policyHash = [string](Get-LocalSqlLoopbackLiveRequiredMember -Value $policy -Name 'sha256' -Context 'SQL policy receipt')
@@ -132,16 +173,6 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
             return [pscustomobject]$result
         }
 
-        if ($ExecutionAcknowledgement -cne $script:LocalSqlLoopbackExecutionAcknowledgement) {
-            throw 'The shared MSSQLSERVER execution acknowledgement is missing or invalid.'
-        }
-        if ($ApprovalId -cnotmatch '^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$') {
-            throw 'The shared MSSQLSERVER change approval identifier is not an exact GUID.'
-        }
-        if ($ExpectedPlanSha256 -cnotmatch '^[0-9a-fA-F]{64}$' -or
-            $ExpectedSnapshotSha256 -cnotmatch '^[0-9a-fA-F]{64}$') {
-            throw 'Execute requires exact 64-hex plan and snapshot digests.'
-        }
         if ($ExpectedPlanSha256.ToLowerInvariant() -cne [string]$result.planSha256) {
             throw 'The recomputed live SQL plan digest does not match the approved digest.'
         }
@@ -199,7 +230,6 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
         $result.wmiMutation = [string]$transition.wmiMutation
         $result.serviceRestart = [string]$transition.serviceRestart
         $result.serviceStart = [string]$transition.serviceStart
-        return [pscustomobject]$result
     }
     catch {
         $result.blockers = @($result.blockers + 'entry-contract-or-execution-error' | Sort-Object -Unique)
@@ -209,8 +239,26 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
         $result.errorType = $_.Exception.GetType().FullName
         $result.errorId = $_.FullyQualifiedErrorId
         $result.errorMessage = $_.Exception.Message
-        return [pscustomobject]$result
     }
+    finally {
+        if ($null -ne $leaseReceipt -and [bool]$result.transitionLeaseAcquired) {
+            try {
+                $releaseReceipt = & $TransitionLeaseApi.Release $leaseReceipt
+                Assert-LocalSqlLoopbackTransitionLeaseReleaseReceipt -Receipt $releaseReceipt -LeaseReceipt $leaseReceipt
+                $result.transitionLeaseReleased = $true
+            }
+            catch {
+                $result.status = 'entry-failed-stopped-no-fallback'
+                $result.state = 'failed-stopped-no-fallback'
+                $result.blockers = @($result.blockers + 'transition-lease-release-failed' | Sort-Object -Unique)
+                $result.manualRecoveryRequired = $true
+                $result.leaseReleaseErrorType = $_.Exception.GetType().FullName
+                $result.leaseReleaseErrorId = $_.FullyQualifiedErrorId
+                $result.leaseReleaseErrorMessage = $_.Exception.Message
+            }
+        }
+    }
+    return [pscustomobject]$result
 }
 
 function Invoke-LocalSqlLoopbackLiveTransition {
@@ -234,6 +282,7 @@ function Invoke-LocalSqlLoopbackLiveTransition {
             -PlanSha256 $PlanSha256 -ExpectedSnapshotSha256 $SnapshotSha256 -PreChangeSnapshot $PreChangeSnapshot `
             -ExpectedBaselineObservationSha256 $BaselineObservationSha256 -BaselineObservation $BaselineObservation
     }.GetNewClosure()
+    $transitionLeaseApi = New-LocalSqlLoopbackTransitionLeaseApi
     $controlApiFactory = { return New-LocalSqlLoopbackServiceControlAdapter }.GetNewClosure()
     $transitionInvoker = {
         param($Plan,$SnapshotSha256,$PolicySha256,$ConfigurationApi,$ControlApi)
@@ -244,6 +293,7 @@ function Invoke-LocalSqlLoopbackLiveTransition {
     return Invoke-LocalSqlLoopbackLiveTransitionCore -Mode $mode -PolicyPath $PolicyPath `
         -ReadPolicy $policyApi.ReadPolicy -ConfigurationApi $configurationApi `
         -RecoveryJournalWriter $recoveryJournalWriter -ControlApiFactory $controlApiFactory -TransitionInvoker $transitionInvoker `
+        -TransitionLeaseApi $transitionLeaseApi `
         -ExpectedPlanSha256 $ExpectedPlanSha256 -ExpectedSnapshotSha256 $ExpectedSnapshotSha256 `
         -ApprovalId $ApprovalId -ExecutionAcknowledgement $ExecutionAcknowledgement
 }
