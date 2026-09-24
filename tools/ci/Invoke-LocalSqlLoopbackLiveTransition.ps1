@@ -8,6 +8,7 @@
 
 Set-StrictMode -Version Latest
 . (Join-Path $PSScriptRoot 'Get-LocalSqlLoopbackConfigurationPlan.ps1')
+. (Join-Path $PSScriptRoot 'New-LocalSqlLoopbackRecoveryJournal.ps1')
 . (Join-Path $PSScriptRoot 'New-LocalSqlLoopbackWmiProvider.ps1')
 . (Join-Path $PSScriptRoot 'New-LocalSqlLoopbackServiceControlAdapter.ps1')
 . (Join-Path $PSScriptRoot 'Invoke-LocalSqlLoopbackControlledTransition.ps1')
@@ -30,6 +31,7 @@ function Assert-LocalSqlLoopbackLiveEntryApi {
     param(
         [Parameter(Mandatory)][scriptblock]$ReadPolicy,
         [Parameter(Mandatory)][Collections.IDictionary]$ConfigurationApi,
+        [Parameter(Mandatory)][scriptblock]$RecoveryJournalWriter,
         [Parameter(Mandatory)][scriptblock]$ControlApiFactory,
         [Parameter(Mandatory)][scriptblock]$TransitionInvoker
     )
@@ -37,6 +39,9 @@ function Assert-LocalSqlLoopbackLiveEntryApi {
     if (-not $ConfigurationApi.Contains('ReadObservation') -or
         $ConfigurationApi.ReadObservation -isnot [scriptblock]) {
         throw 'The live SQL entry configuration API is missing ReadObservation.'
+    }
+    if ($RecoveryJournalWriter -isnot [scriptblock]) {
+        throw 'The live SQL entry recovery journal writer is invalid.'
     }
 }
 
@@ -56,6 +61,7 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
         [Parameter(Mandatory)][string]$PolicyPath,
         [Parameter(Mandatory)][scriptblock]$ReadPolicy,
         [Parameter(Mandatory)][Collections.IDictionary]$ConfigurationApi,
+        [Parameter(Mandatory)][scriptblock]$RecoveryJournalWriter,
         [Parameter(Mandatory)][scriptblock]$ControlApiFactory,
         [Parameter(Mandatory)][scriptblock]$TransitionInvoker,
         [AllowEmptyString()][string]$ExpectedPlanSha256 = '',
@@ -75,6 +81,10 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
         approvalId=$(if ($Mode -ceq 'Execute') {$ApprovalId} else {$null})
         plan=$null
         transitionResult=$null
+        recoveryJournalPrepared=$false
+        recoveryJournalPath=$null
+        recoveryJournalSha256=$null
+        recoveryJournalLength=$null
         controlApiConstructed=$false
         blockers=@()
         manualRecoveryRequired=$false
@@ -91,7 +101,7 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
 
     try {
         Assert-LocalSqlLoopbackLiveEntryApi -ReadPolicy $ReadPolicy -ConfigurationApi $ConfigurationApi `
-            -ControlApiFactory $ControlApiFactory -TransitionInvoker $TransitionInvoker
+            -RecoveryJournalWriter $RecoveryJournalWriter -ControlApiFactory $ControlApiFactory -TransitionInvoker $TransitionInvoker
 
         $policy = & $ReadPolicy $PolicyPath
         $policyHash = [string](Get-LocalSqlLoopbackLiveRequiredMember -Value $policy -Name 'sha256' -Context 'SQL policy receipt')
@@ -140,6 +150,15 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
         }
 
         Assert-LocalSqlLoopbackApplyApi -Api $ConfigurationApi
+        $journalReceipt = & $RecoveryJournalWriter $ApprovalId $policyHash $result.planSha256 $result.snapshotSha256 $plan.preChangeSnapshot
+        Assert-LocalSqlLoopbackRecoveryJournalReceipt -Receipt $journalReceipt -ApprovalId $ApprovalId `
+            -PolicySha256 $policyHash -PlanSha256 $result.planSha256 -SnapshotSha256 $result.snapshotSha256
+        $result.approvalId = [string]$journalReceipt.approvalId
+        $result.recoveryJournalPrepared = $true
+        $result.recoveryJournalPath = [string]$journalReceipt.path
+        $result.recoveryJournalSha256 = [string]$journalReceipt.sha256
+        $result.recoveryJournalLength = [int64]$journalReceipt.length
+
         $controlApi = & $ControlApiFactory
         if ($controlApi -isnot [Collections.IDictionary]) {
             throw 'The SQL service-control factory did not return an API dictionary.'
@@ -196,6 +215,11 @@ function Invoke-LocalSqlLoopbackLiveTransition {
     $mode = $(if ($Execute) {'Execute'} else {'Preflight'})
     $policyApi = New-LocalSqlLoopbackConfigurationObservationApi
     $configurationApi = New-LocalSqlLoopbackWmiProvider
+    $recoveryJournalWriter = {
+        param($ApprovalId,$PolicySha256,$PlanSha256,$SnapshotSha256,$PreChangeSnapshot)
+        return New-LocalSqlLoopbackRecoveryJournal -ApprovalId $ApprovalId -PolicySha256 $PolicySha256 `
+            -PlanSha256 $PlanSha256 -ExpectedSnapshotSha256 $SnapshotSha256 -PreChangeSnapshot $PreChangeSnapshot
+    }.GetNewClosure()
     $controlApiFactory = { return New-LocalSqlLoopbackServiceControlAdapter }.GetNewClosure()
     $transitionInvoker = {
         param($Plan,$SnapshotSha256,$PolicySha256,$ConfigurationApi,$ControlApi)
@@ -205,7 +229,7 @@ function Invoke-LocalSqlLoopbackLiveTransition {
 
     return Invoke-LocalSqlLoopbackLiveTransitionCore -Mode $mode -PolicyPath $PolicyPath `
         -ReadPolicy $policyApi.ReadPolicy -ConfigurationApi $configurationApi `
-        -ControlApiFactory $controlApiFactory -TransitionInvoker $transitionInvoker `
+        -RecoveryJournalWriter $recoveryJournalWriter -ControlApiFactory $controlApiFactory -TransitionInvoker $transitionInvoker `
         -ExpectedPlanSha256 $ExpectedPlanSha256 -ExpectedSnapshotSha256 $ExpectedSnapshotSha256 `
         -ApprovalId $ApprovalId -ExecutionAcknowledgement $ExecutionAcknowledgement
 }
