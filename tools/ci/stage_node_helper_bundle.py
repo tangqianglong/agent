@@ -158,6 +158,36 @@ def _publish(stage: Path, root: Path, target: Path) -> None:
     _rename_no_replace(stage, target)
 
 
+def _verify_release_directory(directory: Path, *, gpgv: Path, scratch: Path) -> Path:
+    verify_directory(directory)
+    receipt = release.verify_distribution(
+        image=directory / "node.exe", manifest=directory / "SHASUMS256.txt",
+        signature=directory / "SHASUMS256.txt.sig", keyring=directory / "nodejs-keyring.kbx",
+        gpgv=gpgv, scratch=scratch)
+    require(isinstance(receipt, dict))
+    require(all(type(receipt.get(key)) is type(value) and receipt[key] == value
+                for key, value in RECEIPT_PINS.items()))
+    require(isinstance(receipt.get("evidenceDirectory"), str))
+    evidence = Path(receipt["evidenceDirectory"])
+    require(evidence.is_absolute() and evidence.parent == scratch)
+    release.checked_path(evidence, directory=True)
+    # Re-read *every* member after the external verifier, not only node.exe.
+    verify_directory(directory)
+    return evidence
+
+
+def _staging_receipt(target: Path, evidence: Path, *, publication_performed: bool) -> dict[str, object]:
+    return {"schema": "coding-agent-node-helper-staging/v1", "status": "staged",
+            "bundleId": bundle_name(), "publishedDirectory": str(target),
+            "manifestSha256": release.digest(manifest_bytes()),
+            "files": json.loads(manifest_bytes())["files"],
+            "releaseEvidenceDirectory": str(evidence),
+            "publicationDisposition": "published" if publication_performed else "verified-existing",
+            "publicationPerformed": publication_performed, "activationPerformed": False,
+            "productionAccepted": False,
+            "scope": "verified same-volume Windows directory publication or exact-target recovery only; not activation, power-loss durability, runtime lease, current key lifecycle, native DLL or vulnerability acceptance"}
+
+
 def stage_bundle(*, image: Path, worker: Path, manifest: Path, signature: Path,
                  keyring: Path, gpgv: Path, scratch: Path,
                  destination_root: Path) -> dict[str, object]:
@@ -174,7 +204,12 @@ def stage_bundle(*, image: Path, worker: Path, manifest: Path, signature: Path,
     target = destination_root / bundle_name()
     require_runtime_compatible_path(target / "node.exe")
     require(str(destination_root.resolve(strict=True)).casefold() == str(destination_root).casefold())
-    require(not os.path.lexists(target))
+    if os.path.lexists(target):
+        # A previous invocation may have committed the exact deterministic
+        # directory and then lost its process receipt. Never overwrite it:
+        # re-run the complete verifier and return a recovery-specific receipt.
+        evidence = _verify_release_directory(target, gpgv=gpgv, scratch=scratch)
+        return _staging_receipt(target, evidence, publication_performed=False)
     stage = Path(tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=destination_root))
     require(stage.resolve(strict=True).parent == destination_root.resolve(strict=True))
     # On failure retain only this owned incomplete directory for inspection;
@@ -185,29 +220,10 @@ def stage_bundle(*, image: Path, worker: Path, manifest: Path, signature: Path,
         output.write(manifest_bytes())
         output.flush()
         os.fsync(output.fileno())
-    verify_directory(stage)
-    receipt = release.verify_distribution(
-        image=stage / "node.exe", manifest=stage / "SHASUMS256.txt",
-        signature=stage / "SHASUMS256.txt.sig", keyring=stage / "nodejs-keyring.kbx",
-        gpgv=gpgv, scratch=scratch)
-    require(isinstance(receipt, dict))
-    require(all(type(receipt.get(key)) is type(value) and receipt[key] == value
-                for key, value in RECEIPT_PINS.items()))
-    require(isinstance(receipt.get("evidenceDirectory"), str))
-    evidence = Path(receipt["evidenceDirectory"])
-    require(evidence.is_absolute() and evidence.parent == scratch)
-    release.checked_path(evidence, directory=True)
-    # Re-read *every* member after the external verifier, not only node.exe.
-    verify_directory(stage)
+    evidence = _verify_release_directory(stage, gpgv=gpgv, scratch=scratch)
     _publish(stage, destination_root, target)
     verify_directory(target)
-    return {"schema": "coding-agent-node-helper-staging/v1", "status": "staged",
-            "bundleId": bundle_name(), "publishedDirectory": str(target),
-            "manifestSha256": release.digest(manifest_bytes()),
-            "files": json.loads(manifest_bytes())["files"],
-            "releaseEvidenceDirectory": str(evidence), "activationPerformed": False,
-            "productionAccepted": False,
-            "scope": "verified same-volume Windows directory publication only; not activation, power-loss durability, runtime lease, current key lifecycle, native DLL or vulnerability acceptance"}
+    return _staging_receipt(target, evidence, publication_performed=True)
 
 
 def main(argv: list[str] | None = None) -> int:

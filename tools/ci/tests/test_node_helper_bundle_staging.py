@@ -71,6 +71,8 @@ class StagingTests(unittest.TestCase):
         gate.verify_directory(self.target)
         self.assertEqual(receipt["publishedDirectory"], str(self.target))
         self.assertEqual(receipt["status"], "staged")
+        self.assertEqual(receipt["publicationDisposition"], "published")
+        self.assertIs(receipt["publicationPerformed"], True)
         self.assertIs(receipt["activationPerformed"], False)
         self.assertIs(receipt["productionAccepted"], False)
         self.verifier.assert_called_once()
@@ -102,13 +104,33 @@ class StagingTests(unittest.TestCase):
         self.assert_rejected()
         self.assertEqual(list(self.destination.iterdir()), [])
 
-    def test_existing_bundle_never_replaced(self):
+    def test_existing_exact_bundle_is_reverified_without_replacement(self):
         gate.stage_bundle(**self.options)
         original = {p.name: p.read_bytes() for p in self.target.iterdir()}
+
+        def verify_existing(**options):
+            self.assertEqual(options["image"].parent, self.target)
+            gate.verify_directory(self.target)
+            evidence = Path(tempfile.mkdtemp(prefix="node-release-", dir=self.scratch))
+            return gate.RECEIPT_PINS | {"evidenceDirectory": str(evidence)}
+
+        self.verifier.side_effect = verify_existing
+        receipt = gate.stage_bundle(**self.options)
+        self.assertEqual(receipt["publicationDisposition"], "verified-existing")
+        self.assertIs(receipt["publicationPerformed"], False)
+        self.assertEqual(original, {p.name: p.read_bytes() for p in self.target.iterdir()})
+        self.assertEqual(self.rename.call_count, 1)
+        self.assertEqual(list(self.destination.iterdir()), [self.target])
+
+    def test_existing_exact_bundle_reverification_failure_is_preserved(self):
+        gate.stage_bundle(**self.options)
+        original = {p.name: p.read_bytes() for p in self.target.iterdir()}
+        self.verifier.side_effect = gate.release.VerificationError("untrusted detail")
         with self.assertRaises(gate.release.VerificationError):
             gate.stage_bundle(**self.options)
         self.assertEqual(original, {p.name: p.read_bytes() for p in self.target.iterdir()})
         self.assertEqual(self.rename.call_count, 1)
+        self.assertEqual(list(self.destination.iterdir()), [self.target])
 
     def test_existing_file_at_target_never_overwritten(self):
         self.target.write_bytes(b"do not change")
@@ -116,6 +138,16 @@ class StagingTests(unittest.TestCase):
             gate.stage_bundle(**self.options)
         self.assertEqual(self.target.read_bytes(), b"do not change")
         self.assertEqual(list(self.destination.iterdir()), [self.target])
+
+    def test_existing_directory_with_extra_member_is_preserved_and_rejected(self):
+        gate.stage_bundle(**self.options)
+        extra = self.target / "unreviewed.dll"
+        extra.write_bytes(b"do not remove")
+        with self.assertRaises(gate.release.VerificationError):
+            gate.stage_bundle(**self.options)
+        self.assertEqual(extra.read_bytes(), b"do not remove")
+        self.assertEqual(self.rename.call_count, 1)
+        self.assertEqual(self.verifier.call_count, 1)
 
     def test_competing_directory_after_precheck_is_preserved(self):
         def compete(source, destination):
@@ -171,15 +203,34 @@ class StagingTests(unittest.TestCase):
         self.verifier.side_effect = rewrite
         self.assert_rejected()
 
-    def test_error_after_commit_keeps_complete_bundle_no_rollback(self):
+    def test_retry_recovers_exact_post_commit_bundle_without_replacement(self):
         original = gate.verify_directory
-        def reject_final(path):
+        failed = False
+
+        def reject_first_final_check(path):
+            nonlocal failed
             original(path)
-            if path == self.target:
+            if path == self.target and not failed:
+                failed = True
                 raise PermissionError("simulated post-commit read failure")
-        with patch.object(gate, "verify_directory", side_effect=reject_final):
+
+        with patch.object(gate, "verify_directory", side_effect=reject_first_final_check):
             with self.assertRaises(PermissionError):
                 gate.stage_bundle(**self.options)
+        original(self.target)
+
+        def verify_existing(**options):
+            self.assertEqual(options["image"].parent, self.target)
+            original(self.target)
+            evidence = Path(tempfile.mkdtemp(prefix="node-release-", dir=self.scratch))
+            return gate.RECEIPT_PINS | {"evidenceDirectory": str(evidence)}
+
+        self.verifier.side_effect = verify_existing
+        receipt = gate.stage_bundle(**self.options)
+        self.assertEqual(receipt["publicationDisposition"], "verified-existing")
+        self.assertIs(receipt["publicationPerformed"], False)
+        self.assertEqual(receipt["publishedDirectory"], str(self.target))
+        self.assertEqual(self.rename.call_count, 1)
         original(self.target)
 
     def test_drive_root_rejected(self):
