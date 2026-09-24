@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import stat
 import sys
 import uuid
@@ -26,6 +27,10 @@ MAX_TRAJECTORY_BYTES = 4 * 1024 * 1024
 MAX_TRAJECTORY_AGE = timedelta(hours=24)
 MAX_FUTURE_CLOCK_SKEW = timedelta(minutes=5)
 VERIFICATION_FAILURE_EXIT_CODE = 3
+EXPORTER_UTC_TIMESTAMP_PATTERN = re.compile(
+    r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?\+00:00",
+    flags=re.ASCII,
+)
 
 TOP_KEYS = {"schemaVersion", "redactionPolicyVersion", "exportId", "generatedAtUtc", "provider", "readOnly", "job", "events", "integrity", "redaction", "limitations"}
 JOB_KEYS = {"status", "runStatus", "attempt", "cancellationRequested", "isTerminal", "durationMilliseconds", "commitRequested", "requiresHumanApproval", "approvalMode", "result"}
@@ -236,13 +241,12 @@ def _utc_now() -> datetime:
 
 def _timestamp(value: Any) -> datetime:
     text = _string(value, "generatedAtUtc")
-    normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
+    if EXPORTER_UTC_TIMESTAMP_PATTERN.fullmatch(text) is None:
+        _fail("generatedAtUtc must use the canonical exporter UTC format")
     try:
-        parsed = datetime.fromisoformat(normalized)
+        parsed = datetime.fromisoformat(text)
     except ValueError as exc:
         raise VerificationError("generatedAtUtc is not an ISO-8601 timestamp") from exc
-    if parsed.utcoffset() is None or parsed.utcoffset().total_seconds() != 0:
-        _fail("generatedAtUtc must have an explicit UTC offset")
     return parsed.astimezone(timezone.utc)
 
 
@@ -347,12 +351,15 @@ def verify_trajectory_file(path_value: str) -> VerificationSummary:
     document = _parse(payload)
     _string(document["schemaVersion"], "schemaVersion", TRAJECTORY_SCHEMA)
     _string(document["redactionPolicyVersion"], "redactionPolicyVersion", REDACTION_SCHEMA)
+    export_id_text = _string(document["exportId"], "exportId")
     try:
-        export_id = uuid.UUID(_string(document["exportId"], "exportId"))
+        export_id = uuid.UUID(export_id_text)
     except ValueError as exc:
         raise VerificationError("exportId must be a UUID") from exc
     if export_id.int == 0:
         _fail("exportId must not be empty")
+    if export_id_text != str(export_id):
+        _fail("exportId must use canonical lowercase UUID text")
     generated_at = _timestamp(document["generatedAtUtc"])
     observed_at = _utc_now()
     if generated_at > observed_at + MAX_FUTURE_CLOCK_SKEW:

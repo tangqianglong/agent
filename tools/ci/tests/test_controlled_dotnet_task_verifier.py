@@ -176,6 +176,54 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
         self.assertEqual(64, len(receipt["trajectorySha256"]))
         self.assertEqual("", process.stderr)
 
+    def test_rejects_export_metadata_the_dotnet_exporter_cannot_emit(self) -> None:
+        cases = {
+            "braced-uppercase-export-id": (
+                "exportId",
+                "{2A21D92A-3AF2-4D11-B513-EB6B99F3532F}",
+                "exportId must use canonical lowercase UUID text",
+            ),
+            "hyphenless-export-id": (
+                "exportId",
+                "2a21d92a3af24d11b513eb6b99f3532f",
+                "exportId must use canonical lowercase UUID text",
+            ),
+            "space-separated-timestamp": (
+                "generatedAtUtc",
+                datetime.now(timezone.utc).isoformat().replace("T", " ", 1),
+                "generatedAtUtc must use the canonical exporter UTC format",
+            ),
+            "z-suffix-timestamp": (
+                "generatedAtUtc",
+                datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "generatedAtUtc must use the canonical exporter UTC format",
+            ),
+            "over-precise-timestamp": (
+                "generatedAtUtc",
+                datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.12345678+00:00"),
+                "generatedAtUtc must use the canonical exporter UTC format",
+            ),
+        }
+        for name, (field, value, expected) in cases.items():
+            with self.subTest(name=name):
+                document = valid_document()
+                document[field] = value
+                with self.assertRaisesRegex(MODULE.VerificationError, expected):
+                    self.verify(document)
+
+    def test_accepts_canonical_dotnet_export_metadata_variants(self) -> None:
+        observed_at = datetime(2026, 9, 24, 12, 34, 57, tzinfo=timezone.utc)
+        for generated_at in (
+            "2026-09-24T12:34:56+00:00",
+            "2026-09-24T12:34:56.1+00:00",
+            "2026-09-24T12:34:56.1234567+00:00",
+        ):
+            with self.subTest(generated_at=generated_at):
+                document = valid_document()
+                document["generatedAtUtc"] = generated_at
+                with mock.patch.object(MODULE, "_utc_now", return_value=observed_at):
+                    self.verify(document)
+
     def test_optional_restore_may_be_absent_but_build_and_test_are_required(self) -> None:
         document = valid_document()
         document["job"]["result"]["validation"]["restore"] = None
