@@ -157,6 +157,18 @@ def _open_file_identity(value: os.stat_result) -> tuple[int, int, int, int, int,
     return (*_path_identity(value), value.st_ctime_ns)
 
 
+def _assert_plain_path_components(resolved: Path) -> None:
+    current = Path(resolved.anchor)
+    for part in resolved.parts[1:]:
+        current /= part
+        try:
+            inspected = os.lstat(current)
+        except OSError as exc:
+            raise VerificationError("trajectory path component cannot be inspected") from exc
+        if stat.S_ISLNK(inspected.st_mode) or _is_reparse(inspected):
+            _fail("trajectory path must not traverse a symlink or reparse point")
+
+
 def _read_stable_file(path_value: str) -> bytes:
     supplied = Path(path_value)
     if not supplied.is_absolute():
@@ -167,15 +179,7 @@ def _read_stable_file(path_value: str) -> bytes:
         raise VerificationError("trajectory path cannot be resolved") from exc
     if resolved != supplied:
         _fail("trajectory path must already be canonical")
-    current = Path(resolved.anchor)
-    for part in resolved.parts[1:]:
-        current /= part
-        try:
-            inspected = os.lstat(current)
-        except OSError as exc:
-            raise VerificationError("trajectory path component cannot be inspected") from exc
-        if stat.S_ISLNK(inspected.st_mode) or _is_reparse(inspected):
-            _fail("trajectory path must not traverse a symlink or reparse point")
+    _assert_plain_path_components(resolved)
     try:
         before = os.stat(resolved, follow_symlinks=False)
     except OSError as exc:
@@ -211,6 +215,7 @@ def _read_stable_file(path_value: str) -> bytes:
         after_open = os.fstat(descriptor)
         if after_open.st_nlink != 1 or _open_file_identity(after_open) != _open_file_identity(opened):
             _fail("trajectory file changed while it was read")
+        _assert_plain_path_components(resolved)
     except OSError as exc:
         raise VerificationError("trajectory file could not be read") from exc
     finally:

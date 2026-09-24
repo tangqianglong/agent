@@ -597,6 +597,33 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
             with self.assertRaisesRegex(MODULE.VerificationError, "changed while it was read"):
                 MODULE.verify_trajectory_file(str(self.path))
 
+    def test_rejects_path_component_that_becomes_reparse_after_open(self) -> None:
+        self.write(valid_document())
+        real_lstat = MODULE.os.lstat
+        inspected_component = self.path.parent
+        component_calls = 0
+
+        def changing_lstat(path):
+            nonlocal component_calls
+            observed = real_lstat(path)
+            if Path(path) == inspected_component:
+                component_calls += 1
+                if component_calls == 2:
+                    return SimpleNamespace(
+                        st_mode=observed.st_mode,
+                        st_file_attributes=getattr(observed, "st_file_attributes", 0)
+                        | getattr(MODULE.stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400),
+                    )
+            return observed
+
+        with mock.patch.object(MODULE.os, "lstat", side_effect=changing_lstat):
+            with self.assertRaisesRegex(
+                MODULE.VerificationError,
+                "must not traverse a symlink or reparse point",
+            ):
+                MODULE.verify_trajectory_file(str(self.path))
+        self.assertEqual(2, component_calls)
+
     def test_rejects_hardlinked_evidence_file(self) -> None:
         self.write(valid_document())
         alias = self.path.with_name("trajectory-hardlink.json")
