@@ -181,10 +181,12 @@ class LocalNetworkTopologyPolicyTests(unittest.TestCase):
             manager.replace("  run_topology apply\n  run_topology verify", "  run_topology verify\n  run_topology apply", 1),
             manager.replace("      run_topology verify\n      run_topology remove", "      run_topology remove\n      run_topology verify", 1),
             manager.replace("  run_topology apply", "  run_topology apply || true", 1),
+            manager.replace("  trap 'exit 1' HUP INT TERM", "  trap 'exit 1' INT TERM", 1),
+            manager.replace("  trap - EXIT HUP INT TERM", "  trap - EXIT INT TERM", 1),
             manager.replace(',"rollbackOnFailure":true', "", 1),
             manager.replace(
-                '"liveProductionAcceptance":"pending"}\\n\'\n  trap - EXIT INT TERM',
-                '"liveProductionAcceptance":"pending"}\\n\'\n  :\n  trap - EXIT INT TERM',
+                '"liveProductionAcceptance":"pending"}\\n\'\n  trap - EXIT HUP INT TERM',
+                '"liveProductionAcceptance":"pending"}\\n\'\n  :\n  trap - EXIT HUP INT TERM',
                 1,
             ),
             manager.replace(

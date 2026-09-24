@@ -89,6 +89,8 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
             (b'  run_topology apply\n  run_topology verify', b'  run_topology verify\n  run_topology apply'),
             (b'      run_topology verify\n      run_topology remove', b'      run_topology remove\n      run_topology verify'),
             (b'  run_topology apply', b'  run_topology apply || true'),
+            (b"  trap 'exit 1' HUP INT TERM", b"  trap 'exit 1' INT TERM"),
+            (b"  trap - EXIT HUP INT TERM", b"  trap - EXIT INT TERM"),
             (b'"rollbackOnFailure":true', b'"rollbackOnFailure":false'),
             (b'"egressConfigured":false', b'"egressConfigured":true'),
             (b'"relayConfigured":false', b'"relayConfigured":true'),
@@ -109,12 +111,30 @@ class LocalNetworkNamespaceContractTests(unittest.TestCase):
         )
         receipt = text.index(receipt_fragment)
         apply = text.index("  run_topology apply")
-        trap_disable = text.index("  trap - EXIT INT TERM", apply)
+        trap_disable = text.index("  trap - EXIT HUP INT TERM", apply)
 
         with self.subTest(boundary="receipt-contract"):
             self.assertIn('"rollbackOnFailure":true', text[receipt:trap_disable])
         with self.subTest(boundary="publication-order"):
             self.assertLess(receipt, trap_disable)
+
+    def test_manager_cancellation_signals_cover_hup_through_started_receipt(self) -> None:
+        text = self.manager.decode("utf-8")
+        exit_trap = "  trap cleanup_created_on_exit EXIT"
+        signal_trap = "  trap 'exit 1' HUP INT TERM"
+        cleanup_disarm = "  trap - EXIT HUP INT TERM"
+        receipt = text.index(
+            'printf \'{"schema":"coding-agent-local-network-namespace-lifecycle/v1",'
+            '"status":"started-isolated-filtered"'
+        )
+
+        self.assertEqual(1, text.count(exit_trap))
+        self.assertEqual(1, text.count(signal_trap))
+        self.assertEqual(2, text.count(cleanup_disarm))
+        self.assertLess(text.index(exit_trap), text.index(signal_trap))
+        self.assertLess(text.index(signal_trap), receipt)
+        self.assertLess(receipt, text.rindex(cleanup_disarm))
+
     def test_rejects_topology_manager_hash_or_fail_closed_drift(self) -> None:
         mutations = (
             (b'choices=("apply", "verify", "verify-absent", "remove")', b'choices=("apply", "verify", "remove")'),

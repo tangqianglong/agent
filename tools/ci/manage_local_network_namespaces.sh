@@ -175,7 +175,7 @@ require_namespace_without_processes() {
 
 cleanup_created_on_exit() {
   local status=$?
-  trap - EXIT INT TERM
+  trap - EXIT HUP INT TERM
   if [[ -e "${TOPOLOGY_STATE}" || -L "${TOPOLOGY_STATE}" ]]; then
     run_topology remove
   else
@@ -210,7 +210,7 @@ start_namespaces() {
   require_namespace_absent "${API_NAMESPACE}"
   require_namespace_absent "${WORKER_NAMESPACE}"
   trap cleanup_created_on_exit EXIT
-  trap 'exit 1' INT TERM
+  trap 'exit 1' HUP INT TERM
   /usr/sbin/ip netns add "${API_NAMESPACE}"
   CREATED_API=1
   /usr/sbin/ip -n "${API_NAMESPACE}" link set dev lo up
@@ -228,7 +228,7 @@ start_namespaces() {
   run_topology apply
   run_topology verify
   printf '{"schema":"coding-agent-local-network-namespace-lifecycle/v1","status":"started-isolated-filtered","apiNamespace":"agent-api","workerNamespace":"agent-worker","roleLinks":2,"defaultRoutes":0,"networkPolicyConfigured":true,"relayConfigured":false,"egressConfigured":false,"rollbackOnFailure":true,"liveProductionAcceptance":"pending"}\n'
-  trap - EXIT INT TERM
+  trap - EXIT HUP INT TERM
 }
 
 stop_namespaces() {

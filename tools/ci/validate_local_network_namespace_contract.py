@@ -22,13 +22,13 @@ TRAFFIC_VALIDATOR_RELATIVE = Path("tools/ci/validate_local_network_topology_traf
 RUNTIME_CYCLE_RELATIVE = Path("tools/ci/validate_local_network_namespace_runtime_cycle.sh")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
 SHELL_LINT_RELATIVE = Path("tools/ci/lint_shell_scripts.sh")
-EXPECTED_MANAGER_SHA256 = "da3d7bd4f5232472716451098a510c5a306ec60270bf7f5d0c51a74eeecca267"
+EXPECTED_MANAGER_SHA256 = "c2b5bfb6f9ca5b4a43b677a49e40c5c9c68ca37a925fc77f331d6b904347ddc0"
 EXPECTED_TOPOLOGY_MANAGER_SHA256 = "d10f35d155dfe14c4cc056774cc64572962959f4086afb6c2ab3b707229b0d37"
 EXPECTED_SERVICE_SHA256 = "e5c176dcd3eae8cff905cefe01d961a2836254aab382fadbdb211b515343737b"
-EXPECTED_INSTALLER_SHA256 = "2b2d04eb60b07f5d5ea02445de0b2008ca6bb55c3d5acce3bd5bc8646eb1c328"
-EXPECTED_RUNTIME_VERIFIER_SHA256 = "efe2b98fb061edb7130d839f5464aa7c8f8bcd540991827e00e6d92f4d0a80b2"
+EXPECTED_INSTALLER_SHA256 = "4459dcbccf9463c937e811295ad0cdb5906a0a4b336682b350c959c83ccdfe19"
+EXPECTED_RUNTIME_VERIFIER_SHA256 = "3c9129b442e3cf6c5b19c357e20289421d16f71d5aec75237caa01baa924baa4"
 EXPECTED_TRAFFIC_VALIDATOR_SHA256 = "855517fa2ca8e29267171496eb82713115305c513b36e35d886db3228e1142b3"
-EXPECTED_RUNTIME_CYCLE_SHA256 = "d7bf8bdaf233216af324a7050cf2aa95968f929930a1af907c635d061c0ba5ae"
+EXPECTED_RUNTIME_CYCLE_SHA256 = "675333ee1c7ef174c307304be1e2fe6391c1f452f574303b3606ec47b040b131"
 
 
 class ContractError(ValueError):
@@ -157,9 +157,16 @@ def validate_manager(raw: bytes) -> None:
         '"status":"started-isolated-filtered"',
         start_verify,
     )
-    start_cleanup_disable = text.index("  trap - EXIT INT TERM", start_receipt)
-    if not start_apply < start_verify < start_receipt < start_cleanup_disable:
-        raise ContractError("network namespace start receipt escaped failure cleanup ordering")
+    if (text.count("  trap cleanup_created_on_exit EXIT") != 1
+            or text.count("  trap 'exit 1' HUP INT TERM") != 1
+            or text.count("  trap - EXIT HUP INT TERM") != 2):
+        raise ContractError("network namespace cancellation signal inventory differs")
+    exit_trap = text.index("  trap cleanup_created_on_exit EXIT")
+    signal_trap = text.index("  trap 'exit 1' HUP INT TERM", exit_trap)
+    cleanup_disarm = text.index("  trap - EXIT HUP INT TERM")
+    start_cleanup_disable = text.index("  trap - EXIT HUP INT TERM", start_receipt)
+    if not cleanup_disarm < exit_trap < signal_trap < start_apply < start_verify < start_receipt < start_cleanup_disable:
+        raise ContractError("network namespace signal cleanup or start receipt ordering differs")
     if (text.count('"networkPolicyConfigured":true') != 1
             or text.count('"networkPolicyConfigured":false') != 1
             or text.count('"relayConfigured":false') != 2
