@@ -39,10 +39,10 @@ function Reset-Fake {
     $script:policyHash=$script:LocalSqlLoopbackLivePolicySha256
     $script:policyCalls=0;$script:observationCalls=0;$script:journalCalls=0;$script:controlFactoryCalls=0;$script:transitionCalls=0;$script:setterCalls=0
     $script:journalFailure=$false;$script:journalReceiptOverride=$null;$script:events=@()
-    $script:factoryResult=@{RestartSqlService={param([int]$Attempt);throw 'must not be called by entrypoint unit test'}}
+    $script:factoryResult=@{RestartSqlService={param([int]$Attempt);throw 'must not be called by entrypoint unit test'};StartSqlService={param([int]$Attempt);throw 'must not be called by entrypoint unit test'}}
     $script:transitionResult=[pscustomobject]@{
-        schema='coding-agent-local-sql-loopback-controlled-transition/v1';status='transition-complete-runtime-verified';state='exact';blockers=@();manualRecoveryRequired=$false
-        mutation='attempted-via-injected-api';wmiMutation='delegated-to-injected-api';registryWrite='none';serviceRestart='attempted-via-injected-control-api'
+        schema='coding-agent-local-sql-loopback-controlled-transition/v2';status='transition-complete-runtime-verified';state='exact';blockers=@();manualRecoveryRequired=$false
+        mutation='attempted-via-injected-api';wmiMutation='delegated-to-injected-api';registryWrite='none';serviceRestart='attempted-via-injected-control-api';serviceStart='none'
         sqlQuery='none';certificateOrStoreAccess='none';crmDataAccess='none';fallbackAttempted=$false;liveProductionAcceptance='pending'
     }
 }
@@ -159,13 +159,19 @@ Add-Case 'mismatched-recovery-journal-receipt-stops-before-control-construction'
 }
 Add-Case 'execute-wires-exact-plan-journal-apis-and-result' {
     Reset-Fake;$p=Invoke-FakeCore;$r=Invoke-FakeExecuteFromPreflight $p
-    Assert-Equal 1 $script:journalCalls 'journal calls';Assert-Equal $p.baselineObservationSha256 $r.baselineObservationSha256 'baseline digest preserved';Assert-Equal 'journal,control,transition' ($script:events-join ',') 'admission ordering';Assert-Equal $true $r.recoveryJournalPrepared 'journal prepared';Assert-Equal (Get-LocalSqlLoopbackRecoveryJournalPath -ApprovalId '12345678-1234-1234-1234-1234567890ab') $r.recoveryJournalPath 'journal path';Assert-Equal ('c'*64) $r.recoveryJournalSha256 'journal hash';Assert-Equal 1 $script:controlFactoryCalls 'factory calls';Assert-Equal 1 $script:transitionCalls 'transition calls';Assert-Equal $true $r.controlApiConstructed 'control constructed';Assert-Equal 'transition-complete-runtime-verified' $r.status 'transition status';Assert-Equal 'exact' $r.state 'transition state';Assert-Equal 'attempted-via-injected-api' $r.mutation 'mutation projection';Assert-Equal 'attempted-via-injected-control-api' $r.serviceRestart 'restart projection';Assert-Equal $false $r.manualRecoveryRequired 'manual recovery';Assert-Equal 'pending' $r.liveProductionAcceptance 'acceptance pending'
+    Assert-Equal 1 $script:journalCalls 'journal calls';Assert-Equal $p.baselineObservationSha256 $r.baselineObservationSha256 'baseline digest preserved';Assert-Equal 'journal,control,transition' ($script:events-join ',') 'admission ordering';Assert-Equal $true $r.recoveryJournalPrepared 'journal prepared';Assert-Equal (Get-LocalSqlLoopbackRecoveryJournalPath -ApprovalId '12345678-1234-1234-1234-1234567890ab') $r.recoveryJournalPath 'journal path';Assert-Equal ('c'*64) $r.recoveryJournalSha256 'journal hash';Assert-Equal 1 $script:controlFactoryCalls 'factory calls';Assert-Equal 1 $script:transitionCalls 'transition calls';Assert-Equal $true $r.controlApiConstructed 'control constructed';Assert-Equal 'transition-complete-runtime-verified' $r.status 'transition status';Assert-Equal 'exact' $r.state 'transition state';Assert-Equal 'attempted-via-injected-api' $r.mutation 'mutation projection';Assert-Equal 'attempted-via-injected-control-api' $r.serviceRestart 'restart projection';Assert-Equal 'none' $r.serviceStart 'start projection';Assert-Equal $false $r.manualRecoveryRequired 'manual recovery';Assert-Equal 'pending' $r.liveProductionAcceptance 'acceptance pending'
+}
+Add-Case 'recovery-start-projection-is-preserved' {
+    Reset-Fake;$p=Invoke-FakeCore;$script:transitionResult.serviceRestart='attempted-via-injected-control-api';$script:transitionResult.serviceStart='attempted-via-injected-control-api';$r=Invoke-FakeExecuteFromPreflight $p;Assert-Equal 'attempted-via-injected-control-api' $r.serviceStart 'recovery start projection'
 }
 Add-Case 'invalid-control-factory-result-stops-before-transition' {
     Reset-Fake;$p=Invoke-FakeCore;$script:factoryResult=@{};$r=Invoke-FakeExecuteFromPreflight $p;Assert-Contains 'entry-contract-or-execution-error' $r.blockers 'control API blocker';Assert-Equal 1 $script:controlFactoryCalls 'factory calls';Assert-Equal 0 $script:transitionCalls 'no transition';Assert-Equal $false $r.controlApiConstructed 'not admitted as constructed'
 }
 Add-Case 'invalid-transition-boundary-requires-manual-recovery' {
     Reset-Fake;$p=Invoke-FakeCore;$script:transitionResult.registryWrite='attempted';$r=Invoke-FakeExecuteFromPreflight $p;Assert-Contains 'entry-contract-or-execution-error' $r.blockers 'transition boundary blocker';Assert-Equal $true $r.controlApiConstructed 'control constructed';Assert-Equal $true $r.manualRecoveryRequired 'conservative manual recovery'
+}
+Add-Case 'invalid-service-start-projection-requires-manual-recovery' {
+    Reset-Fake;$p=Invoke-FakeCore;$script:transitionResult.serviceStart='unbounded-fallback';$r=Invoke-FakeExecuteFromPreflight $p;Assert-Contains 'entry-contract-or-execution-error' $r.blockers 'invalid start projection blocker';Assert-Equal $true $r.manualRecoveryRequired 'invalid start projection is conservative'
 }
 Add-Case 'transition-manual-recovery-is-preserved' {
     Reset-Fake;$p=Invoke-FakeCore;$script:transitionResult.status='transition-failed-stopped-no-fallback';$script:transitionResult.state='failed-stopped-no-fallback';$script:transitionResult.blockers=@('recovery-restart-or-receipt-failed');$script:transitionResult.manualRecoveryRequired=$true;$r=Invoke-FakeExecuteFromPreflight $p;Assert-Contains 'recovery-restart-or-receipt-failed' $r.blockers 'transition blocker';Assert-Equal $true $r.manualRecoveryRequired 'manual recovery preserved'

@@ -11,9 +11,10 @@ function Assert-LocalSqlLoopbackTransitionControlApi {
     [CmdletBinding()]
     param([Parameter(Mandatory)][Collections.IDictionary]$ControlApi)
 
-    if (-not $ControlApi.Contains('RestartSqlService') -or
-        $ControlApi.RestartSqlService -isnot [scriptblock]) {
-        throw 'The injected transition control API is missing RestartSqlService.'
+    foreach ($name in @('RestartSqlService','StartSqlService')) {
+        if (-not $ControlApi.Contains($name) -or $ControlApi[$name] -isnot [scriptblock]) {
+            throw "The injected transition control API is missing $name."
+        }
     }
 }
 
@@ -79,6 +80,57 @@ function Assert-LocalSqlLoopbackTransitionRestartReceipt {
     }
 }
 
+function ConvertTo-LocalSqlLoopbackTransitionServiceObservation {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][object]$Observation)
+
+    Assert-LocalSqlLoopbackRollbackExactMembers -Value $Observation -Expected @(
+        'sqlService','protocol','ipEntries','listeners'
+    ) -Context 'transition service observation'
+    Assert-LocalSqlLoopbackRollbackExactMembers -Value $Observation.sqlService -Expected @(
+        'name','state','startMode','processId'
+    ) -Context 'transition service observation.sqlService'
+
+    $name = [string]$Observation.sqlService.name
+    $state = [string]$Observation.sqlService.state
+    $startMode = [string]$Observation.sqlService.startMode
+    $processId = [uint32]$Observation.sqlService.processId
+    if ($name -cne 'MSSQLSERVER' -or $startMode -cne 'Auto' -or $state -cnotin @('Running','Stopped') -or
+        ($state -ceq 'Running' -and $processId -eq 0) -or
+        ($state -ceq 'Stopped' -and $processId -ne 0)) {
+        throw 'The transition service observation is outside the exact Running/Stopped MSSQLSERVER contract.'
+    }
+    $configuration = ConvertTo-LocalSqlLoopbackRollbackObservationSnapshot -Observation ([pscustomobject]@{
+        protocol=$Observation.protocol
+        ipEntries=@($Observation.ipEntries)
+    })
+    return [pscustomobject]@{
+        state=$state
+        processId=$processId
+        configurationSha256=(Get-LocalSqlLoopbackRollbackSnapshotDigest -Snapshot $configuration)
+    }
+}
+
+function Assert-LocalSqlLoopbackTransitionStartReceipt {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][object]$Receipt)
+
+    Assert-LocalSqlLoopbackRollbackExactMembers -Value $Receipt -Expected @(
+        'schema','status','serviceName','attempt','previousState','previousProcessId','currentProcessId','state','startMode'
+    ) -Context 'SQL recovery start receipt'
+    if ([string]$Receipt.schema -cne 'coding-agent-local-sql-service-start-receipt/v1' -or
+        [string]$Receipt.status -cne 'start-complete' -or
+        [string]$Receipt.serviceName -cne 'MSSQLSERVER' -or
+        [int]$Receipt.attempt -ne 1 -or
+        [string]$Receipt.previousState -cne 'Stopped' -or
+        [uint32]$Receipt.previousProcessId -ne 0 -or
+        [uint32]$Receipt.currentProcessId -eq 0 -or
+        [string]$Receipt.state -cne 'Running' -or
+        [string]$Receipt.startMode -cne 'Auto') {
+        throw 'The SQL recovery start receipt identity or terminal state is invalid.'
+    }
+}
+
 function Invoke-LocalSqlLoopbackControlledTransition {
     [CmdletBinding()]
     param(
@@ -91,7 +143,7 @@ function Invoke-LocalSqlLoopbackControlledTransition {
 
     $expectedDigest = $ExpectedSnapshotSha256.ToLowerInvariant()
     $result = [ordered]@{
-        schema='coding-agent-local-sql-loopback-controlled-transition/v1'
+        schema='coding-agent-local-sql-loopback-controlled-transition/v2'
         status='transition-failed-stopped-no-fallback'
         state='failed-stopped-no-fallback'
         phase='preflight'
@@ -103,16 +155,23 @@ function Invoke-LocalSqlLoopbackControlledTransition {
         runtimeVerification=$null
         rollbackResult=$null
         recoveryRestartReceipt=$null
+        recoveryStartReceipt=$null
+        recoveryControlObservationState=$null
+        recoveryControlObservationProcessId=$null
+        recoveryControlConfigurationSha256=$null
         recoveryObservationSha256=$null
         blockers=@()
         restartAttempts=0
+        startAttempts=0
         rollbackAttempted=$false
         recoveryRestartAttempted=$false
+        recoveryStartAttempted=$false
         manualRecoveryRequired=$false
         mutation='none'
         wmiMutation='none'
         registryWrite='none'
         serviceRestart='none'
+        serviceStart='none'
         sqlQuery='none'
         certificateOrStoreAccess='none'
         crmDataAccess='none'
@@ -187,19 +246,23 @@ function Invoke-LocalSqlLoopbackControlledTransition {
         $result.phase = 'runtime-verification'
         $runtimePassed = $false
         $primaryProcessIdentityBound = $false
-        [Nullable[uint32]]$primaryObservedProcessId = $null
         try {
             $runtimeObservation = & $ConfigurationApi.ReadObservation
-            $runtime = Test-LocalSqlLoopbackRuntimeObservation -PolicySha256 $PolicySha256 -SqlService $runtimeObservation.sqlService -Protocol $runtimeObservation.protocol -IpEntries @($runtimeObservation.ipEntries) -Listeners @($runtimeObservation.listeners)
-            $runtimeCanonical = ConvertTo-LocalSqlLoopbackTransitionObservation -Observation $runtimeObservation
-            $primaryObservedProcessId = [Nullable[uint32]]([uint32]$runtimeCanonical.serviceProcessId)
-            $result.runtimeVerification = $runtime
-            $runtimePassed = [string]$runtime.status -ceq 'read-only-runtime-verification-passed' -and
-                [string]$runtime.state -ceq 'exact'
-            if (-not $runtimePassed) { $result.blockers += 'post-restart-runtime-verification-failed' }
-            if ($primaryRestartValid) {
-                $primaryProcessIdentityBound = [uint32]$runtimeCanonical.serviceProcessId -eq [uint32]$primary.currentProcessId
-                if (-not $primaryProcessIdentityBound) { $result.blockers += 'primary-restart-observation-identity-mismatch' }
+            $primaryService = ConvertTo-LocalSqlLoopbackTransitionServiceObservation -Observation $runtimeObservation
+            if ([string]$primaryService.state -ceq 'Stopped') {
+                $result.blockers += 'primary-service-stopped-after-control'
+            }
+            else {
+                $runtime = Test-LocalSqlLoopbackRuntimeObservation -PolicySha256 $PolicySha256 -SqlService $runtimeObservation.sqlService -Protocol $runtimeObservation.protocol -IpEntries @($runtimeObservation.ipEntries) -Listeners @($runtimeObservation.listeners)
+                $runtimeCanonical = ConvertTo-LocalSqlLoopbackTransitionObservation -Observation $runtimeObservation
+                $result.runtimeVerification = $runtime
+                $runtimePassed = [string]$runtime.status -ceq 'read-only-runtime-verification-passed' -and
+                    [string]$runtime.state -ceq 'exact'
+                if (-not $runtimePassed) { $result.blockers += 'post-restart-runtime-verification-failed' }
+                if ($primaryRestartValid) {
+                    $primaryProcessIdentityBound = [uint32]$runtimeCanonical.serviceProcessId -eq [uint32]$primary.currentProcessId
+                    if (-not $primaryProcessIdentityBound) { $result.blockers += 'primary-restart-observation-identity-mismatch' }
+                }
             }
         }
         catch {
@@ -226,23 +289,53 @@ function Invoke-LocalSqlLoopbackControlledTransition {
             return [pscustomobject]$result
         }
 
-        $result.phase = 'recovery-restart'
-        $result.recoveryRestartAttempted = $true
-        $result.restartAttempts = 2
+        $result.phase = 'recovery-control-observation'
         try {
-            $recovery = & $ControlApi.RestartSqlService ([int]2)
-            $result.recoveryRestartReceipt = $recovery
-            $expectedPrevious = if ($null -ne $primaryObservedProcessId) {
-                [Nullable[uint32]]([uint32]$primaryObservedProcessId)
+            $recoveryControlObservation = & $ConfigurationApi.ReadObservation
+            $recoveryService = ConvertTo-LocalSqlLoopbackTransitionServiceObservation -Observation $recoveryControlObservation
+            $result.recoveryControlObservationState = [string]$recoveryService.state
+            $result.recoveryControlObservationProcessId = [uint32]$recoveryService.processId
+            $result.recoveryControlConfigurationSha256 = [string]$recoveryService.configurationSha256
+            if ([string]$recoveryService.configurationSha256 -cne $expectedDigest) {
+                $result.blockers += 'recovery-control-configuration-drift'
+                throw 'The rollback configuration drifted before the recovery service-control action.'
             }
-            elseif ($primaryRestartValid) {
-                [Nullable[uint32]]([uint32]$result.primaryRestartReceipt.currentProcessId)
-            }
-            else { $null }
-            Assert-LocalSqlLoopbackTransitionRestartReceipt -Receipt $recovery -ExpectedAttempt 2 -ExpectedPreviousProcessId $expectedPrevious
         }
         catch {
-            $result.blockers += 'recovery-restart-or-receipt-failed'
+            $result.blockers += 'recovery-control-observation-failed'
+            $result.manualRecoveryRequired = $true
+            $result.blockers = @($result.blockers | Sort-Object -Unique)
+            return [pscustomobject]$result
+        }
+
+        [uint32]$expectedRecoveredProcessId = 0
+        [string]$recoveryIdentityBlocker = ''
+        try {
+            if ([string]$recoveryService.state -ceq 'Stopped') {
+                $result.phase = 'recovery-start'
+                $result.recoveryStartAttempted = $true
+                $result.startAttempts = 1
+                $result.serviceStart = 'attempted-via-injected-control-api'
+                $recovery = & $ControlApi.StartSqlService ([int]1)
+                $result.recoveryStartReceipt = $recovery
+                Assert-LocalSqlLoopbackTransitionStartReceipt -Receipt $recovery
+                $expectedRecoveredProcessId = [uint32]$recovery.currentProcessId
+                $recoveryIdentityBlocker = 'recovery-start-observation-identity-mismatch'
+            }
+            else {
+                $result.phase = 'recovery-restart'
+                $result.recoveryRestartAttempted = $true
+                $result.restartAttempts = 2
+                $recovery = & $ControlApi.RestartSqlService ([int]2)
+                $result.recoveryRestartReceipt = $recovery
+                Assert-LocalSqlLoopbackTransitionRestartReceipt -Receipt $recovery -ExpectedAttempt 2 `
+                    -ExpectedPreviousProcessId ([Nullable[uint32]]([uint32]$recoveryService.processId))
+                $expectedRecoveredProcessId = [uint32]$recovery.currentProcessId
+                $recoveryIdentityBlocker = 'recovery-restart-observation-identity-mismatch'
+            }
+        }
+        catch {
+            $result.blockers += $(if ([string]$recoveryService.state -ceq 'Stopped') {'recovery-start-or-receipt-failed'} else {'recovery-restart-or-receipt-failed'})
             $result.manualRecoveryRequired = $true
             $result.blockers = @($result.blockers | Sort-Object -Unique)
             return [pscustomobject]$result
@@ -252,9 +345,9 @@ function Invoke-LocalSqlLoopbackControlledTransition {
         try {
             $recovered = ConvertTo-LocalSqlLoopbackTransitionObservation -Observation (& $ConfigurationApi.ReadObservation)
             $result.recoveryObservationSha256 = [string]$recovered.digest
-            if ([uint32]$recovered.serviceProcessId -ne [uint32]$recovery.currentProcessId) {
-                $result.blockers += 'recovery-restart-observation-identity-mismatch'
-                throw 'The recovered SQL service process identity does not match the recovery restart receipt.'
+            if ([uint32]$recovered.serviceProcessId -ne $expectedRecoveredProcessId) {
+                $result.blockers += $recoveryIdentityBlocker
+                throw 'The recovered SQL service process identity does not match the recovery control receipt.'
             }
             if ([string]$recovered.digest -cne [string]$baseline.digest -or
                 [string]$recovered.configurationSha256 -cne $expectedDigest) {
@@ -276,7 +369,7 @@ function Invoke-LocalSqlLoopbackControlledTransition {
     }
     catch {
         $result.blockers = @($result.blockers + 'transition-contract-or-execution-error' | Sort-Object -Unique)
-        $result.manualRecoveryRequired = $result.restartAttempts -gt 0 -or
+        $result.manualRecoveryRequired = $result.restartAttempts -gt 0 -or $result.startAttempts -gt 0 -or
             ($null -ne $result.applyResult -and [int]$result.applyResult.mutationsAttempted -gt 0)
         $result.errorType = $_.Exception.GetType().FullName
         $result.errorId = $_.FullyQualifiedErrorId

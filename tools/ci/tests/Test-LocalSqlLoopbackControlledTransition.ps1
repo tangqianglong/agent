@@ -37,13 +37,18 @@ $script:service=$null
 $script:listeners=@()
 $script:configurationCalls=@()
 $script:restartCalls=@()
+$script:startCalls=@()
 $script:readCount=0
 $script:primaryMode='success'
 $script:recoveryMode='success'
+$script:startMode='success'
 $script:applyFailureStep=$null
 $script:rollbackFailure=$false
 $script:applyPreflightDrift=$false
 $script:recoveryObservationDrift=$false
+$script:recoveryControlConfigurationDrift=$false
+$script:rollbackReadbackComplete=$false
+$script:injectRecoveryControlDriftNow=$false
 
 function Reset-MockState {
     $base=New-BaseObservation
@@ -52,19 +57,28 @@ function Reset-MockState {
     $script:listeners=@()
     $script:configurationCalls=@()
     $script:restartCalls=@()
+    $script:startCalls=@()
     $script:readCount=0
     $script:primaryMode='success'
     $script:recoveryMode='success'
+    $script:startMode='success'
     $script:applyFailureStep=$null
     $script:rollbackFailure=$false
     $script:applyPreflightDrift=$false
     $script:recoveryObservationDrift=$false
+    $script:recoveryControlConfigurationDrift=$false
+    $script:rollbackReadbackComplete=$false
+    $script:injectRecoveryControlDriftNow=$false
 }
 
 function Get-MockObservation {
     $script:readCount++
     $snapshot=Copy-Value $script:state
     if($script:applyPreflightDrift -and $script:readCount-eq2){$snapshot.listenOnAllIPs=0}
+    if($script:injectRecoveryControlDriftNow){
+        $snapshot.listenOnAllIPs=0
+        $script:injectRecoveryControlDriftNow=$false
+    }
     $listeners=@($script:listeners|ForEach-Object{Copy-Value $_})
     if($script:recoveryObservationDrift -and $script:restartCalls.Count-ge2){
         $listeners=@([pscustomobject]@{localAddress='127.0.0.1';localPort=[uint16]1433;owningProcess=[uint32]$script:service.processId})
@@ -83,8 +97,23 @@ function Get-MockObservation {
 
 function New-MockConfigurationApi {
     return @{
-        ReadObservation={$script:configurationCalls+='read';Get-MockObservation}
-        ReadConfiguration={$script:configurationCalls+='read-config';$o=Get-MockObservation;[pscustomobject]@{protocol=$o.protocol;ipEntries=$o.ipEntries}}
+        ReadObservation={
+            $script:configurationCalls+='read'
+            if($script:recoveryControlConfigurationDrift -and $script:rollbackReadbackComplete){
+                $script:injectRecoveryControlDriftNow=$true
+                $script:rollbackReadbackComplete=$false
+            }
+            Get-MockObservation
+        }
+        ReadConfiguration={
+            $script:configurationCalls+='read-config'
+            $o=Get-MockObservation
+            if($script:recoveryControlConfigurationDrift -and $script:restartCalls.Count-eq1 -and $script:startCalls.Count-eq0 -and
+                [int]$script:state.enabled-eq0 -and [int]$script:state.listenOnAllIPs-eq1){
+                $script:rollbackReadbackComplete=$true
+            }
+            [pscustomobject]@{protocol=$o.protocol;ipEntries=$o.ipEntries}
+        }
         SetProtocolEnabled={param([int]$Enabled)
             $step="protocol:$Enabled";$script:configurationCalls+=$step
             if($script:rollbackFailure -and $Enabled-eq0){throw 'injected rollback failure'}
@@ -128,7 +157,12 @@ function New-MockControlApi {
             $current=[uint32](5000+$Attempt)
             $script:restartCalls+="restart:${Attempt}:$mode"
             if($mode-ceq'throw-before'){throw 'injected restart failure before result'}
-            $script:service.processId=$current
+            if($mode-ceq'stop-then-throw'){
+                $script:service.state='Stopped';$script:service.processId=[uint32]0;$script:listeners=@()
+                throw 'injected start failure after successful stop'
+            }
+            if([string]$script:service.state-cne'Running' -or [uint32]$script:service.processId-eq0){throw 'mock restart requires a running service'}
+            $script:service.state='Running';$script:service.processId=$current
             Set-RuntimeListenersFromConfiguration -Mode $mode
             if($mode-ceq'throw-after'){throw 'injected restart failure after possible mutation'}
             $receipt=[ordered]@{schema='coding-agent-local-sql-service-restart-receipt/v1';status='restart-complete';serviceName='MSSQLSERVER';attempt=$Attempt;previousProcessId=$previous;currentProcessId=$current;state='Running';startMode='Auto'}
@@ -136,6 +170,22 @@ function New-MockControlApi {
             if($mode-ceq'same-pid'){$receipt.currentProcessId=$previous}
             if($mode-ceq'wrong-lineage'){$receipt.previousProcessId=[uint32]9999}
             if($mode-ceq'forged-current'){$receipt.currentProcessId=[uint32](9000+$Attempt)}
+            return [pscustomobject]$receipt
+        }
+        StartSqlService={param([int]$Attempt)
+            $script:startCalls+="start:${Attempt}:$($script:startMode)"
+            if($Attempt-ne1){throw 'mock start accepts only attempt one'}
+            if([string]$script:service.state-cne'Stopped' -or [uint32]$script:service.processId-ne0){throw 'mock start requires a stopped service'}
+            if($script:startMode-ceq'throw-before'){throw 'injected recovery start failure before mutation'}
+            $script:service.state='Running';$script:service.processId=[uint32]6001
+            Set-RuntimeListenersFromConfiguration -Mode 'success'
+            if($script:startMode-ceq'throw-after'){throw 'injected recovery start failure after possible mutation'}
+            $receipt=[ordered]@{
+                schema='coding-agent-local-sql-service-start-receipt/v1';status='start-complete';serviceName='MSSQLSERVER';attempt=1
+                previousState='Stopped';previousProcessId=[uint32]0;currentProcessId=[uint32]6001;state='Running';startMode='Auto'
+            }
+            if($script:startMode-ceq'bad-schema'){$receipt.schema='wrong/v1'}
+            if($script:startMode-ceq'forged-current'){$receipt.currentProcessId=[uint32]9001}
             return [pscustomobject]$receipt
         }
     }
@@ -153,6 +203,7 @@ function Add-Test([string]$Name,[scriptblock]$Body){try{Reset-MockState;&$Body;$
 
 Add-Test 'success-one-restart-runtime-exact' {
     $r=Invoke-MockTransition
+    Assert-Equal 'coding-agent-local-sql-loopback-controlled-transition/v2' $r.schema 'result schema'
     Assert-Equal 'transition-complete-runtime-verified' $r.status 'success status'
     Assert-Equal 'exact' $r.state 'success state'
     Assert-Equal 1 $r.restartAttempts 'one restart'
@@ -169,6 +220,63 @@ Add-Test 'primary-throw-after-recovers-baseline' {
     Assert-Equal $true $r.rollbackAttempted 'rollback attempted'
     Assert-Equal $false $r.manualRecoveryRequired 'automatic recovery proved'
     Assert-Contains 'primary-restart-or-receipt-failed' $r.blockers 'primary fault retained'
+}
+Add-Test 'primary-stop-before-start-failure-recovers-with-one-bounded-start' {
+    $script:primaryMode='stop-then-throw'
+    $r=Invoke-MockTransition
+    Assert-Equal 'transition-failed-rolled-back-and-recovered' $r.status 'stopped service recovered status'
+    Assert-Equal 'baseline-restored-after-failed-transition' $r.state 'stopped service recovered state'
+    Assert-Equal 1 $r.restartAttempts 'only the failed primary restart is counted'
+    Assert-Equal 1 $r.startAttempts 'one bounded recovery start'
+    Assert-Equal $true $r.recoveryStartAttempted 'recovery start attempted'
+    Assert-Equal 'attempted-via-injected-control-api' $r.serviceStart 'start projection'
+    Assert-Equal $false $r.manualRecoveryRequired 'automatic stopped-service recovery proved'
+    Assert-Equal 1 $script:startCalls.Count 'start control called once'
+    Assert-Contains 'primary-restart-or-receipt-failed' $r.blockers 'primary start failure retained'
+}
+Add-Test 'recovery-control-configuration-drift-stops-before-second-control-action' {
+    $script:primaryMode='runtime-missing';$script:recoveryControlConfigurationDrift=$true
+    $r=Invoke-MockTransition
+    Assert-Contains 'recovery-control-configuration-drift' $r.blockers 'recovery control drift blocker'
+    Assert-Contains 'recovery-control-observation-failed' $r.blockers 'recovery observation blocker'
+    Assert-Equal 1 $r.restartAttempts 'no second restart after recovery drift'
+    Assert-Equal 0 $r.startAttempts 'no start after recovery drift'
+    Assert-Equal 1 $script:restartCalls.Count 'only primary restart invoked'
+    Assert-Equal 0 $script:startCalls.Count 'start not invoked'
+    Assert-Equal $true $r.manualRecoveryRequired 'drift after mutation requires manual recovery'
+}
+Add-Test 'recovery-control-configuration-drift-stops-before-recovery-start' {
+    $script:primaryMode='stop-then-throw';$script:recoveryControlConfigurationDrift=$true
+    $r=Invoke-MockTransition
+    Assert-Contains 'recovery-control-configuration-drift' $r.blockers 'stopped-service recovery control drift blocker'
+    Assert-Contains 'recovery-control-observation-failed' $r.blockers 'stopped-service recovery observation blocker'
+    Assert-Equal 'Stopped' $r.recoveryControlObservationState 'authoritative stopped state retained'
+    Assert-Equal 1 $r.restartAttempts 'only the failed primary restart is counted'
+    Assert-Equal 0 $r.startAttempts 'recovery start blocked before invocation'
+    Assert-Equal 1 $script:restartCalls.Count 'only primary restart invoked'
+    Assert-Equal 0 $script:startCalls.Count 'start not invoked after configuration drift'
+    Assert-Equal $true $r.manualRecoveryRequired 'drift with stopped service requires manual recovery'
+}
+Add-Test 'recovery-start-failure-requires-manual-action' {
+    $script:primaryMode='stop-then-throw';$script:startMode='throw-after'
+    $r=Invoke-MockTransition
+    Assert-Contains 'recovery-start-or-receipt-failed' $r.blockers 'recovery start blocker'
+    Assert-Equal 1 $r.startAttempts 'one bounded start attempt'
+    Assert-Equal $true $r.manualRecoveryRequired 'manual recovery after uncertain start'
+    Assert-Equal 1 $script:startCalls.Count 'start control remains single-shot'
+}
+Add-Test 'invalid-recovery-start-receipt-fails-closed' {
+    $script:primaryMode='stop-then-throw';$script:startMode='bad-schema'
+    $r=Invoke-MockTransition
+    Assert-Contains 'recovery-start-or-receipt-failed' $r.blockers 'invalid start receipt blocker'
+    Assert-Equal $true $r.manualRecoveryRequired 'invalid start receipt requires manual recovery'
+}
+Add-Test 'recovery-start-receipt-current-pid-must-match-observation' {
+    $script:primaryMode='stop-then-throw';$script:startMode='forged-current'
+    $r=Invoke-MockTransition
+    Assert-Contains 'recovery-start-observation-identity-mismatch' $r.blockers 'start observation identity blocker'
+    Assert-Contains 'recovery-verification-failed' $r.blockers 'start verification blocker'
+    Assert-Equal $true $r.manualRecoveryRequired 'forged start receipt requires manual recovery'
 }
 Add-Test 'runtime-missing-listener-recovers-baseline' {
     $script:primaryMode='runtime-missing'
@@ -220,6 +328,12 @@ Add-Test 'missing-control-method-stops-before-read' {
     $r=Invoke-MockTransition -ControlApi @{}
     Assert-Contains 'transition-contract-or-execution-error' $r.blockers 'control api blocker'
     Assert-Equal 0 $script:readCount 'no host read before control validation'
+}
+Add-Test 'missing-start-control-method-stops-before-read' {
+    $control=@{RestartSqlService={param([int]$Attempt)}}
+    $r=Invoke-MockTransition -ControlApi $control
+    Assert-Contains 'transition-contract-or-execution-error' $r.blockers 'missing start control blocker'
+    Assert-Equal 0 $script:readCount 'no host read before full control validation'
 }
 Add-Test 'partial-apply-failure-rolls-back-before-any-restart' {
     $script:applyFailureStep='entry:IP2'
@@ -294,7 +408,10 @@ Add-Test 'restart-count-never-exceeds-two' {
     $script:primaryMode='runtime-missing';$script:recoveryMode='throw-after'
     $r=Invoke-MockTransition
     Assert-True ($r.restartAttempts-le2) 'bounded restart count'
-    Assert-True ($script:restartCalls.Count-le2) 'control API called at most twice'
+    Assert-True ($r.startAttempts-le1) 'bounded start count'
+    Assert-True (($r.restartAttempts+$r.startAttempts)-le2) 'bounded total service-control count'
+    Assert-True ($script:restartCalls.Count-le2) 'restart API called at most twice'
+    Assert-True ($script:startCalls.Count-le1) 'start API called at most once'
 }
 
 $failed=@($results|Where-Object{-not$_.passed})

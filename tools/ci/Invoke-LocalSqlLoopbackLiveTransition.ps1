@@ -93,6 +93,7 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
         wmiMutation='none'
         registryWrite='none'
         serviceRestart='none'
+        serviceStart='none'
         sqlQuery='none'
         certificateOrStoreAccess='none'
         crmDataAccess='none'
@@ -177,9 +178,11 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
 
         $transition = & $TransitionInvoker $plan $result.snapshotSha256 $policyHash $ConfigurationApi $controlApi
         $transitionSchema = [string](Get-LocalSqlLoopbackLiveRequiredMember -Value $transition -Name 'schema' -Context 'controlled transition result')
-        if ($transitionSchema -cne 'coding-agent-local-sql-loopback-controlled-transition/v1' -or
+        if ($transitionSchema -cne 'coding-agent-local-sql-loopback-controlled-transition/v2' -or
             [string]$transition.liveProductionAcceptance -cne 'pending' -or
             [string]$transition.registryWrite -cne 'none' -or
+            [string]$transition.serviceRestart -cnotin @('none','attempted-via-injected-control-api') -or
+            [string]$transition.serviceStart -cnotin @('none','attempted-via-injected-control-api') -or
             [string]$transition.sqlQuery -cne 'none' -or
             [string]$transition.certificateOrStoreAccess -cne 'none' -or
             [string]$transition.crmDataAccess -cne 'none' -or
@@ -195,6 +198,7 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
         $result.mutation = [string]$transition.mutation
         $result.wmiMutation = [string]$transition.wmiMutation
         $result.serviceRestart = [string]$transition.serviceRestart
+        $result.serviceStart = [string]$transition.serviceStart
         return [pscustomobject]$result
     }
     catch {
