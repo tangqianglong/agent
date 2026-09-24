@@ -347,10 +347,10 @@ def _lifecycle(events: list[dict[str, Any]]) -> None:
         _fail("trajectory must begin with queued Job/Pending evidence")
     planning = _next(events, "Planning", "Planning", 0)
     development = _next(events, "Development", "Developing", planning)
-    review = _next(events, "Review", "Reviewing", development)
+    review = _next(events, "Review", "Reviewing", development, approved=True)
     initial_validation = _next(events, "Validation", "Validating", review)
     repair = _next(events, "Development", "Developing", initial_validation)
-    repair_review = _next(events, "Review", "Reviewing", repair)
+    repair_review = _next(events, "Review", "Reviewing", repair, approved=True)
     final_validation = _next(events, "Validation", "Validating", repair_review)
     # CherryPick approval-side integration is emitted as approval.* and the exporter
     # classifies that prefix as Approval before considering the Integrating status.

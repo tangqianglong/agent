@@ -67,10 +67,10 @@ def valid_document() -> dict[str, object]:
         event(1, "Pending", "Job"),
         event(2, "Planning", "Planning"),
         event(3, "Developing", "Development"),
-        event(4, "Reviewing", "Review"),
+        event(4, "Reviewing", "Review", True),
         event(5, "Validating", "Validation"),
         event(6, "Developing", "Development"),
-        event(7, "Reviewing", "Review"),
+        event(7, "Reviewing", "Review", True),
         event(8, "Validating", "Validation"),
         event(9, "Integrating", "Approval", True),
         event(10, "Succeeded", "Approval", True),
@@ -228,12 +228,14 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
                 ):
                     self.verify(document)
 
-    def test_accepts_review_decisions_on_review_events(self) -> None:
-        for approved in (False, True):
-            with self.subTest(approved=approved):
-                document = valid_document()
-                document["events"][3]["approved"] = approved
-                self.verify(document)
+    def test_accepts_rejected_review_before_a_completed_approved_review(self) -> None:
+        document = valid_document()
+        document["events"].insert(3, event(4, "Reviewing", "Review", False))
+        for sequence, item in enumerate(document["events"], 1):
+            item["sequence"] = sequence
+        for field in ("expectedLastSequence", "observedLastSequence", "eventsExported"):
+            document["integrity"][field] += 1
+        self.verify(document)
 
     def test_accepts_canonical_dotnet_export_metadata_variants(self) -> None:
         observed_at = datetime(2026, 9, 24, 12, 34, 57, tzinfo=timezone.utc)
@@ -295,6 +297,24 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
         document["job"]["result"]["validation"]["build"] = None
         with self.assertRaises(MODULE.VerificationError):
             self.verify(document)
+
+    def test_rejects_validation_without_a_completed_approved_review(self) -> None:
+        cases = {
+            "all-review-decisions-missing": (None, None),
+            "all-reviews-rejected": (False, False),
+            "repair-review-started-only": (True, None),
+            "repair-review-rejected": (True, False),
+        }
+        for name, (initial_approved, repair_approved) in cases.items():
+            with self.subTest(name=name):
+                document = valid_document()
+                document["events"][3]["approved"] = initial_approved
+                document["events"][6]["approved"] = repair_approved
+                with self.assertRaisesRegex(
+                    MODULE.VerificationError,
+                    "trajectory lacks ordered Review/Reviewing evidence with approved=true",
+                ):
+                    self.verify(document)
 
     def test_rejects_missing_or_out_of_order_lifecycle_evidence(self) -> None:
         mutations = []
