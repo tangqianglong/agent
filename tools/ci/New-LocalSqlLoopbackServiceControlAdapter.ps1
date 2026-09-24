@@ -1,14 +1,15 @@
 #Requires -Version 7.0
 
 # Exact, bounded Win32_Service adapter for the fixed local MSSQLSERVER restart boundary.
-# Constructing the adapter is side-effect free. Live service access begins only when the
-# returned RestartSqlService scriptblock is invoked. There is no alternate service,
+# Constructing the adapter is side-effect free. Live service access begins only when a
+# returned RestartSqlService or StartSqlService scriptblock is invoked. There is no alternate service,
 # registry, executable, remoting, SQL, certificate, retry, or fallback path.
 
 Set-StrictMode -Version Latest
 
 $script:LocalSqlLoopbackServiceName = 'MSSQLSERVER'
 $script:LocalSqlLoopbackServiceReceiptSchema = 'coding-agent-local-sql-service-restart-receipt/v1'
+$script:LocalSqlLoopbackServiceStartReceiptSchema = 'coding-agent-local-sql-service-start-receipt/v1'
 
 function New-LocalSqlLoopbackServiceControlCimLowLevelApi {
     [CmdletBinding()]
@@ -206,6 +207,34 @@ function New-LocalSqlLoopbackServiceControlAdapter {
     $capturedRequiredStableReads = $RequiredStableReads
     $capturedServiceName = $script:LocalSqlLoopbackServiceName
     $capturedReceiptSchema = $script:LocalSqlLoopbackServiceReceiptSchema
+    $capturedStartReceiptSchema = $script:LocalSqlLoopbackServiceStartReceiptSchema
+
+    $startSqlService = {
+        param([int]$Attempt)
+        if ($Attempt -ne 1) { throw 'StartSqlService accepts only controlled attempt one.' }
+
+        $before = Get-LocalSqlLoopbackExactServiceObservation -LowLevelApi $capturedApi
+        if ($before.state -cne 'Stopped' -or $before.processId -ne 0) {
+            throw 'MSSQLSERVER is not in the admitted stopped pre-start state.'
+        }
+
+        Invoke-LocalSqlLoopbackServiceMethod -LowLevelApi $capturedApi -InputObject $before.instance -MethodName 'StartService'
+        $after = Wait-LocalSqlLoopbackServiceTerminalState -LowLevelApi $capturedApi -TargetState 'Running' `
+            -PreviousProcessId ([uint32]0) -MaximumPolls $capturedMaximumPolls `
+            -PollIntervalMilliseconds $capturedPollIntervalMilliseconds -RequiredStableReads $capturedRequiredStableReads
+
+        return [pscustomobject][ordered]@{
+            schema=$capturedStartReceiptSchema
+            status='start-complete'
+            serviceName=$capturedServiceName
+            attempt=$Attempt
+            previousState='Stopped'
+            previousProcessId=[uint32]0
+            currentProcessId=[uint32]$after.processId
+            state='Running'
+            startMode='Auto'
+        }
+    }.GetNewClosure()
 
     $restartSqlService = {
         param([int]$Attempt)
@@ -238,5 +267,8 @@ function New-LocalSqlLoopbackServiceControlAdapter {
         }
     }.GetNewClosure()
 
-    return @{RestartSqlService=$restartSqlService}
+    return @{
+        RestartSqlService=$restartSqlService
+        StartSqlService=$startSqlService
+    }
 }

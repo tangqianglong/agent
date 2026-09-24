@@ -27,6 +27,14 @@ function New-HappySequence([uint32]$NewProcessId=5001){
         (New-Step @((New-Service 'Running' $NewProcessId)))
     )
 }
+function New-HappyStartSequence([uint32]$NewProcessId=5001){
+    return @(
+        (New-Step @((New-Service 'Stopped' 0))),
+        (New-Step @((New-Service 'Start Pending' 0))),
+        (New-Step @((New-Service 'Running' $NewProcessId))),
+        (New-Step @((New-Service 'Running' $NewProcessId)))
+    )
+}
 function Reset-Fake {
     $script:sequence=New-HappySequence
     $script:queryIndex=0
@@ -75,8 +83,9 @@ Add-Case 'construction-is-side-effect-free' {
     Assert-Equal 0 $script:queryCalls 'constructor query count'
     Assert-Equal 0 $script:methodCalls.Count 'constructor method count'
     Assert-Equal 0 $script:delays.Count 'constructor delay count'
-    Assert-Equal 1 $api.Count 'adapter member count'
+    Assert-Equal 2 $api.Count 'adapter member count'
     Assert-True ($api.Contains('RestartSqlService')) 'adapter RestartSqlService member'
+    Assert-True ($api.Contains('StartSqlService')) 'adapter StartSqlService member'
 }
 Add-Case 'happy-restart-emits-exact-transition-receipt' {
     Reset-Fake;$api=New-FakeAdapter;$receipt=&$api.RestartSqlService 1
@@ -95,6 +104,23 @@ Add-Case 'happy-restart-emits-exact-transition-receipt' {
     Assert-True ($script:delays.Count-le6) 'bounded delay count'
     Assert-LocalSqlLoopbackTransitionRestartReceipt -Receipt $receipt -ExpectedAttempt 1 -ExpectedPreviousProcessId ([Nullable[uint32]]([uint32]4242))
 }
+Add-Case 'happy-start-from-stopped-emits-exact-recovery-receipt' {
+    Reset-Fake;$script:sequence=New-HappyStartSequence;$api=New-FakeAdapter;$receipt=&$api.StartSqlService 1
+    Assert-Members $receipt @('schema','status','serviceName','attempt','previousState','previousProcessId','currentProcessId','state','startMode') 'start receipt members'
+    Assert-Equal 'coding-agent-local-sql-service-start-receipt/v1' $receipt.schema 'start receipt schema';Assert-Equal 'start-complete' $receipt.status 'start receipt status'
+    Assert-Equal 'MSSQLSERVER' $receipt.serviceName 'start service name';Assert-Equal 1 $receipt.attempt 'start attempt';Assert-Equal 'Stopped' $receipt.previousState 'previous state'
+    Assert-Equal 0 $receipt.previousProcessId 'previous pid';Assert-Equal 5001 $receipt.currentProcessId 'current pid';Assert-Equal 'Running' $receipt.state 'state';Assert-Equal 'Auto' $receipt.startMode 'start mode'
+    Assert-Sequence @('StartService') @($script:methodCalls.method) 'single start only';Assert-True ($script:queryCalls-le4) 'bounded start query count';Assert-True ($script:delays.Count-le3) 'bounded start delay count'
+}
+Add-Case 'start-from-running-or-malformed-stopped-state-fails-before-method' {
+    Reset-Fake;$script:sequence=@((New-Step @((New-Service 'Running' 4242))));$api=New-FakeAdapter;Assert-Throws {&$api.StartSqlService 1} 'not in the admitted stopped' 'running start';Assert-Equal 0 $script:methodCalls.Count 'running start method count'
+    Reset-Fake;$script:sequence=@((New-Step @((New-Service 'Stopped' 77))));$api=New-FakeAdapter;Assert-Throws {&$api.StartSqlService 1} 'retained a process identity' 'stopped pid';Assert-Equal 0 $script:methodCalls.Count 'stopped pid method count'
+    Reset-Fake;$script:sequence=@((New-Step @((New-Service 'Stopped' 0 -StartMode 'Manual'))));$api=New-FakeAdapter;Assert-Throws {&$api.StartSqlService 1} 'start mode' 'manual start';Assert-Equal 0 $script:methodCalls.Count 'manual start method count'
+}
+Add-Case 'direct-start-method-failure-and-timeout-never-retry-or-stop' {
+    Reset-Fake;$script:sequence=@((New-Step @((New-Service 'Stopped' 0))));$script:startResults=@([pscustomobject]@{ReturnValue=[uint32]2});$api=New-FakeAdapter;Assert-Throws {&$api.StartSqlService 1} 'ReturnValue 2' 'direct start return';Assert-Sequence @('StartService') @($script:methodCalls.method) 'direct start one method'
+    Reset-Fake;$script:sequence=@((New-Step @((New-Service 'Stopped' 0))),(New-Step @((New-Service 'Stopped' 0))));$api=New-FakeAdapter;Assert-Throws {&$api.StartSqlService 1} 'stable Running.*bounded polls' 'direct start timeout';Assert-Sequence @('StartService') @($script:methodCalls.method) 'direct start timeout one method'
+}
 Add-Case 'recovery-attempt-two-is-admitted' {
     Reset-Fake;$api=New-FakeAdapter;$receipt=&$api.RestartSqlService 2
     Assert-Equal 2 $receipt.attempt 'attempt two'
@@ -102,6 +128,7 @@ Add-Case 'recovery-attempt-two-is-admitted' {
 }
 Add-Case 'invalid-attempt-stops-before-query' {
     Reset-Fake;$api=New-FakeAdapter;Assert-Throws {&$api.RestartSqlService 3} 'attempt one or two' 'invalid attempt';Assert-Equal 0 $script:queryCalls 'invalid attempt query count'
+    Reset-Fake;$api=New-FakeAdapter;Assert-Throws {&$api.StartSqlService 2} 'only controlled attempt one' 'invalid start attempt';Assert-Equal 0 $script:queryCalls 'invalid start attempt query count'
 }
 
 foreach($missing in @('QueryExactService','InvokeServiceMethod','Delay')){
@@ -196,7 +223,7 @@ Add-Case 'source-has-bounded-single-service-control-path' {
 Add-Case 'live-low-level-api-is-not-invoked-by-construction' {
     Reset-Fake
     $api=New-LocalSqlLoopbackServiceControlAdapter -LowLevelApi (New-FakeLowLevelApi) -MaximumPolls 2 -PollIntervalMilliseconds 1 -RequiredStableReads 2
-    Assert-Equal 1 $api.Count 'constructed API member count';Assert-True ($api.Contains('RestartSqlService')) 'constructed RestartSqlService member';Assert-Equal 0 $script:queryCalls 'live-style construction query count'
+    Assert-Equal 2 $api.Count 'constructed API member count';Assert-True ($api.Contains('RestartSqlService')) 'constructed RestartSqlService member';Assert-True ($api.Contains('StartSqlService')) 'constructed StartSqlService member';Assert-Equal 0 $script:queryCalls 'live-style construction query count'
 }
 
 $failed=@($results|Where-Object{-not$_.passed})

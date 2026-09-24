@@ -65,6 +65,64 @@ function Assert-LocalSqlLoopbackRecoveryJournalReadReceipt {
     return $record
 }
 
+function ConvertTo-LocalSqlLoopbackRecoveryServiceObservation {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][object]$Observation)
+
+    Assert-LocalSqlLoopbackRollbackExactMembers -Value $Observation -Expected @(
+        'sqlService','protocol','ipEntries','listeners'
+    ) -Context 'recovery observation'
+    Assert-LocalSqlLoopbackRollbackExactMembers -Value $Observation.sqlService -Expected @(
+        'name','state','startMode','processId'
+    ) -Context 'recovery observation.sqlService'
+
+    $name=[string]$Observation.sqlService.name
+    $state=[string]$Observation.sqlService.state
+    $startMode=[string]$Observation.sqlService.startMode
+    $processId=[uint32]$Observation.sqlService.processId
+    if ($name -cne 'MSSQLSERVER' -or $startMode -cne 'Auto') {
+        throw 'The recovery observation is not the fixed automatic MSSQLSERVER service.'
+    }
+    if ($state -ceq 'Running') {
+        if ($processId -eq 0) { throw 'The running recovery observation has no MSSQLSERVER process identity.' }
+    }
+    elseif ($state -ceq 'Stopped') {
+        if ($processId -ne 0) { throw 'The stopped recovery observation retained an MSSQLSERVER process identity.' }
+        if (@($Observation.listeners).Count -ne 0) { throw 'The stopped recovery observation has a conflicting TCP/1433 listener.' }
+    }
+    else {
+        throw "The recovery observation service state is not admitted: $state"
+    }
+
+    return [pscustomobject]@{name=$name;state=$state;startMode=$startMode;processId=$processId}
+}
+
+function Assert-LocalSqlLoopbackRecoveryControlApi {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][Collections.IDictionary]$ControlApi)
+
+    Assert-LocalSqlLoopbackTransitionControlApi -ControlApi $ControlApi
+    if (-not $ControlApi.Contains('StartSqlService') -or $ControlApi.StartSqlService -isnot [scriptblock]) {
+        throw 'The injected recovery control API is missing StartSqlService.'
+    }
+}
+
+function Assert-LocalSqlLoopbackRecoveryStartReceipt {
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][object]$Receipt)
+
+    Assert-LocalSqlLoopbackRollbackExactMembers -Value $Receipt -Expected @(
+        'schema','status','serviceName','attempt','previousState','previousProcessId','currentProcessId','state','startMode'
+    ) -Context 'SQL recovery start receipt'
+    if ([string]$Receipt.schema -cne 'coding-agent-local-sql-service-start-receipt/v1' -or
+        [string]$Receipt.status -cne 'start-complete' -or [string]$Receipt.serviceName -cne 'MSSQLSERVER' -or
+        [int]$Receipt.attempt -ne 1 -or [string]$Receipt.previousState -cne 'Stopped' -or
+        [uint32]$Receipt.previousProcessId -ne 0 -or [uint32]$Receipt.currentProcessId -eq 0 -or
+        [string]$Receipt.state -cne 'Running' -or [string]$Receipt.startMode -cne 'Auto') {
+        throw 'The SQL recovery start receipt identity or terminal state is invalid.'
+    }
+}
+
 function Test-LocalSqlLoopbackRecoveryTargetObservation {
     [CmdletBinding()]
     param([Parameter(Mandatory)][object]$Observation,[Parameter(Mandatory)][string]$PolicySha256)
@@ -89,7 +147,7 @@ function Invoke-LocalSqlLoopbackRecoveryCore {
     )
 
     $result=[ordered]@{
-        schema='coding-agent-local-sql-loopback-recovery-entry/v1'
+        schema='coding-agent-local-sql-loopback-recovery-entry/v2'
         status='recovery-entry-failed-stopped-no-fallback'
         state='failed-stopped-no-fallback'
         mode=$Mode.ToLowerInvariant()
@@ -102,10 +160,13 @@ function Invoke-LocalSqlLoopbackRecoveryCore {
         baselineObservationSha256=$null
         currentObservationSha256=$null
         currentObservationCanonical=$false
+        initialServiceState=$null
+        initialServiceProcessId=$null
         targetRuntimeExact=$false
         recoveryRequired=$false
         rollbackResult=$null
         restartReceipt=$null
+        startReceipt=$null
         controlApiConstructed=$false
         mutationBoundaryCrossed=$false
         blockers=@()
@@ -114,6 +175,7 @@ function Invoke-LocalSqlLoopbackRecoveryCore {
         wmiMutation='none'
         registryWrite='none'
         serviceRestart='none'
+        serviceStart='none'
         sqlQuery='none'
         certificateOrStoreAccess='none'
         crmDataAccess='none'
@@ -145,6 +207,9 @@ function Invoke-LocalSqlLoopbackRecoveryCore {
         $result.snapshotSha256=[string]$record.snapshotSha256;$result.baselineObservationSha256=[string]$record.baselineObservationSha256
 
         $observation=& $ConfigurationApi.ReadObservation
+        $initialService=ConvertTo-LocalSqlLoopbackRecoveryServiceObservation -Observation $observation
+        $result.initialServiceState=[string]$initialService.state
+        $result.initialServiceProcessId=[uint32]$initialService.processId
         try {
             $canonical=ConvertTo-LocalSqlLoopbackTransitionObservation -Observation $observation
             $result.currentObservationCanonical=$true
@@ -153,8 +218,10 @@ function Invoke-LocalSqlLoopbackRecoveryCore {
         catch {
             $result.currentObservationCanonical=$false
         }
-        $runtime=Test-LocalSqlLoopbackRecoveryTargetObservation -Observation $observation -PolicySha256 $policyHash
-        $result.targetRuntimeExact=([string]$runtime.state -ceq 'exact' -and @($runtime.blockers).Count -eq 0)
+        if ([string]$initialService.state -ceq 'Running') {
+            $runtime=Test-LocalSqlLoopbackRecoveryTargetObservation -Observation $observation -PolicySha256 $policyHash
+            $result.targetRuntimeExact=([string]$runtime.state -ceq 'exact' -and @($runtime.blockers).Count -eq 0)
+        }
 
         if ($result.currentObservationCanonical -and [string]$result.currentObservationSha256 -ceq [string]$result.baselineObservationSha256) {
             $result.status=$(if($Mode-ceq'Execute'){'recovery-not-required-baseline-already-restored'}else{'read-only-recovery-preflight-complete'})
@@ -173,7 +240,7 @@ function Invoke-LocalSqlLoopbackRecoveryCore {
         Assert-LocalSqlLoopbackRollbackApi -Api $ConfigurationApi
         $controlApi=& $ControlApiFactory
         if ($controlApi -isnot [Collections.IDictionary]) { throw 'The SQL recovery service-control factory did not return an API dictionary.' }
-        Assert-LocalSqlLoopbackTransitionControlApi -ControlApi $controlApi
+        Assert-LocalSqlLoopbackRecoveryControlApi -ControlApi $controlApi
         $result.controlApiConstructed=$true
 
         $result.mutationBoundaryCrossed=$true
@@ -202,11 +269,17 @@ function Invoke-LocalSqlLoopbackRecoveryCore {
         }
         $result.mutation=[string]$rollback.mutation;$result.wmiMutation=[string]$rollback.wmiMutation
 
-        [Nullable[uint32]]$previousProcessId=$null
-        try { if ([uint32]$observation.sqlService.processId -gt 0) { $previousProcessId=[uint32]$observation.sqlService.processId } } catch {}
-        $restart=& $controlApi.RestartSqlService 1
-        Assert-LocalSqlLoopbackTransitionRestartReceipt -Receipt $restart -ExpectedAttempt 1 -ExpectedPreviousProcessId $previousProcessId
-        $result.restartReceipt=$restart;$result.serviceRestart='attempted-via-injected-control-api'
+        if ([string]$initialService.state -ceq 'Stopped') {
+            $start=& $controlApi.StartSqlService 1
+            Assert-LocalSqlLoopbackRecoveryStartReceipt -Receipt $start
+            $result.startReceipt=$start;$result.serviceStart='attempted-via-injected-control-api'
+        }
+        else {
+            $restart=& $controlApi.RestartSqlService 1
+            Assert-LocalSqlLoopbackTransitionRestartReceipt -Receipt $restart -ExpectedAttempt 1 `
+                -ExpectedPreviousProcessId ([Nullable[uint32]]([uint32]$initialService.processId))
+            $result.restartReceipt=$restart;$result.serviceRestart='attempted-via-injected-control-api'
+        }
 
         $recovered=ConvertTo-LocalSqlLoopbackTransitionObservation -Observation (& $ConfigurationApi.ReadObservation)
         $result.currentObservationCanonical=$true;$result.currentObservationSha256=[string]$recovered.digest

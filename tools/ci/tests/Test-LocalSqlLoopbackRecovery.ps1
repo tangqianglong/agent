@@ -40,6 +40,11 @@ function New-DriftRawObservation {
     $value.protocol.enabled=1
     return $value
 }
+function New-StoppedRawObservation {
+    $value=Copy-Value (New-BaselineRawObservation)
+    $value.sqlService.state='Stopped';$value.sqlService.processId=[uint32]0;$value.listeners=@()
+    return $value
+}
 function New-ValidRollbackResult([string]$State='snapshot-restored-awaiting-separately-approved-restart'){
     $mutated=$State-ceq'snapshot-restored-awaiting-separately-approved-restart'
     return [pscustomobject][ordered]@{
@@ -53,6 +58,9 @@ function New-ValidRollbackResult([string]$State='snapshot-restored-awaiting-sepa
 }
 function New-RestartReceipt([uint32]$PreviousProcessId=4242,[uint32]$CurrentProcessId=6262){
     return [pscustomobject][ordered]@{schema='coding-agent-local-sql-service-restart-receipt/v1';status='restart-complete';serviceName='MSSQLSERVER';attempt=1;previousProcessId=$PreviousProcessId;currentProcessId=$CurrentProcessId;state='Running';startMode='Auto'}
+}
+function New-StartReceipt([uint32]$CurrentProcessId=6262){
+    return [pscustomobject][ordered]@{schema='coding-agent-local-sql-service-start-receipt/v1';status='start-complete';serviceName='MSSQLSERVER';attempt=1;previousState='Stopped';previousProcessId=[uint32]0;currentProcessId=$CurrentProcessId;state='Running';startMode='Auto'}
 }
 
 function Reset-Fake {
@@ -70,8 +78,8 @@ function Reset-Fake {
         snapshotSha256=$script:snapshotSha256;baselineObservationSha256=$script:baselineSha256;record=$script:record;liveProductionAcceptance='pending'
     }
     $script:policyHash=$script:PolicySha256;$script:observations=@($script:baselineRaw);$script:observationCalls=0;$script:policyCalls=0;$script:journalCalls=0
-    $script:controlFactoryCalls=0;$script:rollbackCalls=0;$script:restartCalls=0;$script:setterCalls=0;$script:events=@()
-    $script:journalFailure=$false;$script:rollbackResult=New-ValidRollbackResult;$script:restartReceipt=New-RestartReceipt
+    $script:controlFactoryCalls=0;$script:rollbackCalls=0;$script:restartCalls=0;$script:startCalls=0;$script:setterCalls=0;$script:events=@()
+    $script:journalFailure=$false;$script:rollbackResult=New-ValidRollbackResult;$script:restartReceipt=New-RestartReceipt;$script:startReceipt=New-StartReceipt
     $script:configurationApi=@{
         ReadObservation={
             $index=[Math]::Min($script:observationCalls,$script:observations.Count-1);$script:observationCalls++;return Copy-Value $script:observations[$index]
@@ -93,7 +101,10 @@ function New-FakeJournalReader {return {
 }}
 function New-FakeControlFactory {return {
     $script:controlFactoryCalls++;$script:events+='control'
-    return @{RestartSqlService={param([int]$Attempt)$script:restartCalls++;$script:events+='restart';Assert-Equal 1 $Attempt 'restart attempt';return $script:restartReceipt}}
+    return @{
+        RestartSqlService={param([int]$Attempt)$script:restartCalls++;$script:events+='restart';Assert-Equal 1 $Attempt 'restart attempt';return $script:restartReceipt}
+        StartSqlService={param([int]$Attempt)$script:startCalls++;$script:events+='start';Assert-Equal 1 $Attempt 'start attempt';return $script:startReceipt}
+    }
 }}
 function New-FakeRollbackInvoker {return {
     param($Snapshot,$SnapshotSha256,$PolicySha256,$ConfigurationApi)
@@ -126,6 +137,12 @@ Add-Case 'preflight-identifies-recovery-required-without-mutation' {
     Assert-Equal 'recovery-required' $r.state 'state';Assert-Equal $true $r.recoveryRequired 'required';Assert-Contains 'recovery-required' $r.blockers 'blocker'
     Assert-Equal 0 $script:controlFactoryCalls 'no control';Assert-Equal 0 $script:rollbackCalls 'no rollback';Assert-Equal 0 $script:restartCalls 'no restart';Assert-Equal $false $r.manualRecoveryRequired 'preflight is actionable'
 }
+Add-Case 'preflight-classifies-an-exact-stopped-service-as-recoverable-without-mutation' {
+    Reset-Fake;$script:observations=@(New-StoppedRawObservation);$r=Invoke-FakeCore
+    Assert-Equal 'coding-agent-local-sql-loopback-recovery-entry/v2' $r.schema 'schema';Assert-Equal 'recovery-required' $r.state 'state';Assert-Equal 'Stopped' $r.initialServiceState 'service state'
+    Assert-Equal 0 $r.initialServiceProcessId 'service pid';Assert-Equal $false $r.currentObservationCanonical 'stopped observation is not running canonical';Assert-Equal $false $r.targetRuntimeExact 'not transition target'
+    Assert-Equal 0 $script:controlFactoryCalls 'no control';Assert-Equal 0 $script:rollbackCalls 'no rollback';Assert-Equal 0 $script:startCalls 'no start';Assert-Equal 0 $script:restartCalls 'no restart'
+}
 Add-Case 'policy-and-journal-validation-fail-before-observation-or-mutation' {
     Reset-Fake;$script:policyHash='0'*64;$r=Invoke-FakeCore;Assert-Contains 'recovery-entry-contract-or-execution-error' $r.blockers 'policy blocker';Assert-Equal 0 $script:journalCalls 'no journal';Assert-Equal 0 $script:observationCalls 'no observation'
     Reset-Fake;$script:journal.policySha256='0'*64;$r=Invoke-FakeCore;Assert-Contains 'recovery-entry-contract-or-execution-error' $r.blockers 'journal blocker';Assert-Equal 0 $script:observationCalls 'no observation';Assert-Equal 0 $script:controlFactoryCalls 'no control'
@@ -153,11 +170,33 @@ Add-Case 'execute-restores-snapshot-restarts-once-and-verifies-full-baseline' {
     Assert-Equal $script:baselineSha256 $r.currentObservationSha256 'final baseline';Assert-Equal 'attempted-via-injected-api' $r.mutation 'mutation';Assert-Equal 'attempted-via-injected-control-api' $r.serviceRestart 'restart projection'
     Assert-Equal $false $r.manualRecoveryRequired 'no manual recovery';Assert-Equal $true $r.journalRetained 'journal retained';Assert-Equal 'pending' $r.liveProductionAcceptance 'pending'
 }
+Add-Case 'execute-recovers-an-exact-stopped-baseline-with-one-start-and-no-restart' {
+    Reset-Fake;$script:observations=@((New-StoppedRawObservation),(New-BaselineRawObservation -ProcessId 6262));$script:rollbackResult=New-ValidRollbackResult -State 'already-exact';$r=Invoke-FakeExecute
+    Assert-Equal 'recovery-complete-baseline-verified' $r.status 'status';Assert-Equal 'baseline-restored' $r.state 'state';Assert-Equal $false $r.recoveryRequired 'complete'
+    Assert-Equal 'journal,control,rollback,start' ($script:events-join ',') 'ordering';Assert-Equal 1 $script:startCalls 'one start';Assert-Equal 0 $script:restartCalls 'no restart'
+    Assert-Equal 'coding-agent-local-sql-service-start-receipt/v1' $r.startReceipt.schema 'start receipt';Assert-Equal $null $r.restartReceipt 'no restart receipt'
+    Assert-Equal 'attempted-via-injected-control-api' $r.serviceStart 'start projection';Assert-Equal 'none' $r.serviceRestart 'restart projection';Assert-Equal $false $r.manualRecoveryRequired 'no manual recovery'
+}
 Add-Case 'invalid-control-api-stops-before-rollback' {
     Reset-Fake;$script:observations=@(New-DriftRawObservation)
     $badFactory={$script:controlFactoryCalls++;return @{}}
     $r=Invoke-LocalSqlLoopbackRecoveryCore -Mode Execute -PolicyPath 'mock' -ReadPolicy (New-FakeReadPolicy) -ConfigurationApi $script:configurationApi -JournalReader (New-FakeJournalReader) -ControlApiFactory $badFactory -RollbackInvoker (New-FakeRollbackInvoker) -ApprovalId $script:ApprovalId -ExpectedJournalSha256 $script:JournalSha256 -ExecutionAcknowledgement 'APPROVE-SHARED-MSSQLSERVER-LOOPBACK-RECOVERY'
     Assert-Contains 'recovery-entry-contract-or-execution-error' $r.blockers 'control blocker';Assert-Equal 0 $script:rollbackCalls 'no rollback';Assert-Equal $false $r.mutationBoundaryCrossed 'no mutation boundary';Assert-Equal $false $r.manualRecoveryRequired 'no manual recovery'
+
+    Reset-Fake;$script:observations=@(New-StoppedRawObservation)
+    $restartOnlyFactory={$script:controlFactoryCalls++;return @{RestartSqlService={param([int]$Attempt);throw 'must not run'}}}
+    $r=Invoke-LocalSqlLoopbackRecoveryCore -Mode Execute -PolicyPath 'mock' -ReadPolicy (New-FakeReadPolicy) -ConfigurationApi $script:configurationApi -JournalReader (New-FakeJournalReader) -ControlApiFactory $restartOnlyFactory -RollbackInvoker (New-FakeRollbackInvoker) -ApprovalId $script:ApprovalId -ExpectedJournalSha256 $script:JournalSha256 -ExecutionAcknowledgement 'APPROVE-SHARED-MSSQLSERVER-LOOPBACK-RECOVERY'
+    Assert-Contains 'recovery-entry-contract-or-execution-error' $r.blockers 'missing start blocker';Assert-Equal 0 $script:rollbackCalls 'missing start no rollback';Assert-Equal $false $r.mutationBoundaryCrossed 'missing start no mutation boundary';Assert-Equal $false $r.manualRecoveryRequired 'missing start no manual recovery'
+}
+Add-Case 'invalid-start-receipt-or-stopped-observation-fails-closed' {
+    Reset-Fake;$script:observations=@(New-StoppedRawObservation);$script:rollbackResult=New-ValidRollbackResult -State 'already-exact';$script:startReceipt.currentProcessId=[uint32]0;$r=Invoke-FakeExecute
+    Assert-Contains 'recovery-entry-contract-or-execution-error' $r.blockers 'start receipt blocker';Assert-Equal 1 $script:startCalls 'one start';Assert-Equal 0 $script:restartCalls 'no restart';Assert-Equal $true $r.manualRecoveryRequired 'start failure manual recovery'
+
+    Reset-Fake;$stopped=New-StoppedRawObservation;$stopped.listeners=@([pscustomobject]@{localAddress='127.0.0.1';localPort=[uint16]1433;owningProcess=[uint32]9999});$script:observations=@($stopped);$r=Invoke-FakeExecute
+    Assert-Contains 'recovery-entry-contract-or-execution-error' $r.blockers 'conflicting listener blocker';Assert-Equal 0 $script:controlFactoryCalls 'listener conflict no control';Assert-Equal 0 $script:rollbackCalls 'listener conflict no rollback';Assert-Equal $false $r.mutationBoundaryCrossed 'listener conflict no mutation';Assert-Equal $false $r.manualRecoveryRequired 'listener conflict no manual recovery'
+
+    Reset-Fake;$pending=New-StoppedRawObservation;$pending.sqlService.state='Stop Pending';$script:observations=@($pending);$r=Invoke-FakeExecute
+    Assert-Contains 'recovery-entry-contract-or-execution-error' $r.blockers 'pending state blocker';Assert-Equal 0 $script:controlFactoryCalls 'pending no control';Assert-Equal 0 $script:rollbackCalls 'pending no rollback';Assert-Equal $false $r.manualRecoveryRequired 'pending no manual recovery'
 }
 Add-Case 'invalid-rollback-receipt-stops-before-restart-and-is-conservative' {
     Reset-Fake;$script:observations=@(New-DriftRawObservation);$script:rollbackResult=New-ValidRollbackResult;$script:rollbackResult.actualSnapshotSha256='0'*64;$r=Invoke-FakeExecute
@@ -177,13 +216,13 @@ Add-Case 'public-entrypoint-exposes-no-injection-boundaries' {
 }
 Add-Case 'production-source-defaults-read-only-retains-journal-and-has-no-side-channel' {
     $source=[IO.File]::ReadAllText($script:ProductionScript)
-    foreach($required in @("DefaultParameterSetName='Preflight'",'APPROVE-SHARED-MSSQLSERVER-LOOPBACK-RECOVERY','Read-LocalSqlLoopbackRecoveryJournal','Invoke-LocalSqlLoopbackSnapshotRollback','RestartSqlService 1','journalRetained=$true','baselineObservationSha256')){Assert-True ($source-cmatch[regex]::Escape($required)) "required recovery contract missing: $required"}
+    foreach($required in @("DefaultParameterSetName='Preflight'",'coding-agent-local-sql-loopback-recovery-entry/v2','APPROVE-SHARED-MSSQLSERVER-LOOPBACK-RECOVERY','Read-LocalSqlLoopbackRecoveryJournal','Invoke-LocalSqlLoopbackSnapshotRollback','RestartSqlService 1','StartSqlService 1',"serviceStart='none'",'journalRetained=$true','baselineObservationSha256')){Assert-True ($source-cmatch[regex]::Escape($required)) "required recovery contract missing: $required"}
     foreach($forbidden in @('Restart-Service','Stop-Service','Start-Service','Set-ItemProperty','Invoke-Sqlcmd','sqlcmd.exe','Remove-Item','Move-Item','Copy-Item','Out-File','Set-Content','Add-Content','Export-Clixml','ComputerName','X509Store','X509Certificate','\.pfx')){Assert-True ($source-cnotmatch[regex]::Escape($forbidden)) "forbidden recovery side path: $forbidden"}
 }
 Add-Case 'all-core-terminal-results-keep-production-acceptance-pending' {
     Reset-Fake;$baseline=Invoke-FakeCore;Reset-Fake;$script:observations=@(New-TargetRawObservation);$target=Invoke-FakeCore;Reset-Fake;$script:observations=@((New-DriftRawObservation),(New-BaselineRawObservation -ProcessId 6262));$recovered=Invoke-FakeExecute
     Assert-Equal 'pending' $baseline.liveProductionAcceptance 'baseline pending';Assert-Equal 'pending' $target.liveProductionAcceptance 'target pending';Assert-Equal 'pending' $recovered.liveProductionAcceptance 'recovered pending'
-    Assert-Equal 'none' $recovered.registryWrite 'registry';Assert-Equal 'none' $recovered.sqlQuery 'SQL';Assert-Equal 'none' $recovered.certificateOrStoreAccess 'certificate';Assert-Equal 'none' $recovered.crmDataAccess 'CRM';Assert-Equal $false $recovered.fallbackAttempted 'fallback'
+    Assert-Equal 'none' $recovered.registryWrite 'registry';Assert-Equal 'none' $recovered.serviceStart 'running recovery start';Assert-Equal 'none' $recovered.sqlQuery 'SQL';Assert-Equal 'none' $recovered.certificateOrStoreAccess 'certificate';Assert-Equal 'none' $recovered.crmDataAccess 'CRM';Assert-Equal $false $recovered.fallbackAttempted 'fallback'
 }
 
 $failed=@($results|Where-Object{-not$_.passed})
