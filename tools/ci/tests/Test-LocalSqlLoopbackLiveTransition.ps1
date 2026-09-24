@@ -58,22 +58,25 @@ function New-FakeConfigurationApi {
     }
 }
 function New-FakeJournalReceipt {
-    param([string]$ApprovalId,[string]$PolicySha256,[string]$PlanSha256,[string]$SnapshotSha256)
+    param([string]$ApprovalId,[string]$PolicySha256,[string]$PlanSha256,[string]$SnapshotSha256,[string]$BaselineObservationSha256)
     return [pscustomobject][ordered]@{
-        schema='coding-agent-local-sql-loopback-recovery-journal-receipt/v1';status='recovery-journal-prepared';prepared=$true
+        schema='coding-agent-local-sql-loopback-recovery-journal-receipt/v2';status='recovery-journal-prepared';prepared=$true
         path=(Get-LocalSqlLoopbackRecoveryJournalPath -ApprovalId $ApprovalId);sha256=('c'*64);length=[int64]1024
-        approvalId=$ApprovalId.ToLowerInvariant();policySha256=$PolicySha256;planSha256=$PlanSha256;snapshotSha256=$SnapshotSha256;liveProductionAcceptance='pending'
+        approvalId=$ApprovalId.ToLowerInvariant();policySha256=$PolicySha256;planSha256=$PlanSha256;snapshotSha256=$SnapshotSha256
+        baselineObservationSha256=$BaselineObservationSha256;liveProductionAcceptance='pending'
     }
 }
 function New-FakeRecoveryJournalWriter {
     return {
-        param($ApprovalId,$PolicySha256,$PlanSha256,$SnapshotSha256,$PreChangeSnapshot)
+        param($ApprovalId,$PolicySha256,$PlanSha256,$SnapshotSha256,$PreChangeSnapshot,$BaselineObservationSha256,$BaselineObservation)
         $script:journalCalls++;$script:events+='journal'
         if($script:journalFailure){throw 'injected recovery journal failure'}
         Assert-Equal $script:LocalSqlLoopbackLivePolicySha256 $PolicySha256 'journal policy'
         Assert-Equal $SnapshotSha256 (Get-LocalSqlLoopbackRollbackSnapshotDigest -Snapshot $PreChangeSnapshot) 'journal snapshot body'
+        Assert-Equal $BaselineObservationSha256 (Get-LocalSqlLoopbackRecoveryBaselineObservationDigest -Observation $BaselineObservation) 'journal baseline body'
+        Assert-Equal $SnapshotSha256 (Get-LocalSqlLoopbackRollbackSnapshotDigest -Snapshot $BaselineObservation.configuration) 'journal baseline snapshot binding'
         if($null-ne$script:journalReceiptOverride){return $script:journalReceiptOverride}
-        return New-FakeJournalReceipt -ApprovalId $ApprovalId -PolicySha256 $PolicySha256 -PlanSha256 $PlanSha256 -SnapshotSha256 $SnapshotSha256
+        return New-FakeJournalReceipt -ApprovalId $ApprovalId -PolicySha256 $PolicySha256 -PlanSha256 $PlanSha256 -SnapshotSha256 $SnapshotSha256 -BaselineObservationSha256 $BaselineObservationSha256
     }
 }
 function New-FakeControlFactory {return {$script:controlFactoryCalls++;$script:events+='control';return $script:factoryResult}}
@@ -107,7 +110,7 @@ Add-Case 'preflight-is-default-read-only-core-path' {
     Reset-Fake;$r=Invoke-FakeCore
     Assert-Equal 'read-only-entry-preflight-complete' $r.status 'preflight status';Assert-Equal 'change-plan-ready' $r.state 'preflight state'
     Assert-Equal 1 $script:policyCalls 'policy reads';Assert-Equal 1 $script:observationCalls 'observation reads';Assert-Equal 0 $script:journalCalls 'journal writes';Assert-Equal 0 $script:controlFactoryCalls 'control factory';Assert-Equal 0 $script:transitionCalls 'transition calls';Assert-Equal 0 $script:setterCalls 'setter calls'
-    Assert-True ($r.planSha256-match'^[0-9a-f]{64}$') 'plan digest';Assert-Equal $r.plan.preChangeSnapshotSha256 $r.snapshotSha256 'snapshot digest';Assert-Equal $false $r.recoveryJournalPrepared 'no journal';Assert-Equal $false $r.controlApiConstructed 'no service adapter';Assert-Equal 'pending' $r.liveProductionAcceptance 'acceptance pending'
+    Assert-True ($r.planSha256-match'^[0-9a-f]{64}$') 'plan digest';Assert-Equal $r.plan.preChangeSnapshotSha256 $r.snapshotSha256 'snapshot digest';Assert-True ($r.baselineObservationSha256-match'^[0-9a-f]{64}$') 'baseline digest';Assert-Equal $false $r.recoveryJournalPrepared 'no journal';Assert-Equal $false $r.controlApiConstructed 'no service adapter';Assert-Equal 'pending' $r.liveProductionAcceptance 'acceptance pending'
 }
 Add-Case 'preflight-plan-digest-is-order-stable' {
     Reset-Fake;$a=Invoke-FakeCore;[array]::Reverse($script:observation.ipEntries);$b=Invoke-FakeCore;Assert-Equal $a.planSha256 $b.planSha256 'stable plan digest';Assert-Equal $a.snapshotSha256 $b.snapshotSha256 'stable snapshot digest'
@@ -151,12 +154,12 @@ Add-Case 'recovery-journal-failure-stops-before-control-construction' {
     Assert-Contains 'entry-contract-or-execution-error' $r.blockers 'journal failure blocker';Assert-Equal 1 $script:journalCalls 'journal call';Assert-Equal 0 $script:controlFactoryCalls 'no control';Assert-Equal 0 $script:transitionCalls 'no transition';Assert-Equal $false $r.recoveryJournalPrepared 'not prepared';Assert-Equal 'journal' ($script:events-join ',') 'failure ordering'
 }
 Add-Case 'mismatched-recovery-journal-receipt-stops-before-control-construction' {
-    Reset-Fake;$p=Invoke-FakeCore;$script:journalReceiptOverride=New-FakeJournalReceipt -ApprovalId '12345678-1234-1234-1234-1234567890ab' -PolicySha256 $script:LocalSqlLoopbackLivePolicySha256 -PlanSha256 ('0'*64) -SnapshotSha256 $p.snapshotSha256;$r=Invoke-FakeExecuteFromPreflight $p
+    Reset-Fake;$p=Invoke-FakeCore;$script:journalReceiptOverride=New-FakeJournalReceipt -ApprovalId '12345678-1234-1234-1234-1234567890ab' -PolicySha256 $script:LocalSqlLoopbackLivePolicySha256 -PlanSha256 ('0'*64) -SnapshotSha256 $p.snapshotSha256 -BaselineObservationSha256 $p.baselineObservationSha256;$r=Invoke-FakeExecuteFromPreflight $p
     Assert-Contains 'entry-contract-or-execution-error' $r.blockers 'receipt blocker';Assert-Equal 1 $script:journalCalls 'journal call';Assert-Equal 0 $script:controlFactoryCalls 'no control';Assert-Equal 0 $script:transitionCalls 'no transition';Assert-Equal $false $r.recoveryJournalPrepared 'invalid receipt not prepared'
 }
 Add-Case 'execute-wires-exact-plan-journal-apis-and-result' {
     Reset-Fake;$p=Invoke-FakeCore;$r=Invoke-FakeExecuteFromPreflight $p
-    Assert-Equal 1 $script:journalCalls 'journal calls';Assert-Equal 'journal,control,transition' ($script:events-join ',') 'admission ordering';Assert-Equal $true $r.recoveryJournalPrepared 'journal prepared';Assert-Equal (Get-LocalSqlLoopbackRecoveryJournalPath -ApprovalId '12345678-1234-1234-1234-1234567890ab') $r.recoveryJournalPath 'journal path';Assert-Equal ('c'*64) $r.recoveryJournalSha256 'journal hash';Assert-Equal 1 $script:controlFactoryCalls 'factory calls';Assert-Equal 1 $script:transitionCalls 'transition calls';Assert-Equal $true $r.controlApiConstructed 'control constructed';Assert-Equal 'transition-complete-runtime-verified' $r.status 'transition status';Assert-Equal 'exact' $r.state 'transition state';Assert-Equal 'attempted-via-injected-api' $r.mutation 'mutation projection';Assert-Equal 'attempted-via-injected-control-api' $r.serviceRestart 'restart projection';Assert-Equal $false $r.manualRecoveryRequired 'manual recovery';Assert-Equal 'pending' $r.liveProductionAcceptance 'acceptance pending'
+    Assert-Equal 1 $script:journalCalls 'journal calls';Assert-Equal $p.baselineObservationSha256 $r.baselineObservationSha256 'baseline digest preserved';Assert-Equal 'journal,control,transition' ($script:events-join ',') 'admission ordering';Assert-Equal $true $r.recoveryJournalPrepared 'journal prepared';Assert-Equal (Get-LocalSqlLoopbackRecoveryJournalPath -ApprovalId '12345678-1234-1234-1234-1234567890ab') $r.recoveryJournalPath 'journal path';Assert-Equal ('c'*64) $r.recoveryJournalSha256 'journal hash';Assert-Equal 1 $script:controlFactoryCalls 'factory calls';Assert-Equal 1 $script:transitionCalls 'transition calls';Assert-Equal $true $r.controlApiConstructed 'control constructed';Assert-Equal 'transition-complete-runtime-verified' $r.status 'transition status';Assert-Equal 'exact' $r.state 'transition state';Assert-Equal 'attempted-via-injected-api' $r.mutation 'mutation projection';Assert-Equal 'attempted-via-injected-control-api' $r.serviceRestart 'restart projection';Assert-Equal $false $r.manualRecoveryRequired 'manual recovery';Assert-Equal 'pending' $r.liveProductionAcceptance 'acceptance pending'
 }
 Add-Case 'invalid-control-factory-result-stops-before-transition' {
     Reset-Fake;$p=Invoke-FakeCore;$script:factoryResult=@{};$r=Invoke-FakeExecuteFromPreflight $p;Assert-Contains 'entry-contract-or-execution-error' $r.blockers 'control API blocker';Assert-Equal 1 $script:controlFactoryCalls 'factory calls';Assert-Equal 0 $script:transitionCalls 'no transition';Assert-Equal $false $r.controlApiConstructed 'not admitted as constructed'
@@ -175,7 +178,7 @@ Add-Case 'public-entrypoint-exposes-no-injection-parameters' {
 }
 Add-Case 'source-defaults-to-preflight-and-has-no-output-or-fallback' {
     $source=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\Invoke-LocalSqlLoopbackLiveTransition.ps1'))
-    foreach($required in @("DefaultParameterSetName='Preflight'",'APPROVE-SHARED-MSSQLSERVER-LOOPBACK-TRANSITION','ExpectedPlanSha256','ExpectedSnapshotSha256','New-LocalSqlLoopbackRecoveryJournal','Assert-LocalSqlLoopbackRecoveryJournalReceipt','New-LocalSqlLoopbackWmiProvider','New-LocalSqlLoopbackServiceControlAdapter','Invoke-LocalSqlLoopbackControlledTransition')){Assert-True ($source-cmatch[regex]::Escape($required)) "required live-entry contract missing: $required"}
+    foreach($required in @("DefaultParameterSetName='Preflight'",'APPROVE-SHARED-MSSQLSERVER-LOOPBACK-TRANSITION','ExpectedPlanSha256','ExpectedSnapshotSha256','baselineObservationSha256','New-LocalSqlLoopbackRecoveryJournal','Assert-LocalSqlLoopbackRecoveryJournalReceipt','New-LocalSqlLoopbackWmiProvider','New-LocalSqlLoopbackServiceControlAdapter','Invoke-LocalSqlLoopbackControlledTransition')){Assert-True ($source-cmatch[regex]::Escape($required)) "required live-entry contract missing: $required"}
     foreach($forbidden in @('Restart-Service','Stop-Service','Start-Service','Set-ItemProperty','Invoke-Sqlcmd','sqlcmd.exe','Out-File','Set-Content','Add-Content','Export-Clixml','New-CimSession','ComputerName','X509Store','X509Certificate','\.pfx')){Assert-True ($source-cnotmatch[regex]::Escape($forbidden)) "forbidden side path: $forbidden"}
 }
 Add-Case 'core-result-never-claims-production-acceptance' {

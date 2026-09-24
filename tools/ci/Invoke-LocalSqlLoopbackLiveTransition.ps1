@@ -78,6 +78,7 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
         policySha256=$null
         planSha256=$null
         snapshotSha256=$null
+        baselineObservationSha256=$null
         approvalId=$(if ($Mode -ceq 'Execute') {$ApprovalId} else {$null})
         plan=$null
         transitionResult=$null
@@ -119,6 +120,11 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
         $result.snapshotSha256 = [string]$plan.preChangeSnapshotSha256
         $result.blockers = @($plan.blockers)
         $result.state = [string]$plan.state
+        $baseline = $null
+        if (@($plan.blockers).Count -eq 0) {
+            $baseline = ConvertTo-LocalSqlLoopbackTransitionObservation -Observation $observation
+            $result.baselineObservationSha256 = [string]$baseline.digest
+        }
 
         if ($Mode -ceq 'Preflight') {
             $result.status = 'read-only-entry-preflight-complete'
@@ -150,14 +156,17 @@ function Invoke-LocalSqlLoopbackLiveTransitionCore {
         }
 
         Assert-LocalSqlLoopbackApplyApi -Api $ConfigurationApi
-        $journalReceipt = & $RecoveryJournalWriter $ApprovalId $policyHash $result.planSha256 $result.snapshotSha256 $plan.preChangeSnapshot
+        $journalReceipt = & $RecoveryJournalWriter $ApprovalId $policyHash $result.planSha256 $result.snapshotSha256 `
+            $plan.preChangeSnapshot $result.baselineObservationSha256 $baseline.value
         Assert-LocalSqlLoopbackRecoveryJournalReceipt -Receipt $journalReceipt -ApprovalId $ApprovalId `
-            -PolicySha256 $policyHash -PlanSha256 $result.planSha256 -SnapshotSha256 $result.snapshotSha256
+            -PolicySha256 $policyHash -PlanSha256 $result.planSha256 -SnapshotSha256 $result.snapshotSha256 `
+            -BaselineObservationSha256 $result.baselineObservationSha256
         $result.approvalId = [string]$journalReceipt.approvalId
         $result.recoveryJournalPrepared = $true
         $result.recoveryJournalPath = [string]$journalReceipt.path
         $result.recoveryJournalSha256 = [string]$journalReceipt.sha256
         $result.recoveryJournalLength = [int64]$journalReceipt.length
+        $result.baselineObservationSha256 = [string]$journalReceipt.baselineObservationSha256
 
         $controlApi = & $ControlApiFactory
         if ($controlApi -isnot [Collections.IDictionary]) {
@@ -216,9 +225,10 @@ function Invoke-LocalSqlLoopbackLiveTransition {
     $policyApi = New-LocalSqlLoopbackConfigurationObservationApi
     $configurationApi = New-LocalSqlLoopbackWmiProvider
     $recoveryJournalWriter = {
-        param($ApprovalId,$PolicySha256,$PlanSha256,$SnapshotSha256,$PreChangeSnapshot)
+        param($ApprovalId,$PolicySha256,$PlanSha256,$SnapshotSha256,$PreChangeSnapshot,$BaselineObservationSha256,$BaselineObservation)
         return New-LocalSqlLoopbackRecoveryJournal -ApprovalId $ApprovalId -PolicySha256 $PolicySha256 `
-            -PlanSha256 $PlanSha256 -ExpectedSnapshotSha256 $SnapshotSha256 -PreChangeSnapshot $PreChangeSnapshot
+            -PlanSha256 $PlanSha256 -ExpectedSnapshotSha256 $SnapshotSha256 -PreChangeSnapshot $PreChangeSnapshot `
+            -ExpectedBaselineObservationSha256 $BaselineObservationSha256 -BaselineObservation $BaselineObservation
     }.GetNewClosure()
     $controlApiFactory = { return New-LocalSqlLoopbackServiceControlAdapter }.GetNewClosure()
     $transitionInvoker = {
