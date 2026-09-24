@@ -9,7 +9,7 @@
 - `provider=SqlServer`、`readOnly=true`、trajectory v1 与脱敏 v1；
 - `exportId` 必须是非空、全小写、带连字符的规范 UUID `D` 文本；`generatedAtUtc` 必须严格匹配 .NET 导出器的 UTC JSON 形态 `YYYY-MM-DDTHH:MM:SS[.1-7位小数]+00:00`，并基于验收主机可信 UTC 时钟处于最近 24 小时内且不得比当前时间超前 5 分钟以上；花括号/大写/无连字符 UUID、空格日期分隔符、`Z` 后缀或超过 7 位小数均拒绝；
 - 所有由 .NET `int` 导出的 attempt、结果/测试/Quality Gate 计数和整型完整性计数都必须落在有符号 32 位范围内；sequence、elapsed/duration milliseconds 与 `missingSequences` 保持非负有符号 64 位合同，不能为了统一检查而错误缩窄；即使越界计数在 JSON 内部自洽也必须拒绝；
-- 完整、连续、无漂移、未截断的终态事件序列必须从 sequence 1 的 `Job/Pending` 入队证据开始，且后续关键生命周期证据必须同时匹配规范类别与状态（例如 `Planning/Planning`、`Development/Developing`、`Validation/Validating`）；CherryPick 的审批侧集成事件由导出器按 `approval.*` 前缀规范化为 `Approval/Integrating`，并且必须显式携带 `approved=true`，不能用拒绝/缺失决定或实际导出器不会产生的合成 `Integration/Integrating` 代替；
+- 完整、连续、无漂移、未截断的终态事件序列必须从 sequence 1 的 `Job/Pending` 入队证据开始，且后续关键生命周期证据必须同时匹配规范类别与状态（例如 `Planning/Planning`、`Development/Developing`、`Validation/Validating`）；非空 `approved` 只能出现在真实生产路径会携带决定值的 `Review` 或 `Approval` 类事件，Job/Planning/Development/Validation 等类别上的合成审批值必须拒绝；CherryPick 的审批侧集成事件由导出器按 `approval.*` 前缀规范化为 `Approval/Integrating`，并且必须显式携带 `approved=true`，不能用拒绝/缺失决定或实际导出器不会产生的合成 `Integration/Integrating` 代替；
 - Job/Run/Result 均为 `Succeeded`，未取消，真实请求 commit 与人工审批；
 - `approvalMode=CherryPick`，因此批准后候选提交已受控集成，而不是仅保留一个待人工再集成的 commit；
 - 至少一个真实变更、一次 build-fix 迭代、两轮审核；

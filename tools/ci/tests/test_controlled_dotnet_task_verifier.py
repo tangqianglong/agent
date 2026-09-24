@@ -211,6 +211,30 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
                 with self.assertRaisesRegex(MODULE.VerificationError, expected):
                     self.verify(document)
 
+    def test_rejects_approval_decisions_outside_review_or_approval_events(self) -> None:
+        cases = {
+            "job": 0,
+            "planning": 1,
+            "development": 2,
+            "validation": 4,
+        }
+        for name, event_index in cases.items():
+            with self.subTest(name=name):
+                document = valid_document()
+                document["events"][event_index]["approved"] = True
+                with self.assertRaisesRegex(
+                    MODULE.VerificationError,
+                    "approved is only valid for Review or Approval events",
+                ):
+                    self.verify(document)
+
+    def test_accepts_review_decisions_on_review_events(self) -> None:
+        for approved in (False, True):
+            with self.subTest(approved=approved):
+                document = valid_document()
+                document["events"][3]["approved"] = approved
+                self.verify(document)
+
     def test_accepts_canonical_dotnet_export_metadata_variants(self) -> None:
         observed_at = datetime(2026, 9, 24, 12, 34, 57, tzinfo=timezone.utc)
         for generated_at in (

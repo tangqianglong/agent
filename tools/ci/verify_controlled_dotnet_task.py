@@ -57,6 +57,7 @@ EXPECTED_SQL_LIMITATIONS = (
 )
 RUN_STATUSES = {"Pending", "Planning", "Developing", "Reviewing", "Validating", "Integrating", "AwaitingApproval", "Succeeded", "Failed", "TimedOut", "Cancelled", "MaxIterationsExceeded"}
 CATEGORIES = {"Job", "Approval", "Planning", "Development", "Review", "Validation", "Integration", "Selection", "Other"}
+DECISION_CATEGORIES = {"Review", "Approval"}
 
 
 class VerificationError(ValueError):
@@ -291,12 +292,15 @@ def _events(value: Any) -> list[dict[str, Any]]:
         previous_elapsed = elapsed
         if _string(event["status"], f"events[{index-1}].status") not in RUN_STATUSES:
             _fail(f"events[{index-1}].status is unknown")
-        if _string(event["category"], f"events[{index-1}].category") not in CATEGORIES:
+        category = _string(event["category"], f"events[{index-1}].category")
+        if category not in CATEGORIES:
             _fail(f"events[{index-1}].category is unknown")
         if event["attempt"] is not None:
             _int32(event["attempt"], f"events[{index-1}].attempt", 1)
         if event["approved"] is not None:
             _boolean(event["approved"], f"events[{index-1}].approved")
+            if category not in DECISION_CATEGORIES:
+                _fail(f"events[{index-1}].approved is only valid for Review or Approval events")
         result.append(event)
     return result
 
