@@ -18,7 +18,7 @@ INSTALLER_RELATIVE = Path("tools/ci/install_local_app_bundle.py")
 RELEASE_VALIDATOR_RELATIVE = Path("tools/ci/validate_local_native_release.py")
 RELEASE_SCHEMA_RELATIVE = Path("tools/ci/local-native-release-v1.schema.json")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
-EXPECTED_INSTALLER_SHA256 = "3fe260085ee58661a007d8fde03fd2d6cc54e8596a06ba2d53c0e6c65648f753"
+EXPECTED_INSTALLER_SHA256 = "435ff9597679225371040399b13301128c739a42d38b803db5c1a438322b5d40"
 MAX_SOURCE_BYTES = 64 * 1024
 MAX_README_BYTES = 128 * 1024
 
@@ -116,6 +116,7 @@ def validate_install_contract(
     expected_constants = {
         "TARGET_NAME": "app",
         "STAGING_PREFIX": ".app-install.",
+        "CANCELLATION_SIGNAL_NAMES": ("SIGHUP", "SIGINT", "SIGTERM"),
         "RELEASE_VALIDATOR_SHA256": hashlib.sha256(release_validator_raw).hexdigest(),
         "RELEASE_SCHEMA_SHA256": hashlib.sha256(release_schema_raw).hexdigest(),
         "RELEASE_SCHEMA_NAME": RELEASE_SCHEMA_RELATIVE.name,
@@ -150,8 +151,24 @@ def validate_install_contract(
     required_fragments = (
         'TARGET_PARENT = Path("/opt/coding-agent")',
         "sys.dont_write_bytecode = True",
+        "class InstallCancelled(InstallError):",
+        "def _raise_install_cancellation(signum: int, _frame: object) -> NoReturn:",
+        "signal.Signals(signum).name",
+        "def _restore_cancellation_handlers(previous_handlers: dict[int, Any]) -> None:",
+        "def _arm_cancellation_handlers() -> dict[int, Any]:",
+        "if len(CANCELLATION_SIGNALS) != len(CANCELLATION_SIGNAL_NAMES):",
+        "signal.signal(signum, _raise_install_cancellation)",
+        "def _ignore_cancellation_signals(previous_handlers: dict[int, Any]) -> None:",
+        "signal.signal(signum, signal.SIG_IGN)",
         'if sys.platform != "linux" or not hasattr(os, "geteuid") or os.geteuid() != 0:',
         'os.umask(0o077)',
+        'previous_cancellation_handlers = _arm_cancellation_handlers()',
+        '_ignore_cancellation_signals(previous_cancellation_handlers)',
+        '_restore_cancellation_handlers(previous_cancellation_handlers)',
+        'application installation failed closed with ambiguous cancellation handler state',
+        'cancellation_restore_error: BaseException | None = None',
+        'if cancellation_restore_error is not None:',
+        'application installation failed closed with incomplete inherited cancellation ',
         'getattr(os, "O_NOFOLLOW", 0)',
         'before.st_uid != 0 or before.st_nlink != 1',
         'source member directory must be root-owned and not group/world writable',
@@ -234,10 +251,21 @@ def validate_install_contract(
     )
     for fragment in publication_fragments:
         require_once(installer, fragment, "application receipt publication contract")
-    publication = installer.index("publish_receipt(receipt)")
-    commit = installer.index("install_committed = True")
-    if publication >= commit:
-        fail("Application receipt must be synchronously published before commit")
+    arm = installer.index("previous_cancellation_handlers = _arm_cancellation_handlers()")
+    staging = installer.index("staging_path = Path(tempfile.mkdtemp", arm)
+    publication = installer.index("publish_receipt(receipt)", staging)
+    successful_restore = installer.index(
+        "_restore_cancellation_handlers(previous_cancellation_handlers)", publication
+    )
+    commit = installer.index("install_committed = True", successful_restore)
+    cancellation_guard = installer.index("_ignore_cancellation_signals(previous_cancellation_handlers)")
+    rollback = installer.index("_rollback_created_tree(", cancellation_guard)
+    if not arm < staging < publication < successful_restore < commit:
+        fail("Cancellation handlers must cover staging through synchronous receipt publication")
+    if cancellation_guard >= rollback:
+        fail("Cancellation signals must be ignored before identity-bound rollback")
+    if installer.count("_restore_cancellation_handlers(previous_cancellation_handlers)") != 2:
+        fail("Inherited cancellation handlers must be restored on success and failure")
 
     if installer.count("_rollback_created_tree(") != 2:
         fail("Installer must define and invoke exactly one identity-bound rollback")
@@ -281,7 +309,9 @@ def validate_install_contract(
         "synchronously writes and flushes it while\nthe invocation-created tree is still eligible for the same identity-bound rollback",
         "A\nstdout write or flush exception therefore enters that rollback before commit",
         "receipt bytes alone are not durable install\nevidence",
-        "cannot recover from SIGKILL, host power loss or a\nkernel crash",
+        "HUP, INT and TERM are converted to a typed installation failure from before\nprivate staging creation through synchronous success receipt publication.",
+        "the installer ignores those signals before identity-bound rollback to prevent re-entry, then\nrestores the inherited handlers before returning or failing.",
+        "cannot recover from SIGKILL, host power loss or a kernel crash",
         '`"rollbackOnFailure":true`',
         "root:root ownership, `0555` directories,\n`0444` single-link files",
         "Before creating a staging directory, the installer calls descriptor-relative\n`os.fstatvfs(parent_fd)`",

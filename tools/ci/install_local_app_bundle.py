@@ -20,6 +20,7 @@ import importlib.util
 import json
 import os
 import re
+import signal
 import stat
 import sys
 import tempfile
@@ -34,6 +35,10 @@ TARGET_PARENT = Path("/opt/coding-agent")
 TARGET_NAME = "app"
 TARGET_PATH = TARGET_PARENT / TARGET_NAME
 STAGING_PREFIX = ".app-install."
+CANCELLATION_SIGNAL_NAMES = ("SIGHUP", "SIGINT", "SIGTERM")
+CANCELLATION_SIGNALS = tuple(
+    getattr(signal, name) for name in CANCELLATION_SIGNAL_NAMES if hasattr(signal, name)
+)
 RELEASE_VALIDATOR_SHA256 = "dea7346f4e1c5af6485e0b34e7c2510f795489f57c1a41cde61e90cf47407c60"
 RELEASE_SCHEMA_SHA256 = "689b78c56664db67a2c1a5d509d25c6a48ce1d59bfedea6bdebd2e65d4492b12"
 RELEASE_SCHEMA_NAME = "local-native-release-v1.schema.json"
@@ -65,6 +70,10 @@ REQUIRED_MEMBERS = (
 
 class InstallError(RuntimeError):
     """The bundle cannot be admitted under the reviewed first-install contract."""
+
+
+class InstallCancelled(InstallError):
+    """A handled process signal cancelled the installation transaction."""
 
 
 def fail(message: str) -> NoReturn:
@@ -841,6 +850,43 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _raise_install_cancellation(signum: int, _frame: object) -> NoReturn:
+    try:
+        signal_name = signal.Signals(signum).name
+    except (TypeError, ValueError):
+        signal_name = f"signal-{signum}"
+    raise InstallCancelled(f"application installation cancelled by {signal_name}")
+
+
+def _restore_cancellation_handlers(previous_handlers: dict[int, Any]) -> None:
+    for signum in reversed(tuple(previous_handlers)):
+        signal.signal(signum, previous_handlers[signum])
+
+
+def _arm_cancellation_handlers() -> dict[int, Any]:
+    if len(CANCELLATION_SIGNALS) != len(CANCELLATION_SIGNAL_NAMES):
+        fail("required HUP/INT/TERM cancellation signals are unavailable")
+    previous_handlers: dict[int, Any] = {}
+    try:
+        for signum in CANCELLATION_SIGNALS:
+            previous_handlers[int(signum)] = signal.signal(signum, _raise_install_cancellation)
+    except BaseException as error:
+        try:
+            _restore_cancellation_handlers(previous_handlers)
+        except BaseException as restore_error:
+            raise InstallError(
+                "application cancellation handler setup failed closed and inherited handler "
+                f"restoration is incomplete: {restore_error}"
+            ) from error
+        raise
+    return previous_handlers
+
+
+def _ignore_cancellation_signals(previous_handlers: dict[int, Any]) -> None:
+    for signum in previous_handlers:
+        signal.signal(signum, signal.SIG_IGN)
+
+
 def _close_descriptor_noexcept(descriptor: int) -> None:
     try:
         os.close(descriptor)
@@ -881,7 +927,11 @@ def install(
     staging_leaf: str | None = None
     staging_root_identity: os.stat_result | None = None
     install_committed = False
+    cancellation_handlers_armed = False
+    previous_cancellation_handlers: dict[int, Any] = {}
     try:
+        previous_cancellation_handlers = _arm_cancellation_handlers()
+        cancellation_handlers_armed = True
         parent_fd = os.open(
             TARGET_PARENT,
             os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0),
@@ -943,8 +993,18 @@ def install(
         )
         receipt = _installation_receipt(args, source_receipt)
         publish_receipt(receipt)
+        _restore_cancellation_handlers(previous_cancellation_handlers)
+        cancellation_handlers_armed = False
         install_committed = True
     except BaseException as error:
+        if cancellation_handlers_armed:
+            try:
+                _ignore_cancellation_signals(previous_cancellation_handlers)
+            except BaseException as guard_error:
+                raise InstallError(
+                    "application installation failed closed with ambiguous cancellation handler state; "
+                    f"manual recovery is required: {guard_error}"
+                ) from error
         if staging_leaf is not None and not install_committed:
             try:
                 if staging_root_fd < 0 or staging_root_identity is None or parent_fd < 0:
@@ -964,12 +1024,23 @@ def install(
                 ) from error
         raise
     finally:
+        cancellation_restore_error: BaseException | None = None
+        if cancellation_handlers_armed:
+            try:
+                _restore_cancellation_handlers(previous_cancellation_handlers)
+            except BaseException as restore_error:
+                cancellation_restore_error = restore_error
         if staging_root_fd >= 0:
             _close_descriptor_noexcept(staging_root_fd)
         if source_root_fd >= 0:
             _close_descriptor_noexcept(source_root_fd)
         if parent_fd >= 0:
             _close_descriptor_noexcept(parent_fd)
+        if cancellation_restore_error is not None:
+            raise InstallError(
+                "application installation failed closed with incomplete inherited cancellation "
+                f"handler restoration; manual recovery is required: {cancellation_restore_error}"
+            ) from cancellation_restore_error
 
     return receipt
 

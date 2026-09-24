@@ -273,8 +273,12 @@ installer constructs the success receipt and synchronously writes and flushes it
 the invocation-created tree is still eligible for the same identity-bound rollback. A
 stdout write or flush exception therefore enters that rollback before commit; the sink
 may already have observed a partial line, so receipt bytes alone are not durable install
-evidence. This process-level ordering cannot recover from SIGKILL, host power loss or a
-kernel crash. A successfully published receipt records `"rollbackOnFailure":true`;
+evidence. HUP, INT and TERM are converted to a typed installation failure from before
+private staging creation through synchronous success receipt publication. On any failure,
+the installer ignores those signals before identity-bound rollback to prevent re-entry, then
+restores the inherited handlers before returning or failing. This process-level ordering
+cannot recover from SIGKILL, host power loss or a kernel crash. A successfully published
+receipt records `"rollbackOnFailure":true`;
 services remain disabled/inactive throughout. The success path independently requires
 the staged and admitted trees to contain exactly
 the manifest-derived directory/file inventory with root:root ownership, `0555` directories,

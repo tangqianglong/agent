@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 import contextlib
 import importlib.util
 import io
@@ -79,10 +80,22 @@ class LocalAppInstallContractTests(unittest.TestCase):
             (b'INSTALL_CAPACITY_HEADROOM_BYTES = 67108864', b'INSTALL_CAPACITY_HEADROOM_BYTES = 0'),
             (b'INSTALL_CAPACITY_HEADROOM_INODES = 32', b'INSTALL_CAPACITY_HEADROOM_INODES = 0'),
             (b'MAX_CAPACITY_INTEGER = 9223372036854775807', b'MAX_CAPACITY_INTEGER = -1'),
+            (
+                b'CANCELLATION_SIGNAL_NAMES = ("SIGHUP", "SIGINT", "SIGTERM")',
+                b'CANCELLATION_SIGNAL_NAMES = ("SIGINT", "SIGTERM")',
+            ),
             (b'os.geteuid() != 0', b'False'),
             (b'getattr(os, "O_NOFOLLOW", 0)', b'0'),
             (b'if not _same_identity(target_parent_info, os.fstat(parent_fd)):', b'if False:'),
             (b'_require_install_capacity(parent_fd, members)', b'pass  # capacity admission removed'),
+            (
+                b'previous_cancellation_handlers = _arm_cancellation_handlers()',
+                b'previous_cancellation_handlers = {}  # cancellation guard removed',
+            ),
+            (
+                b'_ignore_cancellation_signals(previous_cancellation_handlers)',
+                b'pass  # rollback cancellation guard removed',
+            ),
             (b'_rename_noreplace(parent_fd, staging_leaf)', b'os.rename(staging_leaf, TARGET_NAME)'),
             (b'_validate_sealed_tree(staging_path, members)', b'pass  # staging seal verification removed'),
             (b'_validate_sealed_tree(TARGET_PATH, members)', b'pass  # admitted seal verification removed'),
@@ -109,6 +122,8 @@ class LocalAppInstallContractTests(unittest.TestCase):
             b"synchronously writes and flushes it",
             b"stdout write or flush exception therefore enters that rollback before commit",
             b"receipt bytes alone are not durable install\nevidence",
+            b"HUP, INT and TERM are converted to a typed installation failure",
+            b"ignores those signals before identity-bound rollback",
             b"cannot recover from SIGKILL, host power loss",
             b"`\"rollbackOnFailure\":true`",
             b"live production acceptance pending",
@@ -177,7 +192,10 @@ class LocalAppInstallContractTests(unittest.TestCase):
         self.assertEqual("", stdout.getvalue())
         self.assertIn("manual recovery is required", stderr.getvalue())
 
-    def test_receipt_publication_failure_rolls_back_before_commit(self) -> None:
+    def _exercise_receipt_publication_failure(
+        self,
+        publish_receipt: Callable[[dict[str, object]], None],
+    ) -> tuple[BaseException, list[str], mock.Mock, mock.Mock]:
         args = SimpleNamespace(
             manifest=Path("/manifest.json"),
             artifact_root=Path("/artifact"),
@@ -196,13 +214,34 @@ class LocalAppInstallContractTests(unittest.TestCase):
             "members": members,
         }
         identity = SimpleNamespace(st_dev=1, st_ino=2, st_mode=stat.S_IFDIR | 0o555, st_uid=0, st_gid=0)
-        publisher = mock.Mock(side_effect=BrokenPipeError("receipt sink closed"))
+        events: list[str] = []
+        previous_handlers = {1: object()}
 
+        def publish(receipt: dict[str, object]) -> None:
+            events.append("publish")
+            publish_receipt(receipt)
+
+        publisher = mock.Mock(side_effect=publish)
         with contextlib.ExitStack() as stack:
             stack.enter_context(mock.patch.object(self.installer_module.sys, "platform", "linux"))
             stack.enter_context(mock.patch.object(self.installer_module.os, "geteuid", return_value=0, create=True))
             stack.enter_context(mock.patch.object(self.installer_module.os, "O_DIRECTORY", 0, create=True))
             stack.enter_context(mock.patch.object(self.installer_module.os, "umask"))
+            stack.enter_context(mock.patch.object(
+                self.installer_module,
+                "_arm_cancellation_handlers",
+                side_effect=lambda: events.append("arm") or previous_handlers,
+            ))
+            stack.enter_context(mock.patch.object(
+                self.installer_module,
+                "_ignore_cancellation_signals",
+                side_effect=lambda _handlers: events.append("ignore"),
+            ))
+            stack.enter_context(mock.patch.object(
+                self.installer_module,
+                "_restore_cancellation_handlers",
+                side_effect=lambda _handlers: events.append("restore"),
+            ))
             stack.enter_context(mock.patch.object(
                 self.installer_module, "_safe_root_owned_directory", return_value=identity
             ))
@@ -240,15 +279,47 @@ class LocalAppInstallContractTests(unittest.TestCase):
             stack.enter_context(mock.patch.object(self.installer_module, "_rename_noreplace"))
             stack.enter_context(mock.patch.object(self.installer_module.os, "fsync"))
             rollback = stack.enter_context(mock.patch.object(
-                self.installer_module, "_rollback_created_tree", return_value="app"
+                self.installer_module,
+                "_rollback_created_tree",
+                side_effect=lambda *_args, **_kwargs: events.append("rollback") or "app",
             ))
             stack.enter_context(mock.patch.object(self.installer_module, "_close_descriptor_noexcept"))
 
-            with self.assertRaisesRegex(BrokenPipeError, "receipt sink closed"):
+            with self.assertRaises(BaseException) as raised:
                 self.installer_module.install(args, publisher)
 
+        return raised.exception, events, publisher, rollback
+
+    def test_receipt_publication_failure_rolls_back_before_commit(self) -> None:
+        def reject_receipt(_receipt: dict[str, object]) -> None:
+            raise BrokenPipeError("receipt sink closed")
+
+        error, events, publisher, rollback = self._exercise_receipt_publication_failure(
+            reject_receipt
+        )
+
+        self.assertIsInstance(error, BrokenPipeError)
+        self.assertRegex(str(error), "receipt sink closed")
         publisher.assert_called_once()
         rollback.assert_called_once()
+        self.assertEqual(["arm", "publish", "ignore", "rollback", "restore"], events)
+
+    def test_sigterm_during_receipt_publication_guards_rollback_and_restores_handlers(self) -> None:
+        def cancel_receipt(_receipt: dict[str, object]) -> None:
+            self.installer_module._raise_install_cancellation(
+                self.installer_module.signal.SIGTERM,
+                None,
+            )
+
+        error, events, publisher, rollback = self._exercise_receipt_publication_failure(
+            cancel_receipt
+        )
+
+        self.assertIsInstance(error, self.installer_module.InstallCancelled)
+        self.assertRegex(str(error), "SIGTERM")
+        publisher.assert_called_once()
+        rollback.assert_called_once()
+        self.assertEqual(["arm", "publish", "ignore", "rollback", "restore"], events)
 
     def test_receipt_publication_is_flushed_inside_transaction_before_commit(self) -> None:
         installer = self.installer.decode("utf-8")
@@ -257,6 +328,41 @@ class LocalAppInstallContractTests(unittest.TestCase):
         committed = installer.index("install_committed = True", publication)
         self.assertLess(publication, committed)
         self.assertIn("print(json.dumps(receipt, sort_keys=True, separators=(\",\", \":\")), flush=True)", installer)
+
+    def test_cancellation_signals_remain_armed_through_receipt_and_guard_rollback(self) -> None:
+        installer = self.installer.decode("utf-8")
+        for fragment in (
+            'CANCELLATION_SIGNAL_NAMES = ("SIGHUP", "SIGINT", "SIGTERM")',
+            "previous_cancellation_handlers = _arm_cancellation_handlers()",
+            "_ignore_cancellation_signals(previous_cancellation_handlers)",
+            "_restore_cancellation_handlers(previous_cancellation_handlers)",
+        ):
+            with self.subTest(fragment=fragment):
+                self.assertIn(fragment, installer)
+
+        arm = installer.index("previous_cancellation_handlers = _arm_cancellation_handlers()")
+        staging = installer.index("staging_path = Path(tempfile.mkdtemp", arm)
+        publication = installer.index("publish_receipt(receipt)", staging)
+        restore = installer.index("_restore_cancellation_handlers(previous_cancellation_handlers)", publication)
+        commit = installer.index("install_committed = True", restore)
+        cancellation_guard = installer.index("_ignore_cancellation_signals(previous_cancellation_handlers)")
+        rollback = installer.index("_rollback_created_tree(", cancellation_guard)
+        self.assertLess(arm, staging)
+        self.assertLess(publication, restore)
+        self.assertLess(restore, commit)
+        self.assertLess(cancellation_guard, rollback)
+        finalizer = installer.index("cancellation_restore_error: BaseException | None = None")
+        close_descriptors = installer.index("_close_descriptor_noexcept(staging_root_fd)", finalizer)
+        report_restore_failure = installer.index("if cancellation_restore_error is not None:", close_descriptors)
+        self.assertLess(finalizer, close_descriptors)
+        self.assertLess(close_descriptors, report_restore_failure)
+
+    def test_sigterm_maps_to_typed_install_cancellation(self) -> None:
+        with self.assertRaisesRegex(self.installer_module.InstallCancelled, "SIGTERM"):
+            self.installer_module._raise_install_cancellation(
+                self.installer_module.signal.SIGTERM,
+                None,
+            )
 
     def test_fixed_target_is_not_cli_configurable(self) -> None:
         parser = self.installer_module.build_parser()
