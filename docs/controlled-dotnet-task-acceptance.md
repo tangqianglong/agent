@@ -41,7 +41,7 @@ dotnet run --project F:\kakou\tools\CodingAgent.TrajectoryExport -c Release --no
 py -3 -B F:\kakou\tools\ci\verify_controlled_dotnet_task.py --trajectory $trajectory
 ```
 
-成功时 stdout 只有一个有界 JSON 摘要，包含输入字节的 SHA-256、验证事件数、修复次数、通过测试数和通过 Gate 数。合同拒绝和文件读取/检查错误均只写有界 stderr、固定返回退出码 3，不输出 traceback 或底层路径细节。
+成功时 stdout 只有一个有界 JSON 摘要，包含输入字节的 SHA-256、验证事件数、修复次数、通过测试数和通过 Gate 数。合同拒绝和文件读取/检查错误均只写有界 stderr、固定返回退出码 3，不输出 traceback、底层路径细节或输入提供的重复/未知 JSON 字段名，避免将恶意字段名放大或注入日志。
 
 ## 证据边界
 

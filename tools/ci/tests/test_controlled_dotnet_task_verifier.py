@@ -335,6 +335,51 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
         with self.assertRaisesRegex(MODULE.VerificationError, "malformed or not strict UTF-8"):
             MODULE.verify_trajectory_file(str(self.path))
 
+    def test_cli_does_not_echo_untrusted_json_field_names(self) -> None:
+        hostile_key = "UNTRUSTED\n" + ("x" * 100_000)
+        payload = json.dumps(valid_document(), separators=(",", ":"))
+        encoded_key = json.dumps(hostile_key)
+        self.path.write_text(
+            "{" + encoded_key + ":0," + encoded_key + ":1," + payload[1:],
+            encoding="utf-8",
+            newline="\n",
+        )
+
+        process = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--trajectory", str(self.path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(MODULE.VERIFICATION_FAILURE_EXIT_CODE, process.returncode)
+        self.assertEqual("", process.stdout)
+        self.assertEqual(
+            "controlled task verification failed: trajectory JSON contains a duplicate object key\n",
+            process.stderr,
+        )
+        self.assertNotIn("UNTRUSTED", process.stderr)
+        self.assertLessEqual(len(process.stderr), 256)
+
+        document = valid_document()
+        document[hostile_key] = "unexpected"
+        self.write(document)
+        process = subprocess.run(
+            [sys.executable, "-B", str(SCRIPT), "--trajectory", str(self.path)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(MODULE.VERIFICATION_FAILURE_EXIT_CODE, process.returncode)
+        self.assertEqual("", process.stdout)
+        self.assertEqual(
+            "controlled task verification failed: trajectory fields differ from the required contract\n",
+            process.stderr,
+        )
+        self.assertNotIn("UNTRUSTED", process.stderr)
+        self.assertLessEqual(len(process.stderr), 256)
+
     def test_cli_maps_file_inspection_errors_to_bounded_failure(self) -> None:
         self.write(valid_document())
         real_stat = MODULE.os.stat

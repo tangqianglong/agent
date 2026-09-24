@@ -74,7 +74,7 @@ def _strict_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result: dict[str, Any] = {}
     for key, value in pairs:
         if key in result:
-            _fail(f"JSON contains duplicate key: {key}")
+            _fail("trajectory JSON contains a duplicate object key")
         result[key] = value
     return result
 
@@ -94,7 +94,7 @@ def _object(value: Any, name: str, keys: set[str]) -> dict[str, Any]:
         _fail(f"{name} must be an object")
     actual = set(value)
     if actual != keys:
-        _fail(f"{name} fields differ; missing={sorted(keys-actual)}, unknown={sorted(actual-keys)}")
+        _fail(f"{name} fields differ from the required contract")
     return value
 
 
