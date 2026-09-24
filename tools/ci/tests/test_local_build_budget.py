@@ -103,6 +103,11 @@ class LocalBuildBudgetTests(unittest.TestCase):
         self.assertEqual('total-stop-threshold', report['reason'])
         self.assertTrue(report['measurementComplete'])
         self.assertEqual(self.policy.STOP_AT_BYTES, report['observedBytes'])
+        build_reclaim = (self.policy.STOP_AT_BYTES
+                         - self.policy.ROLE_LIMITS['build'] + 1)
+        self.assertEqual(build_reclaim, report['requiredReclaimBytes'])
+        self.assertEqual(build_reclaim,
+                         report['roles']['build']['requiredReclaimBytes'])
 
     def test_stop_report_completes_bounded_measurement_instead_of_returning_partial(self):
         self.tree.add('build/a.dll', self.policy.STOP_AT_BYTES)
@@ -125,6 +130,18 @@ class LocalBuildBudgetTests(unittest.TestCase):
         self.assertEqual(self.policy.ROLE_LIMITS['evidence'] + 17, report['observedBytes'])
         self.assertEqual(17, report['roles']['tmp']['observedBytes'])
         self.assertEqual(2, report['filesObserved'])
+        self.assertEqual(1, report['requiredReclaimBytes'])
+        self.assertEqual(1, report['roles']['evidence']['requiredReclaimBytes'])
+        self.assertEqual(0, report['roles']['tmp']['requiredReclaimBytes'])
+
+    def test_multiple_role_breaches_report_the_disjoint_minimum_reclaim(self):
+        self.tree.add('home/cache.bin', self.policy.ROLE_LIMITS['home'] + 3)
+        self.tree.add('nuget-http/cache.bin', self.policy.ROLE_LIMITS['nuget-http'] + 5)
+        report = self.inspect()
+        self.assertEqual('role-limit', report['reason'])
+        self.assertEqual(10, report['requiredReclaimBytes'])
+        self.assertEqual(4, report['roles']['home']['requiredReclaimBytes'])
+        self.assertEqual(6, report['roles']['nuget-http']['requiredReclaimBytes'])
 
     def test_one_byte_below_total_stop_threshold_can_continue(self):
         build_bytes = self.policy.ROLE_LIMITS['build'] - 1
@@ -133,12 +150,19 @@ class LocalBuildBudgetTests(unittest.TestCase):
         report = self.inspect()
         self.assertEqual('continue', report['status'])
         self.assertTrue(report['measurementComplete'])
+        self.assertEqual(0, report['requiredReclaimBytes'])
+        self.assertTrue(all(role['requiredReclaimBytes'] == 0
+                            for role in report['roles'].values()))
 
     def test_total_combines_roles_not_only_build(self):
         build_bytes = self.policy.ROLE_LIMITS['build'] - 1
         self.tree.add('build/a.dll', build_bytes)
         self.tree.add('tmp/scratch', self.policy.STOP_AT_BYTES - build_bytes)
-        self.assertEqual('total-stop-threshold', self.inspect()['reason'])
+        report = self.inspect()
+        self.assertEqual('total-stop-threshold', report['reason'])
+        self.assertEqual(1, report['requiredReclaimBytes'])
+        self.assertTrue(all(role['requiredReclaimBytes'] == 0
+                            for role in report['roles'].values()))
 
     def test_every_role_limit_stops_at_exact_cap(self):
         for role, cap in self.policy.ROLE_LIMITS.items():
@@ -183,6 +207,9 @@ class LocalBuildBudgetTests(unittest.TestCase):
         report = self.inspect()
         self.assertEqual('unavailable', report['status'])
         self.assertFalse(report['measurementComplete'])
+        self.assertNotIn('requiredReclaimBytes', report)
+        self.assertTrue(all('requiredReclaimBytes' not in role
+                            for role in report['roles'].values()))
         self.assertEqual([], self.tree.scanned)
 
     def test_relative_root_is_rejected_without_observation(self):

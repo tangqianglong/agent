@@ -54,6 +54,23 @@ def _kind(info) -> str:
     raise _Unavailable("unsafe-entry")
 
 
+def _add_reclaim_diagnostics(report: dict) -> None:
+    """Report the minimum logical bytes that must be removed before admission.
+
+    Role excesses are disjoint, so they add. Total-threshold cleanup can overlap
+    that role cleanup, so the actionable lower bound is the larger requirement.
+    These diagnostics are emitted only after a complete bounded measurement.
+    """
+    role_required = 0
+    for role, limit in ROLE_LIMITS.items():
+        observed = report["roles"][role]["observedBytes"]
+        required = max(0, observed - limit + 1)
+        report["roles"][role]["requiredReclaimBytes"] = required
+        role_required += required
+    total_required = max(0, report["observedBytes"] - STOP_AT_BYTES + 1)
+    report["requiredReclaimBytes"] = max(total_required, role_required)
+
+
 def inspect_budget(root: Path) -> dict:
     report = {
         "schemaVersion": 1, "status": "unavailable", "reason": "observation-unavailable",
@@ -119,6 +136,7 @@ def inspect_budget(root: Path) -> dict:
         # cleanup diagnostics rather than an arbitrary traversal-order lower bound.
         check_scan_limit(0)
         report["measurementComplete"] = True
+        _add_reclaim_diagnostics(report)
         if report["observedBytes"] >= STOP_AT_BYTES:
             report.update(status="stop", reason="total-stop-threshold")
         elif any(
