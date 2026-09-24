@@ -134,6 +134,7 @@ public sealed partial class AgentOrchestratorTests
         using var cancellation = new CancellationTokenSource();
         var h = CreateReviewCancellationHarness(mode, cancellation, null);
         h.RejectFirst = rejectFirst;
+        h.SynchronizeParallelReviews = mode == "parallel";
         var result = await CreateReviewCancellationOrchestrator(h).RunAsync(ReviewCancellationRequest(), h, cancellation.Token);
 
         Assert.False(cancellation.IsCancellationRequested);
@@ -142,6 +143,10 @@ public sealed partial class AgentOrchestratorTests
         Assert.Equal(h.TargetReviewCalls, h.TargetDeveloperCalls);
         Assert.Equal(h.TargetReviewCalls, h.TargetReviewEntries.Count);
         Assert.Equal(h.InitialReviews + h.TargetReviewCalls + (mode == "parallel" ? 1 : 0), result.ReviewIterations);
+        Assert.Equal(result.ReviewIterations, result.Reviews.Count);
+        Assert.Equal(h.TargetReviewCalls, result.Reviews.Count(review =>
+            review.ReviewerRole.StartsWith("Target-", StringComparison.Ordinal)));
+        Assert.Equal(mode == "parallel", h.ParallelReviewsWereConcurrent);
         Assert.Equal(mode == "normal" ? 1 : 2, result.Changes.Count);
         Assert.Equal(mode == "repair" ? 1 : 0, result.BuildFixIterations);
         Assert.NotEmpty(h.Commands.Calls);
@@ -293,6 +298,8 @@ public sealed partial class AgentOrchestratorTests
         private bool _started;
         private bool _reviewHistoryPending;
         private int _developerCalls;
+        private int _parallelReviewArrivals;
+        private readonly TaskCompletionSource _parallelReviewsReleased = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ReviewCancellationHarness(string mode, CancellationTokenSource cancellation, string? boundary,
             string source, AgentOptions options, ProjectPathValidator validator)
         {
@@ -311,6 +318,8 @@ public sealed partial class AgentOrchestratorTests
         public string Payload { get; set; } = "approved";
         public bool RejectFirst { get; set; }
         public bool DelayReview { get; set; }
+        public bool SynchronizeParallelReviews { get; set; }
+        public bool ParallelReviewsWereConcurrent { get; private set; }
         public bool BatchProbe { get; set; }
         public bool InvalidBatchIndex { get; set; }
         public Exception? CriticalException { get; set; }
@@ -369,6 +378,15 @@ public sealed partial class AgentOrchestratorTests
         }
         public async Task<ReviewResult> ReviewAsync(ReviewerContext context, CancellationToken token)
         {
+            if (SynchronizeParallelReviews)
+            {
+                if (Interlocked.Increment(ref _parallelReviewArrivals) == 2)
+                {
+                    ParallelReviewsWereConcurrent = true;
+                    _parallelReviewsReleased.TrySetResult();
+                }
+                await _parallelReviewsReleased.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+            }
             if (context.WorkItem.Id != TargetId)
             {
                 if (context.WorkItem.Id == "peer-change") PeerReviewCalls++;

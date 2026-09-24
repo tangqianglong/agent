@@ -277,6 +277,7 @@ public sealed class AgentOrchestrator(
                     input.Task, plan, step, currentIndex, workspace, result, progressReporter,
                     developerCandidateCount, policy, cancellationToken)));
                 cancellationToken.ThrowIfCancellationRequested();
+                EnsureReviewAccountingConsistent(result);
 
                 // 同一批任务虽然并行生成补丁，但补丁应用严格串行并进行内容哈希检查。
                 foreach (var execution in executions)
@@ -354,12 +355,12 @@ public sealed class AgentOrchestrator(
                     input.Task, plan, repairStep, repairIndex, workspace, result, progressReporter,
                     developerCandidateCount, policy, cancellationToken, feedback);
                 cancellationToken.ThrowIfCancellationRequested();
+                EnsureReviewAccountingConsistent(result);
                 if (!execution.Review.Approved)
                     throw new MaxIterationsExceededException("自动编译修复补丁未通过审核。");
 
                 await patchApplier.ApplyAsync(workspace.RootPath, execution.Patch, repairStep.AllowedPaths, projectLock, cancellationToken);
                 result.Changes.Add(execution.Patch);
-                result.Reviews.Add(execution.Review);
                 var repairValidation = await ValidateAsync(
                 workspace.RootPath,
                 $"validation/isolated/pass/{result.BuildFixIterations}",
@@ -378,6 +379,7 @@ public sealed class AgentOrchestrator(
             if (!result.Validation.IsSuccessful)
                 throw new MaxIterationsExceededException("达到最大自动编译修复次数，项目仍未通过验证。");
 
+            EnsureReviewAccountingConsistent(result);
             if (input.RequireHumanApproval)
             {
                 if (workspace.Kind != WorkspaceIsolationKind.GitWorktree || workspace.RepositoryRoot is null || workspace.WorktreeRoot is null ||
@@ -883,9 +885,11 @@ public sealed class AgentOrchestrator(
             ArgumentNullException.ThrowIfNull(suppliedReview);
             review = OrchestrationArtifactSnapshot.CaptureReview(suppliedReview)!;
             cancellationToken.ThrowIfCancellationRequested();
-            run.ReviewIterations++;
             lock (run.Reviews)
+            {
+                run.ReviewIterations++;
                 run.Reviews.Add(review);
+            }
             await RememberAsync(run.ResourceOwner, run.RunId, run.ConversationId, $"review/{step.Id}/attempt/{attempt}", ConversationEntryType.Review, review.ReviewerRole, JsonSerializer.Serialize(review), cancellationToken);
             cancellationToken.ThrowIfCancellationRequested();
             await ReportAsync(progressReporter, run.RunId, AgentRunStatus.Reviewing, "review.completed",
@@ -913,6 +917,18 @@ public sealed class AgentOrchestrator(
 
         cancellationToken.ThrowIfCancellationRequested();
         return new WorkItemExecution(step, patch!, review!);
+    }
+
+    private static void EnsureReviewAccountingConsistent(AgentRunResult run)
+    {
+        lock (run.Reviews)
+        {
+            if (run.ReviewIterations != run.Reviews.Count)
+            {
+                throw new OrchestrationArtifactIntegrityException(
+                    $"Review accounting is inconsistent: {run.ReviewIterations} iterations but {run.Reviews.Count} adopted reviews.");
+            }
+        }
     }
 
     private static readonly string[] CandidateStrategies =
