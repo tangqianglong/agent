@@ -4,6 +4,7 @@ import copy
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / "verify_controlled_dotnet_task.py"
@@ -387,6 +389,46 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
             stderr.getvalue(),
         )
         self.assertNotIn("private OS detail", stderr.getvalue())
+
+    def test_rejects_open_handle_metadata_drift(self) -> None:
+        self.write(valid_document())
+        real_fstat = MODULE.os.fstat
+        calls = 0
+
+        def drifting_fstat(descriptor):
+            nonlocal calls
+            observed = real_fstat(descriptor)
+            calls += 1
+            if calls != 2:
+                return observed
+            fields = {
+                name: getattr(observed, name)
+                for name in (
+                    "st_dev",
+                    "st_ino",
+                    "st_mode",
+                    "st_nlink",
+                    "st_size",
+                    "st_mtime_ns",
+                    "st_ctime_ns",
+                )
+            }
+            fields["st_ctime_ns"] += 1
+            return SimpleNamespace(**fields)
+
+        with mock.patch.object(MODULE.os, "fstat", side_effect=drifting_fstat):
+            with self.assertRaisesRegex(MODULE.VerificationError, "changed while it was read"):
+                MODULE.verify_trajectory_file(str(self.path))
+
+    def test_rejects_hardlinked_evidence_file(self) -> None:
+        self.write(valid_document())
+        alias = self.path.with_name("trajectory-hardlink.json")
+        try:
+            os.link(self.path, alias)
+        except OSError:
+            self.skipTest("hardlink creation is not available")
+        with self.assertRaisesRegex(MODULE.VerificationError, "exactly one hard link"):
+            MODULE.verify_trajectory_file(str(self.path))
 
     def test_rejects_duplicate_keys_bom_relative_path_and_symlink(self) -> None:
         payload = json.dumps(valid_document(), separators=(",", ":"))

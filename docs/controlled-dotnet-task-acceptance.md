@@ -18,7 +18,7 @@
 - 原始 prompt、源码、patch、路径、命令与输出继续由 trajectory 脱敏合同排除；
 - SQL 导出器声明的三条限制说明必须逐字、顺序一致地匹配已审阅合同，不能以任意三条非空文本代替只读身份、快照一致性和脱敏边界。
 
-路径必须是规范绝对路径，任何 symlink/reparse、重复 JSON 键、BOM、未知字段、未知枚举、尺寸/mtime 漂移或合同缺项均返回非零。JSON 整数在转换前限制于 .NET `Int64` 域，超长或越界整数以固定退出码 `3` 拒绝且不得泄露 traceback。验收器不连接 SQL、不读取源码、不执行命令、不写 receipt。
+路径必须是规范绝对路径，任何 symlink/reparse、hardlink 别名、重复 JSON 键、BOM、未知字段、未知枚举、尺寸/mtime 漂移或合同缺项均返回非零。输入必须始终是单一 hard link 的普通文件；验收器通过 `os.open` 使用平台可用的 `O_NOFOLLOW`/`O_CLOEXEC`/`O_BINARY`，将路径快照绑定到打开的 descriptor，并在读取后复核同一 handle 的 identity/change-time 以及关闭后的规范路径 identity。JSON 整数在转换前限制于 .NET `Int64` 域，超长或越界整数以固定退出码 `3` 拒绝且不得泄露 traceback。验收器不连接 SQL、不读取源码、不执行命令、不写 receipt。
 
 ## 现场步骤
 

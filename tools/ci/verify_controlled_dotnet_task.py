@@ -128,6 +128,21 @@ def _is_reparse(st: os.stat_result) -> bool:
     return bool(getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400))
 
 
+def _path_identity(value: os.stat_result) -> tuple[int, int, int, int, int, int]:
+    return (
+        value.st_dev,
+        value.st_ino,
+        value.st_mode,
+        value.st_nlink,
+        value.st_size,
+        value.st_mtime_ns,
+    )
+
+
+def _open_file_identity(value: os.stat_result) -> tuple[int, int, int, int, int, int, int]:
+    return (*_path_identity(value), value.st_ctime_ns)
+
+
 def _read_stable_file(path_value: str) -> bytes:
     supplied = Path(path_value)
     if not supplied.is_absolute():
@@ -153,23 +168,51 @@ def _read_stable_file(path_value: str) -> bytes:
         raise VerificationError("trajectory file could not be inspected before reading") from exc
     if not stat.S_ISREG(before.st_mode):
         _fail("trajectory path must name a regular file")
+    if before.st_nlink != 1:
+        _fail("trajectory file must have exactly one hard link")
     if before.st_size <= 0 or before.st_size > MAX_TRAJECTORY_BYTES:
         _fail(f"trajectory file must contain 1..{MAX_TRAJECTORY_BYTES} bytes")
+
+    flags = os.O_RDONLY
+    for flag_name in ("O_BINARY", "O_CLOEXEC", "O_NOFOLLOW"):
+        flags |= getattr(os, flag_name, 0)
+    descriptor: int | None = None
     try:
-        with resolved.open("rb") as stream:
-            opened = os.fstat(stream.fileno())
-            if (opened.st_dev, opened.st_ino, opened.st_size) != (before.st_dev, before.st_ino, before.st_size):
-                _fail("trajectory file changed before it was read")
-            payload = stream.read(MAX_TRAJECTORY_BYTES + 1)
+        descriptor = os.open(resolved, flags)
+        opened = os.fstat(descriptor)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_nlink != 1:
+            _fail("trajectory file must remain a single-link regular file")
+        if _path_identity(opened) != _path_identity(before):
+            _fail("trajectory file changed before it was read")
+
+        chunks: list[bytes] = []
+        total = 0
+        while total <= MAX_TRAJECTORY_BYTES:
+            chunk = os.read(descriptor, min(64 * 1024, MAX_TRAJECTORY_BYTES + 1 - total))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+        payload = b"".join(chunks)
+        after_open = os.fstat(descriptor)
+        if after_open.st_nlink != 1 or _open_file_identity(after_open) != _open_file_identity(opened):
+            _fail("trajectory file changed while it was read")
     except OSError as exc:
         raise VerificationError("trajectory file could not be read") from exc
+    finally:
+        if descriptor is not None:
+            try:
+                os.close(descriptor)
+            except OSError as exc:
+                raise VerificationError("trajectory file handle could not be closed") from exc
+
     try:
-        after = os.stat(resolved, follow_symlinks=False)
+        after_path = os.stat(resolved, follow_symlinks=False)
     except OSError as exc:
         raise VerificationError("trajectory file could not be inspected after reading") from exc
-    if len(payload) != before.st_size or len(payload) > MAX_TRAJECTORY_BYTES:
+    if len(payload) != opened.st_size or len(payload) > MAX_TRAJECTORY_BYTES:
         _fail("trajectory file size changed while it was read")
-    if (after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns) != (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns):
+    if after_path.st_nlink != 1 or _path_identity(after_path) != _path_identity(after_open):
         _fail("trajectory file changed while it was read")
     return payload
 
