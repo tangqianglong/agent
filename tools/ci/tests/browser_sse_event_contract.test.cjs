@@ -331,3 +331,4 @@ require('./browser_result_presentation.test.cjs');
 require('./browser_http_response_budget.test.cjs');
 require('./browser_job_approval.test.cjs');
 require('./browser_job_approval_lifecycle.test.cjs');
+require('./browser_submission_binding.test.cjs');

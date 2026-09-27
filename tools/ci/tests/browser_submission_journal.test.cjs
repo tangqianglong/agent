@@ -37,7 +37,12 @@ function setup(operation = 'create', initialStorage) {
   h.context.consumeJobEvents = async (...args) => streams.push(args);
   let handler = async () => reply(operation);
   h.context.fetch = async (url, options) => { requests.push({ url, options }); return handler(url, options); };
-  const start = () => operation === 'create' ? h.context.runAgent({ preventDefault() {} }) : h.context.retryLastJob();
+  const start = () => {
+    if (operation !== 'create') return h.context.retryLastJob();
+    // Model fresh operator input for each explicit form submission, not proof replay.
+    h.document.querySelector('#sourceBindingSignatureInput').value = 'v1=' + 'a'.repeat(64);
+    return h.context.runAgent({ preventDefault() {} });
+  };
   return { ...h, start, requests, streams, serve: fn => { handler = fn; } };
 }
 function locked(h) {

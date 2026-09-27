@@ -1,34 +1,35 @@
 # Agent delivery plan
 
-Updated 2026-09-27T08:00:42Z; single delivery index. Branch `codex/sql-fixture-cleanup-reliability`; this browser approval patch is verified against code baseline **e54e5c5285efb39c78a450453e7802694f9fe7ff** and the exact source hashes in its receipt below. First delivery remains local Agent operation and a real controlled C#/.NET task; GitHub is version management. No new goal/agent/thread/worktree. Current status below supersedes historical checkpoints, not their unresolved evidence.
+Updated 2026-09-27T08:40:52Z; single delivery index. Branch `codex/sql-fixture-cleanup-reliability`; current signed-submission patch verified against **b9291d26543eb048fffb6f7228daa7502b7ed20c** and the exact source hashes below. First delivery remains local Agent operation and a real controlled C#/.NET task; GitHub is version management. No new goal/agent/thread/worktree. Current status supersedes historical checkpoints, not unresolved evidence.
 
-## 当前交付检查点 — 2026-09-27：人工确认界面已实作并验证；真实任务交付仍未完成
+## 当前交付检查点 — 2026-09-27：生产提交字段与人工确认入口已接通本地合同；真实任务未交付
 
-- **本轮不是再次等待普通开发授权。** 已在现有授权内完成缺失的浏览器人工审批入口、正式回归和实际浏览器点击验证。下面旧检查点“未找到可执行关键项”只描述当时核对，不再作为停止源码工作的结论。持续 Goal 本次实读仍为 **blocked / objective=resume / updatedAt=1790490720**；本轮手动开发实际推进，但没有修改、恢复、替换或宣称完成 Goal。
-- **关闭的有限缺口（M2-UI / P1 / MAIN）：** 原浏览器无法呈现 AwaitingApproval 的待确认成果及批准/拒绝入口，核心闭环最后一步缺失。现展示候选 SHA、集成模式、变更文件、风险、Diff 和原构建/测试证据；人显式点击批准或拒绝，页面不代替批准。Diff 作为纯文本，明确提示服务端摘要可能截断。没有成功验证证据时禁止批准；保留 CommitOnly/CherryPick 意义、服务端授权及 fail-closed 合同。
-- **可靠性与身份：** 决定发出前在 sessionStorage 只写入并回读确认 Job/Run/候选 SHA/模式/操作/幂等键，不保存凭据、源码、Diff 或路径。丢失/含糊回执只能显式重试同一决定和同一键，不能翻转决定；跨凭据/Job 的迟到响应失效；审批中不并发取消。SSE/POST 回执仅触发权威 GET，不以202或事件宣称成功。凭据重连仅恢复已知审批 Job，不额外读取普通运行/取消任务。
-- **实际修改范围：** F:/kakou/src/CodingAgent.Api/wwwroot/app.js、index.html、styles.css；正式测试 F:/kakou/tools/ci/tests/browser_job_approval.test.cjs 与 browser_job_approval_lifecycle.test.cjs；既有 F:/kakou/tools/ci/tests/browser_sse_event_contract.test.cjs 仅接入两份测试。业务API、Replay tuple、SDK pin、依赖/锁文件、NuGet direct/transitive auditing、workflow及mandatory用例/断言/排除不变；五份继承保护文件hash均一致，不纳入本批提交。
+- **执行与持续Goal：** 已继续实作，不等待普通开发再次授权，也不以文档/小补丁代替落地。本轮get_goal实读 **active / objective=resume / updatedAt=1790498333**，未修改目标；上一检查点的blocked是历史状态，不再沿用为当前结论。上一goal turn为实质进展：修改源码并完成冻结复现、回归、ASP.NET及浏览器验证；本次续跑完成证据收口和版本管理。active不表示Guest已可访问。
+- **关闭的有限缺口（M2-UI / P1 / MAIN）：** 浏览器原提交缺sourceIdentity、签名头、明确approvalMode且请求requireHumanApproval=false，不能满足现有生产准入。现提供Worker可访问的项目路径、规范化源码身份、运维端签发的掩码绑定证明、CommitOnly/CherryPick选择，固定发送同源X-Agent-Source-Binding-Signature并要求人工确认。默认CommitOnly；保留commitChanges请求字段与服务端更严格策略，不削弱后端校验、不索取签名密钥。提交回执还必须匹配源码身份、人工确认要求和模式。
+- **恢复/敏感信息边界：** 证明在派发前清空，不写JSON、提交journal或浏览器存储；重试既有Job/GET不携带证明。先处理持久化含糊提交，再验证新表单，防止已消费证明掩盖未确认提交。批准/拒绝仍必须人工点击；SSE/202不能替代权威GET、真实构建或用户确认。
+- **本批变更：** F:/kakou/src/CodingAgent.Api/wwwroot/app.js、index.html；F:/kakou/tools/ci/tests/browser_submission_binding.test.cjs及既有harness/入口/receipt/journal测试夹具。现有用例名、断言和排除不删减；显式新提交夹具重新填写已消费的假证明，不算自动重放。C#业务API、Replay tuple、SDK pin、依赖/锁文件、NuGet direct/transitive审计和workflow均未改变；五份继承保护文件hash一致，不能纳入本批提交。
 
-| 已执行验收 | 当前结果及证据边界 |
+| 已执行验收 | 实际结果与证据边界 |
 | --- | --- |
-| 冻结复现→修复 | 原26项审批测试源码始终不变；生命周期最终27项在同一测试源码下 ownership red 25 passed/2 failed → green 27 passed。保留初次 red、9项既有重连回归失败和修复后日志，不删失败来制造通过 |
-| 审批专项 | **53/53 passed，0 failed/cancelled/skipped**；F:/kakou/artifacts/current/evidence/browser-job-approval-focused-green-20260927.tap |
-| 既有完整Node入口 | **1667/1667 passed，0 failed/cancelled/skipped**；F:/kakou/artifacts/current/evidence/browser-control-plane-approval-complete-20260927.tap。包括前述53项，不累加；这是该入口全套，不是.NET/solution全部回归 |
-| ASP.NET静态资源合同 | **LocalSystemdWebRootTests 2/2 passed**；F:/kakou/artifacts/current/evidence/browser-approval-webroot-final-20260927.trx。复用既有Integration DLL，用当前源码wwwroot及内存TestServer；不经过Program/TCP/SQL/证书/systemd，不是重发布后的生产制品 |
-| 真实浏览器、假后台 | 当前wwwroot在固定白名单loopback夹具中实点：待确认成果→批准→Succeeded；第二任务→拒绝→Cancelled。恶意HTML Diff显示为字面文本。F:/kakou/artifacts/current/evidence/browser-approval-pending-20260927.png 与 browser-approval-ui-20260927.txt；**仅界面夹具，不是真模型/真实项目/SQL/git集成验收**。夹具进程及浏览器tab已关闭 |
-| 源码/供应链边界 | diff check、repository text hygiene（1877文件）、NuGet restore boundary（23项目/23锁文件/32 direct声明）通过。JS-only补丁未重跑fresh NuGet查询，沿用同日 F:/kakou/artifacts/current/evidence/pending-fixture-nuget-audit-20260927.json 的direct/transitive记录，不冒充新审计 |
+| 冻结复现与失败保留 | 首32项同一源码1 passed/31 failed→32 passed；完整入口首次1679 passed/20 failed，保留日志。最后34项同一源码32 passed/2 failed→34 passed，修复journal优先级。原20失败还涉及新增必填证明的夹具输入适配，**不声称20项是测试不变的red→green** |
+| 最终专项/既有完整Node合同入口 | **34/34、1701/1701 passed，均0 failed/cancelled/skipped**；F:/kakou/artifacts/current/evidence/browser-submission-binding-final-green-20260927.tap与browser-submission-binding-final-complete-20260927.tap。34包含在1701中，不累加；入口为F:/kakou/tools/ci/tests/browser_sse_event_contract.test.cjs，不是全部.NET/solution |
+| ASP.NET/HMAC选定合同 | **6/6 passed**；F:/kakou/artifacts/current/evidence/browser-submission-binding-dotnet-20260927.trx。4个SourceIdentityBindingVerifierTests、2个LocalSystemdWebRootTests；复用同hash既有DLL，wwwroot读当前源码。无Program/TCP/SQL/PFX/store/systemd及重新发布，不是正式制品现场验收 |
+| 实际浏览器、假后台 | 当前表单填假凭据/绑定→实际POST→AwaitingApproval→显式批准→权威GET显示Succeeded；签名输入已清空。F:/kakou/artifacts/current/evidence/browser-submission-binding-ui-20260927.txt及.png。**仅loopback内存界面夹具，无真实模型、项目修改、构建流程、SQL或git集成**；tab已关闭，续跑时REPL句柄消失，定点56562端口查无listener，不重启夹具 |
+| 源码/供应链边界 | diff check、text hygiene（1878文件）、NuGet restore boundary（23项目/23锁文件/32 direct声明）通过。沿用同日F:/kakou/artifacts/current/evidence/pending-fixture-nuget-audit-20260927.json的23项目direct/transitive审计：0 vulnerabilityRecords/problems；JS-only补丁无依赖变化，**不是本批重新发起fresh查询** |
 
-**证据身份：** F:/kakou/artifacts/current/evidence/browser-approval-20260927-verification.json，SHA256 `a82222648152b1634574f7f4eb20d01c9717f01349564bd8e87bd6f7b7fd8b03`；含六项源码hash、冻结失败/最终通过日志hash及计数、TRX/DLL身份、浏览器边界、保护文件hash、审计复用及限制。收口时再次核对这些文件均匹配，没有重复运行不变绿灯。本批代码版本与正常push后的独立远端SHA以Git历史和 F:/kakou/artifacts/current/evidence/browser-approval-20260927-closeout.json 实际回执为准，推送成功不代表外部CI通过。
+**当前证据身份：** F:/kakou/artifacts/current/evidence/browser-submission-binding-20260927-verification.json，SHA256 `b23d6632f7336c4ed5a0653d9bd72945c42cf260592f5a4da0c7729a2270ee5e`；含7项源码、冻结首32项区块及最终34项、全部失败/通过日志、TRX/DLL、浏览器和保护文件hash。提交/push状态以Git历史及F:/kakou/artifacts/current/evidence/browser-submission-binding-20260927-closeout.json为准；未查询外部CI，不以push成功声称CI或部署通过。
 
-**存储/权限边界：** 继续唯一 F:/kakou/artifacts/current；收口前完整量测 **1,582,078,164 bytes / 7,892 files，continue**，距停止线1,610,612,736 bytes仍有28,534,572 bytes。未建临时项目、源码副本、工具/输出根或归档；删除0 bytes。当前输出/缓存/运行态、正式测试、未闭合失败证据及继承文件继续保留。不重试Hyper-V/SSH、具体证书/删除拒绝，不操作用户/CRM/SQL/模型/计费，不变更workflow。
+**保留的上一批证据：** 审批入口基于e54e5c5实现，b9291d2正常push并独立回读；专项53/53、当时入口1667/1667、ASP.NET2/2，含审批/拒绝界面夹具。F:/kakou/artifacts/current/evidence/browser-approval-20260927-verification.json（SHA256 `a82222648152b1634574f7f4eb20d01c9717f01349564bd8e87bd6f7b7fd8b03`）与browser-approval-20260927-closeout.json（`6a6ac2fb1201df1d261893f2c5a9a551fa72f0ed6516c6d9c7deedea07c03f4d`）保留原冻结复现/9项中间失败及其修复。本批1701已覆盖这些浏览器用例，不把旧截图或旧源码hash作为新表单验证。
+
+**存储/权限边界：** 仅复用F:/kakou/artifacts/current；本批收口前完整量测 **1,583,081,719 bytes / 7,903 files，continue**，停止线1,610,612,736 bytes，余27,531,017 bytes，后续仅小型回执/计划。删除0 bytes，无新临时项目、源码副本、输出根、归档或安装。保护正式测试、未闭合失败证据、活动依赖、用户/CRM数据及继承文件。未重试Hyper-V/SSH或具体证书/删除拒绝，未改SQL/模型/计费/权限/workflow。
 
 | 剩余关键验收 | 状态、责任与下一决定性动作 | 工时/不确定性 |
 | --- | --- | --- |
-| M0/P0 当前Guest访问 | 仍缺现有VM的当前运行状态/IP；原固定SSH最后已知地址超时，定点Hyper-V查询明确权限不足。无新外部状态时不重试或绕过。仅宿主机有权限操作者的新状态事实或该具体拒绝解除可让MAIN继续原固定入口检查；不是GitHub账单或通用开发授权 | 获得新事实后一次有界检查；当前没有可据以承诺成功的时间 |
-| M2/P0 真实.NET任务闭环 | 浏览器人工确认子项已完成repository/local验证，**M2整体未关闭**；下一主线仍是现有Guest可访问后接通已设计的本地API/Worker/持久化/模型/隔离，并执行受控项目读→改→构建测试→修复→审查→用户确认。运行提交的sourceIdentity/approvalMode与部署安全合同还须现场核对，不以界面夹具代替 | 环境齐备后1–2工作日首次真实验收为条件估计，发现缺陷另计；不扩展云建设 |
-| M1a/M3/M4 其余原验收 | 完整.NET/solution历史失败、具体证书限制、SQL/模型/隔离/恢复/本地制品验真仍在原清单。新版外部CI未观测，不反复查询历史账单、不用本地绿灯替代 | 逐项以原验收身份和真实环境关闭，不承诺本轮全部完成 |
+| M0/P0 当前Guest访问 | 仍缺固定VM CodingAgentLocal（c769a838-7075-42e8-94c8-262ec8e391a0）的当前运行状态/IP；最后已知172.19.211.17:22超时，定点Hyper-V查询明确权限不足。宿主机有权限操作者提供新的VM状态/IP或解除该具体访问拒绝后，MAIN再检查原严格host-key固定入口；不是要求再次批准普通开发或处理GitHub账单。本轮无新VM事实，未换工具/身份绕过 | 新事实后一次有界检查；当前无法承诺环境恢复时间 |
+| M2/P0 真实.NET任务闭环 | 提交与人工确认页面已通过repository/local合同，**整体未关闭**。下一主线是既有Guest恢复访问后接通本地API/Worker、持久化、模型和执行隔离，实际执行读→改→构建测试→修复→审查→用户确认。现场仍须核对真实路径/身份/签名/模式与服务端策略，不能用内存夹具替代 | 环境齐备后1–2工作日首次验收为条件估计；不是承诺本轮完成 |
+| M1a/M3/M4 原回归/恢复/部署验收 | 完整.NET/solution历史失败、具体证书限制、SQL/模型/隔离/恢复/本地制品验真仍按原条目保留。GitHub仅版本管理，外部CI新SHA未观测；Kubernetes/Azure/GHCR并非自动升级为本地首发平台 | 逐项以同身份真实证据关闭；不扩展云建设或反复账单轮询 |
 
-**repository/local contract passed; live production acceptance pending**（仅上述浏览器审批与已明确的局部合同通过）。
+**repository/local contract passed; live production acceptance pending**（仅上述局部合同；本机真实任务和正式交付尚未完成）。
 
 ## 历史阻塞检查点 — 2026-09-27：此前持续Goal转为blocked；不代表本轮无可执行源码工作
 

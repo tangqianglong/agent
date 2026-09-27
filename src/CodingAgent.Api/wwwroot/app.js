@@ -18,6 +18,9 @@ const elements = {
   runButton: $('#runButton'),
   task: $('#taskInput'),
   projectPath: $('#projectPathInput'),
+  sourceIdentity: $('#sourceIdentityInput'),
+  sourceBindingSignature: $('#sourceBindingSignatureInput'),
+  approvalMode: $('#approvalModeInput'),
   conversationId: $('#conversationIdInput'),
   parallelism: $('#parallelismInput'),
   candidateCount: $('#candidateCountInput'),
@@ -503,20 +506,49 @@ function stopRunUi(succeeded) {
   }
 }
 
+function readSubmissionBinding() {
+  // Consume an operator-issued proof, never a signing key. The server remains
+  // responsible for authenticating the exact projectPath/sourceIdentity pair.
+  const identity = elements.sourceIdentity.value.trim();
+  if (!identity || identity.length > 512 || /[\p{Cc}\p{Cs}]/u.test(identity)) {
+    throw new Error('请填写有效的源码身份（最多512字符，不含控制字符或损坏Unicode）；不要用本机挂载路径代替。');
+  }
+  const sourceIdentity = identity.normalize('NFC');
+  if (sourceIdentity.length > 512) throw new Error('规范化后的源码身份不能超过512字符。');
+  const signature = elements.sourceBindingSignature.value.trim();
+  if (!/^v1=[0-9a-f]{64}$/i.test(signature) || !signature.startsWith('v1=')) {
+    throw new Error('请填写运维端签发的源码绑定签名：v1= 加64位十六进制；不要填写签名密钥。');
+  }
+  const approvalMode = elements.approvalMode.value;
+  if (!['CommitOnly', 'CherryPick'].includes(approvalMode)) {
+    throw new Error('请选择有效的人工批准后处理方式。');
+  }
+  return { sourceIdentity, signature, approvalMode };
+}
+
 async function runAgent(event) {
   event.preventDefault();
   if (running) return;
+  // A consumed proof must not hide an earlier ambiguous durable submission.
+  if (submissionRecoveryState().blocked) return;
+  let binding;
+  try { binding = readSubmissionBinding(); }
+  catch (error) { return notify(error.message, true); }
   const payload = {
     task: elements.task.value.trim(),
     projectPath: elements.projectPath.value.trim(),
+    sourceIdentity: binding.sourceIdentity,
     conversationId: elements.conversationId.value.trim() || null,
     commitChanges: elements.commit.checked,
     maxParallelism: Number(elements.parallelism.value),
     developerCandidateCount: Number(elements.candidateCount.value),
-    requireHumanApproval: false
+    requireHumanApproval: true,
+    approvalMode: binding.approvalMode
   };
   if (!payload.task || !payload.projectPath) return notify('请填写需求和项目路径。', true);
 
+  // The proof is request-only: no journal, saved form, Job payload or result copy.
+  elements.sourceBindingSignature.value = '';
   startRunUi();
   const submission = { payload, parentJobId: null };
   jobSubmission = submission;
@@ -525,7 +557,8 @@ async function runAgent(event) {
     submission.journal = prepareSubmissionJournal(submission);
     const receipt = await fetchJson('/api/jobs', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': submission.journal.record.idempotencyKey },
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': submission.journal.record.idempotencyKey,
+        'X-Agent-Source-Binding-Signature': binding.signature },
       body: JSON.stringify(payload),
       deferUnauthorized: true, includeResponse: true
     });
@@ -1285,8 +1318,11 @@ function validateSubmissionReceipt(receipt, submission) {
     || (request.conversationId !== null && !guid(request.conversationId))) throw error;
   if (submission.parentJobId === null) {
     const payload = submission.payload;
-    // Server policy may override approval/commit settings; correlate only unchanged request identity fields.
+    // Server policy may tighten commit settings, but cannot downgrade the requested
+    // human checkpoint, change its integration mode or bind another source identity.
     if (job.parentJobId !== null || request.task !== payload.task || request.projectPath !== payload.projectPath
+      || request.sourceIdentity !== payload.sourceIdentity || request.requireHumanApproval !== true
+      || request.approvalMode !== payload.approvalMode
       || (payload.conversationId !== null && !sameGuid(request.conversationId, payload.conversationId))) throw error;
   } else if (!sameGuid(job.parentJobId, submission.parentJobId) || sameGuid(job.jobId, submission.parentJobId)) {
     throw error;

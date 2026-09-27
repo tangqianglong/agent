@@ -119,6 +119,10 @@ function harness({ initialStorage = [], activateInitialJob = true, configureStor
     timers.delete(entry[0]);
     entry[1].callback();
   };
+  // Valid operator-issued production binding fixture; never a real signing key.
+  document.querySelector('#sourceIdentityInput').value = 'fixture-tenant/repository-1';
+  document.querySelector('#sourceBindingSignatureInput').value = 'v1=' + 'a'.repeat(64);
+  document.querySelector('#approvalModeInput').value = 'CommitOnly';
   if (activateInitialJob) activate(oldJob);
   return { context, evaluate, activate, replace, snapshot, timers, storage, rendered, fireDelay, nativeFetchJson, nativeRenderResult, document };
 }
@@ -154,7 +158,8 @@ function terminal(jobId = oldJob) {
 
 function submissionJob(jobId = newJob, parentJobId = null, conversationId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb') {
   return { ...jobSnapshot(jobId, 'Queued'), parentJobId,
-    request: { task: 'test task', projectPath: 'fixture-project', conversationId } };
+    request: { task: 'test task', projectPath: 'fixture-project', conversationId,
+      sourceIdentity: 'fixture-tenant/repository-1', requireHumanApproval: true, approvalMode: 'CommitOnly' } };
 }
 
 module.exports = { test, harness, deferred, flush, streamFixture, response, frame, chunk, terminal, jobSnapshot, submissionJob, oldJob, newJob, encoder };

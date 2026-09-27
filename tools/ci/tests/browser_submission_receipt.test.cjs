@@ -38,8 +38,13 @@ function submissionHarness(operation) {
       return response;
     };
   };
-  const start = () => operation === 'retry'
-    ? h.context.retryLastJob() : h.context.runAgent({ preventDefault() {} });
+  const start = () => {
+    if (operation === 'retry') return h.context.retryLastJob();
+    // A new explicit form submission supplies its operator-issued proof again.
+    // Production clears that input after dispatch; never recover it from storage.
+    h.document.querySelector('#sourceBindingSignatureInput').value = 'v1=' + 'a'.repeat(64);
+    return h.context.runAgent({ preventDefault() {} });
+  };
   const owner = () => h.evaluate("typeof jobSubmission === 'undefined' ? null : jobSubmission");
   const snapshot = () => ({ ...h.snapshot(), pending: h.evaluate('jobAssignmentPending'),
     owner: owner(), storage: [...h.storage], conversation: h.document.querySelector('#conversationIdInput').value,

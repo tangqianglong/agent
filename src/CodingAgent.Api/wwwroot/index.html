@@ -83,8 +83,14 @@
         <label for="taskInput">需求描述</label>
         <textarea id="taskInput" name="task" rows="6" required minlength="3" maxlength="10000" placeholder="例如：为用户模块增加手机号登录功能，补充接口、服务和单元测试……">为 TodoService 增加按标题关键词搜索待办事项的功能，并补充完整 xUnit 测试。</textarea>
 
-        <label for="projectPathInput">项目绝对路径</label>
-        <div class="input-shell"><span>⌁</span><input id="projectPathInput" name="projectPath" required value="F:\kakou\demo\TodoSample" spellcheck="false" /></div>
+        <label for="projectPathInput">Worker 内可访问的项目绝对路径</label>
+        <div class="input-shell"><span>⌁</span><input id="projectPathInput" name="projectPath" required placeholder="与源码绑定签名一致的 Worker 项目路径" spellcheck="false" /></div>
+
+        <label for="sourceIdentityInput">源码身份（由本地部署的运维配置提供）</label>
+        <div class="input-shell"><span>⌁</span><input id="sourceIdentityInput" name="sourceIdentity" required maxlength="512" autocomplete="off" spellcheck="false" aria-describedby="sourceBindingNote" placeholder="租户／存储／仓库的稳定身份，不是机器挂载路径" /></div>
+        <label for="sourceBindingSignatureInput">源码绑定签名（不是签名密钥）</label>
+        <div class="input-shell"><span>⌁</span><input id="sourceBindingSignatureInput" type="password" required maxlength="67" autocomplete="off" spellcheck="false" aria-describedby="sourceBindingNote" placeholder="v1= 加64位十六进制" /></div>
+        <p class="credential-note" id="sourceBindingNote">粘贴运维端为上述路径和源码身份签发的证明；页面不会生成或索取签名密钥。证明仅通过同源 X-Agent-Source-Binding-Signature 请求头发送，提交时清空输入框，不写入浏览器存储或任务JSON。自定义签名头部署须先与控制台配置对齐；不能关闭服务端绑定校验。</p>
 
         <label for="conversationIdInput">团队会话 ID（可选）</label>
         <div class="input-shell"><span>◎</span><input id="conversationIdInput" name="conversationId" placeholder="留空自动创建；多个任务填写同一 ID 即可共享上下文" spellcheck="false" /></div>
@@ -100,7 +106,13 @@
               <option value="1">1（省时）</option><option value="2">2</option><option value="3" selected>3（推荐）</option><option value="4">4（最高成功率）</option>
             </select>
           </label>
-          <label class="toggle-field"><span><b>创建 Git Commit</b><small>验证成功后提交</small></span><input type="checkbox" id="commitInput" /><i></i></label>
+          <label class="compact-field">人工批准后的处理方式
+            <select id="approvalModeInput" name="approvalMode" required>
+              <option value="CommitOnly" selected>只保留候选提交，不集成原仓库</option>
+              <option value="CherryPick">批准后集成到原仓库</option>
+            </select>
+          </label>
+          <label class="toggle-field"><span><b>请求创建 Git Commit</b><small>仍需人工确认；生产策略可覆盖</small></span><input type="checkbox" id="commitInput" /><i></i></label>
         </div>
 
         <button class="run-button" id="runButton" type="submit"><span class="button-icon">▶</span><span>启动自动开发</span><small>CTRL + ENTER</small></button>
