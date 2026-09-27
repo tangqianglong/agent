@@ -1,10 +1,10 @@
 # Agent delivery plan
 
-Updated 2026-09-27T08:40:52Z; single delivery index. Branch `codex/sql-fixture-cleanup-reliability`; current signed-submission patch verified against **b9291d26543eb048fffb6f7228daa7502b7ed20c** and the exact source hashes below. First delivery remains local Agent operation and a real controlled C#/.NET task; GitHub is version management. No new goal/agent/thread/worktree. Current status supersedes historical checkpoints, not unresolved evidence.
+Updated 2026-09-27T08:44:12Z; single delivery index. Branch `codex/sql-fixture-cleanup-reliability`; current signed-submission patch verified against **b9291d26543eb048fffb6f7228daa7502b7ed20c** and the exact source hashes below. First delivery remains local Agent operation and a real controlled C#/.NET task; GitHub is version management. No new goal/agent/thread/worktree. Current status supersedes historical checkpoints, not unresolved evidence.
 
 ## 当前交付检查点 — 2026-09-27：生产提交字段与人工确认入口已接通本地合同；真实任务未交付
 
-- **执行与持续Goal：** 已继续实作，不等待普通开发再次授权，也不以文档/小补丁代替落地。本轮get_goal实读 **active / objective=resume / updatedAt=1790498333**，未修改目标；上一检查点的blocked是历史状态，不再沿用为当前结论。上一goal turn为实质进展：修改源码并完成冻结复现、回归、ASP.NET及浏览器验证；本次续跑完成证据收口和版本管理。active不表示Guest已可访问。
+- **执行与持续Goal（最新）：** 重新active后的首轮完成源码/冻结复现/回归/浏览器验证，次轮完成收口并将代码 **8f7d4be7eb1aa4d4d366e499d442d7f3d45f3aeb** 正常push、独立远端回读；前两轮均为实质进展。本次续跑只回读源码、保护文件、计划与既有访问失败原始证据，全部hash匹配；没有新VM状态/IP、具体拒绝解除或可等待的活进程，属于 **no progress**，不以文档更新计作交付。相同Guest接入前提在本次恢复后的用户触发轮及两次自动续跑连续存在；没有沿用旧blocked的三次计数。当前可执行的已知关键源码项已收口，剩余真实接线及原受限验收无可执行条件，不转入无关硬化或重复绿灯。因此按本次三轮审计，functions.update_goal实际返回 **blocked / objective=resume / updatedAt=1790498617**（2026-09-27T08:43:37Z）。未新建、缩减或标完成目标；用户不需要再给普通开发授权。
 - **关闭的有限缺口（M2-UI / P1 / MAIN）：** 浏览器原提交缺sourceIdentity、签名头、明确approvalMode且请求requireHumanApproval=false，不能满足现有生产准入。现提供Worker可访问的项目路径、规范化源码身份、运维端签发的掩码绑定证明、CommitOnly/CherryPick选择，固定发送同源X-Agent-Source-Binding-Signature并要求人工确认。默认CommitOnly；保留commitChanges请求字段与服务端更严格策略，不削弱后端校验、不索取签名密钥。提交回执还必须匹配源码身份、人工确认要求和模式。
 - **恢复/敏感信息边界：** 证明在派发前清空，不写JSON、提交journal或浏览器存储；重试既有Job/GET不携带证明。先处理持久化含糊提交，再验证新表单，防止已消费证明掩盖未确认提交。批准/拒绝仍必须人工点击；SSE/202不能替代权威GET、真实构建或用户确认。
 - **本批变更：** F:/kakou/src/CodingAgent.Api/wwwroot/app.js、index.html；F:/kakou/tools/ci/tests/browser_submission_binding.test.cjs及既有harness/入口/receipt/journal测试夹具。现有用例名、断言和排除不删减；显式新提交夹具重新填写已消费的假证明，不算自动重放。C#业务API、Replay tuple、SDK pin、依赖/锁文件、NuGet direct/transitive审计和workflow均未改变；五份继承保护文件hash一致，不能纳入本批提交。
@@ -17,7 +17,7 @@ Updated 2026-09-27T08:40:52Z; single delivery index. Branch `codex/sql-fixture-c
 | 实际浏览器、假后台 | 当前表单填假凭据/绑定→实际POST→AwaitingApproval→显式批准→权威GET显示Succeeded；签名输入已清空。F:/kakou/artifacts/current/evidence/browser-submission-binding-ui-20260927.txt及.png。**仅loopback内存界面夹具，无真实模型、项目修改、构建流程、SQL或git集成**；tab已关闭，续跑时REPL句柄消失，定点56562端口查无listener，不重启夹具 |
 | 源码/供应链边界 | diff check、text hygiene（1878文件）、NuGet restore boundary（23项目/23锁文件/32 direct声明）通过。沿用同日F:/kakou/artifacts/current/evidence/pending-fixture-nuget-audit-20260927.json的23项目direct/transitive审计：0 vulnerabilityRecords/problems；JS-only补丁无依赖变化，**不是本批重新发起fresh查询** |
 
-**当前证据身份：** F:/kakou/artifacts/current/evidence/browser-submission-binding-20260927-verification.json，SHA256 `b23d6632f7336c4ed5a0653d9bd72945c42cf260592f5a4da0c7729a2270ee5e`；含7项源码、冻结首32项区块及最终34项、全部失败/通过日志、TRX/DLL、浏览器和保护文件hash。提交/push状态以Git历史及F:/kakou/artifacts/current/evidence/browser-submission-binding-20260927-closeout.json为准；未查询外部CI，不以push成功声称CI或部署通过。
+**当前证据身份：** F:/kakou/artifacts/current/evidence/browser-submission-binding-20260927-verification.json，SHA256 `b23d6632f7336c4ed5a0653d9bd72945c42cf260592f5a4da0c7729a2270ee5e`；含7项源码、冻结首32项区块及最终34项、全部失败/通过日志、TRX/DLL、浏览器和保护文件hash。代码8f7d4be的提交/push及独立回读见Git历史和F:/kakou/artifacts/current/evidence/browser-submission-binding-20260927-closeout.json；该不可变回执中的plan hash对应8f7d4be时计划，之后仅修订Goal状态，不改变已验代码。未查询外部CI，不以push成功声称CI或部署通过。
 
 **保留的上一批证据：** 审批入口基于e54e5c5实现，b9291d2正常push并独立回读；专项53/53、当时入口1667/1667、ASP.NET2/2，含审批/拒绝界面夹具。F:/kakou/artifacts/current/evidence/browser-approval-20260927-verification.json（SHA256 `a82222648152b1634574f7f4eb20d01c9717f01349564bd8e87bd6f7b7fd8b03`）与browser-approval-20260927-closeout.json（`6a6ac2fb1201df1d261893f2c5a9a551fa72f0ed6516c6d9c7deedea07c03f4d`）保留原冻结复现/9项中间失败及其修复。本批1701已覆盖这些浏览器用例，不把旧截图或旧源码hash作为新表单验证。
 
