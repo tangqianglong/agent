@@ -11,7 +11,16 @@ from xml.etree import ElementTree
 from validate_telemetry_pipeline_health_policy import _shutdown_tokens
 
 # Reviewed test-only entry dispatch and native identity observation: executable drift fails closed.
-REVIEWED = {'tests/CodingAgent.IntegrationTests/ColdTelemetryProbe.cs': 'b444620a527ef10f32eb766899cb6e14ef34580f9b22fd5ab5072f2534b84b34', 'tests/CodingAgent.IntegrationTests/ColdTelemetryProcessTests.cs': '094fa3587913b98dd914947741af21ea23292af7922ed746692e9fac4e410659', 'tests/CodingAgent.IntegrationTests/OtlpClientIdentityProbe.cs': '73562b5d288200d1a648a585638b1c19d83f488719a5bf00467c14e737529ae9', 'tests/CodingAgent.IntegrationTests/OtlpClientIdentityProcessTests.cs': 'e909248d106f172ed5774b2a6967a514e85b71eee300ac36bff969dd32c80e3a'}
+# Include the Windows test helper dependency and its validation/no-partial-write regressions.
+# Pinning only its caller would leave helper/fixture mutations outside this fail-closed review.
+REVIEWED = {
+    "tests/CodingAgent.IntegrationTests/ColdTelemetryProbe.cs": "b444620a527ef10f32eb766899cb6e14ef34580f9b22fd5ab5072f2534b84b34",
+    "tests/CodingAgent.IntegrationTests/ColdTelemetryProcessTests.cs": "094fa3587913b98dd914947741af21ea23292af7922ed746692e9fac4e410659",
+    "tests/CodingAgent.IntegrationTests/OtlpClientIdentityProbe.cs": "279d5758bd459dc863f72ea5f2d771950bd1403cdaa9536d3a032b88bc23f12c",
+    "tests/CodingAgent.IntegrationTests/OtlpClientIdentityProcessTests.cs": "e909248d106f172ed5774b2a6967a514e85b71eee300ac36bff969dd32c80e3a",
+    "tests/CodingAgent.IntegrationTests/WindowsOtlpTestTransport.cs": "e70a706d371b683d8042f160447a0bf9561c8d6085e2a0703f711c5f1991cb4e",
+    "tests/CodingAgent.IntegrationTests/WindowsOtlpTestTransportTests.cs": "ccff1ed01bce3a0536f517b53e52238f29f4366574e46b82ed1b8b618f9692cc",
+}
 PROJECT = "tests/CodingAgent.IntegrationTests/CodingAgent.IntegrationTests.csproj"
 DOCS = ("docs/operations-runbook.md", "deploy/observability/README.md")
 

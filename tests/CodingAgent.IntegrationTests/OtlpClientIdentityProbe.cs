@@ -175,6 +175,7 @@ internal static class OtlpClientIdentityProbe
             };
             try
             {
+                WindowsOtlpTestTransport.Configure(Options, _directory);
                 var root = Create("collector-root", ca: true);
                 Server = Create("server", ca: false, root, server: true);
                 // Leaf-only is an existing supported material contract. No extra CA is given to

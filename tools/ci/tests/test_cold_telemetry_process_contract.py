@@ -17,11 +17,13 @@ PROBE = "tests/CodingAgent.IntegrationTests/ColdTelemetryProbe.cs"
 TESTS = "tests/CodingAgent.IntegrationTests/ColdTelemetryProcessTests.cs"
 IDENTITY_PROBE = "tests/CodingAgent.IntegrationTests/OtlpClientIdentityProbe.cs"
 IDENTITY_TESTS = "tests/CodingAgent.IntegrationTests/OtlpClientIdentityProcessTests.cs"
+WINDOWS_HELPER = "tests/CodingAgent.IntegrationTests/WindowsOtlpTestTransport.cs"
+WINDOWS_HELPER_TESTS = "tests/CodingAgent.IntegrationTests/WindowsOtlpTestTransportTests.cs"
 
 
 class ColdTelemetryProcessContractTests(unittest.TestCase):
     def fixture(self, root):
-        for relative in (*contract.REVIEWED, contract.PROJECT, *contract.DOCS):
+        for relative in dict.fromkeys((*contract.REVIEWED, WINDOWS_HELPER, WINDOWS_HELPER_TESTS, contract.PROJECT, *contract.DOCS)):
             path = root / relative
             path.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / relative, path)
@@ -150,7 +152,7 @@ class ColdTelemetryProcessContractTests(unittest.TestCase):
         self.mutate(TESTS, 'output.WriteLine($"Cold telemetry child {processId}: {line}");', '// no captured child evidence')
 
     def test_all_test_executables_remain_reviewed(self):
-        self.assertEqual({PROBE, TESTS, IDENTITY_PROBE, IDENTITY_TESTS}, set(contract.REVIEWED))
+        self.assertEqual({PROBE, TESTS, IDENTITY_PROBE, IDENTITY_TESTS, WINDOWS_HELPER, WINDOWS_HELPER_TESTS}, set(contract.REVIEWED))
 
     def test_missing_identity_probe_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -207,6 +209,95 @@ class ColdTelemetryProcessContractTests(unittest.TestCase):
 
     def test_identity_tls_protocol_observation_required(self):
         self.mutate(IDENTITY_TESTS, 'probe.GetProperty("Protocol").GetString()', 'protocol == "TLSv1.2" ? "Tls12" : "Tls13"')
+
+    def test_identity_windows_configuration_is_required(self):
+        self.mutate(IDENTITY_PROBE, '                WindowsOtlpTestTransport.Configure(Options, _directory);\n', '')
+
+    def test_identity_windows_configuration_stays_inside_cleanup(self):
+        self.mutate(IDENTITY_PROBE,
+                    '            try\n            {\n                WindowsOtlpTestTransport.Configure(Options, _directory);',
+                    '            WindowsOtlpTestTransport.Configure(Options, _directory);\n            try\n            {')
+
+    def test_missing_windows_helper_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            (root / WINDOWS_HELPER).rename(root / "removed-helper.cs")
+            with self.assertRaisesRegex(ValueError, "cold telemetry source missing"):
+                contract.validate(root)
+
+    def test_windows_helper_source_must_be_regular(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root)
+            (root / WINDOWS_HELPER).rename(root / "removed-helper.cs")
+            (root / WINDOWS_HELPER).mkdir()
+            with self.assertRaisesRegex(ValueError, "cold telemetry source must be regular"):
+                contract.validate(root)
+
+    def test_windows_helper_sha256_pin_required(self):
+        self.mutate(WINDOWS_HELPER, 'SHA256.HashData(stream)', 'new byte[32]')
+
+    def test_windows_helper_node_identity_pin_required(self):
+        self.mutate(WINDOWS_HELPER,
+                    '5c976096e04e5c2c1f091938926234cc9fbebfe9787ddd149351b3b0ecc707b5',
+                    '0' * 64)
+
+    def test_windows_helper_worker_identity_pin_required(self):
+        self.mutate(WINDOWS_HELPER,
+                    '057a49546424fbffe1b05f4f79fb531d63e112739b02edce25ab287c6df3a4e4',
+                    '0' * 64)
+
+    def test_windows_helper_file_size_pin_required(self):
+        self.mutate(WINDOWS_HELPER, 'file.Length != expectedLength', 'false')
+
+    def test_windows_helper_node_path_must_be_absolute(self):
+        self.mutate(WINDOWS_HELPER, '!Path.IsPathFullyQualified(configuredNodePath)', 'false')
+
+    def test_windows_helper_repository_worker_cannot_change(self):
+        self.mutate(WINDOWS_HELPER,
+                    '"src", "CodingAgent.Api", "OtlpTransport", "agent-otlp-node-worker.cjs"',
+                    '"tools", "unreviewed-worker.cjs"')
+
+    def test_windows_helper_identity_comparison_required(self):
+        self.mutate(WINDOWS_HELPER,
+                    '!string.Equals(actualSha256, expectedSha256, StringComparison.Ordinal)',
+                    'false')
+
+    def test_windows_helper_cannot_allow_write_sharing(self):
+        self.mutate(WINDOWS_HELPER, 'FileShare.Read,', 'FileShare.ReadWrite,')
+
+    def test_windows_helper_reparse_file_guard_required(self):
+        self.mutate(WINDOWS_HELPER,
+                    '(file.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0',
+                    'false')
+
+    def test_windows_helper_scratch_path_must_be_absolute(self):
+        self.mutate(WINDOWS_HELPER, '!Path.IsPathFullyQualified(configuredPath)', 'false')
+
+    def test_windows_helper_scratch_must_exist(self):
+        self.mutate(WINDOWS_HELPER, '!directory.Exists', 'false')
+
+    def test_windows_helper_reparse_scratch_guard_required(self):
+        self.mutate(WINDOWS_HELPER, '(directory.Attributes & FileAttributes.ReparsePoint) != 0', 'false')
+
+    def test_windows_helper_configuration_cannot_partially_mutate_on_invalid_scratch(self):
+        self.mutate(WINDOWS_HELPER,
+                    '        var scratchDirectory = RequireScratchDirectory(scratchPath);\n        options.WindowsTlsHelperNodePath = bundle.NodePath;',
+                    '        options.WindowsTlsHelperNodePath = bundle.NodePath;\n        var scratchDirectory = RequireScratchDirectory(scratchPath);')
+
+    def test_windows_helper_settings_contract_cannot_be_weakened(self):
+        self.mutate(WINDOWS_HELPER_TESTS,
+                    'Assert.Equal(before, settings.OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray());',
+                    'Assert.NotEmpty(settings);')
+
+    def test_windows_helper_options_contract_cannot_be_weakened(self):
+        self.mutate(WINDOWS_HELPER_TESTS,
+                    'Assert.Equal("original-node", options.WindowsTlsHelperNodePath);',
+                    'Assert.NotNull(options.WindowsTlsHelperNodePath);')
+
+    def test_windows_helper_cases_cannot_be_skipped(self):
+        self.mutate(WINDOWS_HELPER_TESTS, '[Theory]', '[Theory(Skip = "unreviewed")]')
 
 
 if __name__ == "__main__":
