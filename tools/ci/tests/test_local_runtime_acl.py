@@ -77,6 +77,12 @@ HYPERV_CONTRACTS = {
         (0, 0x10, FULL, SYSTEM),
         (0, 0x10, FULL, USER),
     ]),
+    'iso-retained-file': (USER, False, [
+        (0, 0x00, 0x00120089, HYPERV_CAPABILITY),
+        (0, 0x10, FULL, SYSTEM),
+        (0, 0x10, FULL, ADMIN),
+        (0, 0x10, FULL, USER),
+    ]),
     'iso-file': (USER, False, [
         (0, 0x00, 0x00120089, VM_SID),
         (0, 0x00, 0x00120089, HYPERV_CAPABILITY),
@@ -119,6 +125,43 @@ class LocalRuntimeAclTests(unittest.TestCase):
     def evaluate_exact(self, data=None, *, caller=USER):
         return self.m.evaluate_exact_runtime_directory_descriptor(
             descriptor() if data is None else data, caller)
+
+    def test_exact_runtime_file_requires_protected_caller_owned_three_grants(self):
+        aces = [(0, 0, FULL, principal) for principal in (USER, SYSTEM, ADMIN)]
+        for ordered in (aces, list(reversed(aces))):
+            result = self.m.evaluate_exact_runtime_file_descriptor(descriptor(aces=ordered), USER)
+            self.assertEqual('caller', result.owner_role)
+            self.assertTrue(result.dacl_protected)
+            self.assertEqual(3, result.ace_count)
+
+    def test_exact_runtime_file_rejects_nonexact_owners_protection_and_grants(self):
+        aces = [(0, 0, FULL, principal) for principal in (USER, SYSTEM, ADMIN)]
+        cases = [descriptor(owner=SYSTEM, aces=aces), descriptor(owner=ADMIN, aces=aces),
+                 descriptor(owner=OTHER, aces=aces), descriptor(control=0x8004, aces=aces),
+                 descriptor(aces=aces, null_dacl=True), descriptor(aces=[]),
+                 descriptor(aces=aces[:-1]), descriptor(aces=aces + [aces[0]]),
+                 descriptor(aces=[aces[0], aces[0], aces[2]]),
+                 descriptor(aces=aces + [(0, 0, 1, EVERYONE)]),
+                 descriptor(aces=aces + [(1, 0, 1, OTHER)]),
+                 descriptor(aces=aces + [(0, 0, FULL, VM_SID)])]
+        for field, values in ((0, (1,)), (1, (3, 0x10, 8)), (2, (1, GENERIC_ALL)),
+                              (3, (OTHER, SYSTEM, CREATOR))):
+            for value in values:
+                changed = list(aces[0]); changed[field] = value
+                cases.append(descriptor(aces=[tuple(changed)] + aces[1:]))
+        for data in cases:
+            with self.subTest(data=data.hex()):
+                with self.assertRaisesRegex(self.m.SecurityPolicyError, 'runtime_file_acl_not_exact'):
+                    self.m.evaluate_exact_runtime_file_descriptor(data, USER)
+
+    def test_exact_runtime_file_native_wrapper_uses_held_descriptor(self):
+        api = object.__new__(self.m._WindowsSecurityApi)
+        api.caller_sid = mock.Mock(return_value=USER)
+        data = descriptor(aces=[(0, 0, FULL, principal) for principal in (USER, SYSTEM, ADMIN)])
+        api.descriptor = mock.Mock(return_value=data)
+        self.assertEqual('caller', api.check_exact_runtime_file(123).owner_role)
+        api.descriptor.assert_called_once_with(123)
+        api.caller_sid.assert_called_once_with()
 
     def test_protected_private_directory_accepts_only_trusted_principals(self):
         result = self.evaluate()

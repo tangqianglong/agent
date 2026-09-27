@@ -41,10 +41,26 @@ MAX_SCAN_SECONDS = 10.0
 MAX_ENTRIES = 4096
 MAX_DEPTH = 12
 MAX_LEAF_CHARS = 255
+BOOTSTRAP_ROLE = "secrets"
+BOOTSTRAP_LEAF = "local-guest-bootstrap-v1.dpapi.json"
+BOOTSTRAP_MAX_LOGICAL_BYTES = 4096
+BOOTSTRAP_STOP_BYTES = 64 * 1024
 
 
 class RuntimeBudgetError(RuntimeError):
     """No lifecycle acceptance receipt; preserve state and do not retry."""
+
+
+def _bootstrap_mode(phase, enabled):
+    # A lifecycle observation of an already-running bootstrap, never permission
+    # to create secrets or relax the original four-role preparation contracts.
+    if type(enabled) is not bool or (enabled and phase != "post-start"):
+        raise RuntimeBudgetError("bootstrap metadata requires explicit post-start mode")
+
+
+def _retained_media_mode(phase, bootstrap, retained):
+    if type(retained) is not bool or (retained and (phase != "post-start" or not bootstrap)):
+        raise RuntimeBudgetError("retained install media requires explicit post-install mode")
 
 
 def _bytes(value, name="runtime byte count"):
@@ -98,9 +114,12 @@ def _check_capacity(roles, overhead, available):
 
 
 class _RuntimeScan:
-    def __init__(self, api, volume, phase, clock):
+    def __init__(self, api, volume, phase, clock, *, include_bootstrap_secret=False):
         if phase not in PHASES or not callable(clock):
             raise RuntimeBudgetError("invalid runtime budget phase")
+        _bootstrap_mode(phase, include_bootstrap_secret)
+        self.include_bootstrap_secret = include_bootstrap_secret
+        self.bootstrap_charges = []
         self.api, self.volume, self.phase, self.clock = api, volume, phase, clock
         self.lock_writes = phase != "post-start"
         self.started = self._now()
@@ -248,6 +267,28 @@ class _RuntimeScan:
                 raise RuntimeBudgetError("runtime role accounting overflow")
         return total, rows
 
+    def _bootstrap_usage(self, root_row):
+        # Open relative to held handles, enumerate exactly one known leaf and
+        # account for metadata allocation without reading/decrypting its bytes.
+        entry = {"name": root_row[0], "attributes": root_row[1], "file_id": root_row[2],
+                 "size": root_row[3], "allocated": root_row[4]}
+        if not root_row[1] & 0x10:
+            raise RuntimeBudgetError("bootstrap namespace must be a directory")
+        handle, path, _, directory_charge = self._open_child(self.root, RUNTIME_ROOT, entry, 1)
+        rows = self._entries(handle, path)
+        if (len(rows) != 1 or rows[0][0] != BOOTSTRAP_LEAF or rows[0][1] & 0x10
+                or not 1 <= rows[0][3] <= BOOTSTRAP_MAX_LOGICAL_BYTES):
+            raise RuntimeBudgetError("bootstrap metadata namespace or logical bound invalid")
+        row = rows[0]
+        child_entry = {"name": row[0], "attributes": row[1], "file_id": row[2],
+                       "size": row[3], "allocated": row[4]}
+        child, _, _, file_charge = self._open_child(handle, path, child_entry, 2)
+        total = directory_charge + file_charge
+        if total >= BOOTSTRAP_STOP_BYTES:
+            raise RuntimeBudgetError("bootstrap metadata allocation stop threshold")
+        self.bootstrap_charges = [(handle, True, directory_charge), (child, False, file_charge)]
+        return total
+
     def inspect(self):
         root_charge = _bytes(self.api.usage(self.root, directory=True), "root directory charge")
         root_rows = self._entries(self.root, RUNTIME_ROOT)
@@ -256,11 +297,14 @@ class _RuntimeScan:
             info = next(row for row in self.objects if row[0] == handle)
             expected[role] = info[3]
         actual = {row[0]: row for row in root_rows}
-        if (set(actual) != set(ROLES)
+        expected_roles = set(ROLES) | ({BOOTSTRAP_ROLE} if self.include_bootstrap_secret else set())
+        if (set(actual) != expected_roles
                 or any(bool(actual[role][1] & 0x10) is not True
                        or actual[role][2] != expected[role] for role in ROLES)):
             raise RuntimeBudgetError("runtime root namespace invalid")
 
+        bootstrap_charge = (self._bootstrap_usage(actual[BOOTSTRAP_ROLE])
+                            if self.include_bootstrap_secret else 0)
         roles, direct = {}, {}
         for role in ROLES:
             roles[role], direct[role] = self._walk(
@@ -286,7 +330,7 @@ class _RuntimeScan:
         if available > total or available > volume_free:
             raise RuntimeBudgetError("invalid caller-free observation")
         observed, projected, aggregate, projected_aggregate, required = _check_capacity(
-            roles, root_charge, available)
+            roles, root_charge + bootstrap_charge, available)
 
         for handle, path, before in self.snapshots:
             after = self.api.entries(handle, self._time)
@@ -307,11 +351,14 @@ class _RuntimeScan:
                 raise RuntimeBudgetError("runtime namespace changed during observation")
         for handle, path, directory, identity, size in self.objects:
             self._describe(handle, path, directory=directory, identity=identity, size=size)
+        for handle, directory, charge in self.bootstrap_charges:
+            if _bytes(self.api.usage(handle, directory=directory)) != charge:
+                raise RuntimeBudgetError("bootstrap allocation changed during observation")
         if _volume_identity(self.volume) != (self.device, self.serial):
             raise RuntimeBudgetError("runtime volume mapping changed during observation")
         self._time()
 
-        return {
+        result = {
             "schema": "coding-agent-runtime-budget/v1",
             "status": "passed",
             "phase": self.phase,
@@ -327,6 +374,15 @@ class _RuntimeScan:
                 for role in ROLES
             },
         }
+
+        if self.include_bootstrap_secret:
+            result["bootstrapSecret"] = {
+                "observedBytes": bootstrap_charge,
+                "stopAtBytes": BOOTSTRAP_STOP_BYTES,
+                "maximumLogicalBytes": BOOTSTRAP_MAX_LOGICAL_BYTES,
+                "contentRead": False,
+            }
+        return result
 
     def close(self):
         handles, self.handles = self.handles, []
@@ -355,16 +411,21 @@ class _RuntimeScan:
         return False
 
 
-def _inspect_runtime_budget(api, volume, *, phase, clock=time.monotonic):
+def _inspect_runtime_budget(api, volume, *, phase, clock=time.monotonic,
+                            include_bootstrap_secret=False):
     """Injected deterministic core used by the bootstrap and offline tests."""
     if phase not in PHASES or not callable(clock):
         raise RuntimeBudgetError("invalid runtime budget phase")
-    with _RuntimeScan(api, volume, phase, clock) as scan:
+    with _RuntimeScan(api, volume, phase, clock,
+                      include_bootstrap_secret=include_bootstrap_secret) as scan:
         return scan.inspect()
 
 
-def _runtime_acl_contract(path, *, directory, phase, vm_id):
+def _runtime_acl_contract(path, *, directory, phase, vm_id, include_bootstrap_secret=False,
+                          retained_install_media=False):
     """Map one held fixed-runtime object to a finite ACL contract."""
+    _bootstrap_mode(phase, include_bootstrap_secret)
+    _retained_media_mode(phase, include_bootstrap_secret, retained_install_media)
     if (not isinstance(path, str) or type(directory) is not bool or phase not in PHASES
             or path.casefold() != RUNTIME_ROOT.casefold()
             and not path.casefold().startswith(RUNTIME_ROOT.casefold() + "\\")):
@@ -379,6 +440,11 @@ def _runtime_acl_contract(path, *, directory, phase, vm_id):
 
     relative = path[len(RUNTIME_ROOT):].lstrip("\\").casefold()
     guid = vm_id.casefold()
+    if include_bootstrap_secret:
+        if directory and relative == BOOTSTRAP_ROLE:
+            return "exact-directory"
+        if not directory and relative == BOOTSTRAP_ROLE + "\\" + BOOTSTRAP_LEAF:
+            return "bootstrap-secret-file"
     exact_directories = {"", "state", "media"}
     role_directories = {"disks", "vm"}
     vm_root = "vm\\" + VM_NAME.casefold()
@@ -403,7 +469,7 @@ def _runtime_acl_contract(path, *, directory, phase, vm_id):
     if not directory and relative == "disks\\" + DISK_LEAF.casefold():
         return "vhd-file"
     if not directory and relative == "media\\" + ISO_LEAF.casefold():
-        return "iso-file"
+        return "iso-retained-file" if retained_install_media else "iso-file"
     if not directory and relative == config_file:
         return "vm-config-file"
     if not directory and relative in active_state_files:
@@ -415,9 +481,11 @@ class _RuntimeWindowsApi(_PrivateWindowsApi):
     """Held-handle inventory with phase- and VM-bound Hyper-V ACL admission."""
 
     def __init__(self, *, phase, vm_id=None, kernel=None, ntdll=None, security=None,
-                 inventory=None):
+                 inventory=None, include_bootstrap_secret=False, retained_install_media=False):
         if phase not in PHASES:
             raise RuntimeBudgetError("invalid runtime budget phase")
+        _bootstrap_mode(phase, include_bootstrap_secret)
+        _retained_media_mode(phase, include_bootstrap_secret, retained_install_media)
         if phase == "pre-create":
             if vm_id is not None:
                 raise RuntimeBudgetError("pre-create VM identity must be absent")
@@ -433,13 +501,19 @@ class _RuntimeWindowsApi(_PrivateWindowsApi):
                          exact_directories=False)
         self.inventory = inventory if inventory is not None else _Inventory(kernel=kernel)
         self.phase, self.vm_id, self.vm_sid = phase, vm_id, vm_sid
+        self.include_bootstrap_secret = include_bootstrap_secret
+        self.retained_install_media = retained_install_media
         self._runtime_paths = {}
 
     def _check_runtime_acl(self, handle, path, *, directory):
         contract = _runtime_acl_contract(path, directory=directory, phase=self.phase,
-                                         vm_id=self.vm_id)
+                                         vm_id=self.vm_id,
+                                         include_bootstrap_secret=self.include_bootstrap_secret,
+                                         retained_install_media=self.retained_install_media)
         if contract == "exact-directory":
             return self._security.check_exact_runtime_directory(handle)
+        if contract == "bootstrap-secret-file":
+            return self._security.check_exact_runtime_file(handle)
         if contract == "private-file":
             return self._security.check_private(handle, require_protected=False)
         return self._security.check_hyperv_runtime(
@@ -521,10 +595,18 @@ class _RuntimeWindowsApi(_PrivateWindowsApi):
             self._runtime_paths.pop(handle, None)
 
 
-def validate_runtime_budget(phase, vm_id=None):
+def validate_runtime_budget(phase, vm_id=None, *, include_bootstrap_secret=False,
+                            retained_install_media=False):
     """Run one fixed read-only lifecycle observation against the private runtime."""
-    api = _RuntimeWindowsApi(phase=phase, vm_id=vm_id)
-    return _inspect_runtime_budget(api, _WindowsReadOnly(), phase=phase)
+    api = _RuntimeWindowsApi(phase=phase, vm_id=vm_id,
+                             include_bootstrap_secret=include_bootstrap_secret,
+                             retained_install_media=retained_install_media)
+    result = _inspect_runtime_budget(api, _WindowsReadOnly(), phase=phase,
+                                     include_bootstrap_secret=include_bootstrap_secret)
+    if retained_install_media:
+        # ACL evidence only; this does not claim to query the VM DVD attachment.
+        result["mediaAcl"] = "iso-retained-file"
+    return result
 
 
 def main(argv=None):
@@ -533,7 +615,12 @@ def main(argv=None):
     valid_runtime = (len(args) == 4 and args[0] == "--phase"
                      and args[1] in ("pre-start", "post-start")
                      and args[2] == "--vm-id")
-    if not (valid_pre_create or valid_runtime):
+    valid_bootstrap = (len(args) == 5 and args[:2] == ["--phase", "post-start"]
+                       and args[2] == "--vm-id" and args[4] == "--include-bootstrap-secret")
+    valid_retained = (len(args) == 6 and args[:2] == ["--phase", "post-start"]
+                      and args[2] == "--vm-id"
+                      and args[4:] == ["--include-bootstrap-secret", "--retained-install-media"])
+    if not (valid_pre_create or valid_runtime or valid_bootstrap or valid_retained):
         print(json.dumps({"schema": "coding-agent-runtime-budget/v1",
                           "status": "failed-stopped-no-retry",
                           "error": "fixed-runtime-budget-mode-required"}, sort_keys=True))
@@ -541,7 +628,13 @@ def main(argv=None):
     phase = args[1]
     vm_id = None if valid_pre_create else args[3]
     try:
-        result = validate_runtime_budget(phase, vm_id)
+        if valid_retained:
+            result = validate_runtime_budget(phase, vm_id, include_bootstrap_secret=True,
+                                             retained_install_media=True)
+        elif valid_bootstrap:
+            result = validate_runtime_budget(phase, vm_id, include_bootstrap_secret=True)
+        else:
+            result = validate_runtime_budget(phase, vm_id)
     except Exception:
         print(json.dumps({"schema": "coding-agent-runtime-budget/v1",
                           "status": "failed-stopped-no-retry",

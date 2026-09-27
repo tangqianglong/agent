@@ -437,5 +437,207 @@ class RuntimeBudgetTests(unittest.TestCase):
         self.assertNotIn("private", output.getvalue())
 
 
+
+class BootstrapSecretBudgetTests(unittest.TestCase):
+    """Existing bootstrap metadata is opt-in, bounded and never read as content."""
+    DIR = ROOT + r"\secrets"
+    FILE = DIR + r"\local-guest-bootstrap-v1.dpapi.json"
+
+    def setUp(self):
+        self.api, self.volume = Memory(), Volume()
+        add_created_vm(self.api)
+        self.api.add(self.DIR, True, allocated=4096)
+        self.api.add(self.FILE, False, size=626, allocated=4096)
+
+    def inspect(self, **kwargs):
+        try:
+            return m._inspect_runtime_budget(
+                self.api, self.volume, phase="post-start", clock=lambda: 0,
+                include_bootstrap_secret=True, **kwargs)
+        finally:
+            self.assertCountEqual(self.api.handles, self.api.closed)
+
+    def test_existing_secret_is_fully_charged_without_reading_content(self):
+        result = self.inspect()
+        self.assertEqual("passed", result["status"])
+        self.assertEqual(8192, result["bootstrapSecret"]["observedBytes"])
+        self.assertEqual(65536, result["bootstrapSecret"]["stopAtBytes"])
+        self.assertIs(False, result["bootstrapSecret"]["contentRead"])
+        self.assertEqual(4096, result["bootstrapSecret"]["maximumLogicalBytes"])
+        self.assertEqual(12288 + sum(v["observedBytes"] for v in result["roles"].values()),
+                         result["aggregateBytes"])
+        self.assertEqual(12288 + sum(v["projectedBytes"] for v in result["roles"].values()),
+                         result["projectedAggregateBytes"])
+        self.assertEqual(m.RUNTIME_BUDGET_BYTES - result["aggregateBytes"]
+                         + m.HOST_RESERVE_BYTES, result["requiredAvailableBytes"])
+        self.assertEqual(set(m.ROLES), set(result["roles"]))
+        self.assertTrue(all(c[0] in {"open_directory", "open_child", "describe", "entries",
+                                     "usage", "close"} for c in self.api.calls))
+
+    def test_default_mode_still_rejects_extra_secret_directory(self):
+        for phase in m.PHASES:
+            with self.subTest(phase=phase):
+                self.setUp()
+                with self.assertRaisesRegex(m.RuntimeBudgetError, "root namespace"):
+                    m._inspect_runtime_budget(self.api, self.volume, phase=phase, clock=lambda: 0)
+                self.assertCountEqual(self.api.handles, self.api.closed)
+
+    def test_opt_in_rejects_other_phases_and_nonboolean_before_io(self):
+        for phase, enabled in (("pre-create", True), ("pre-start", True),
+                               ("post-start", 1), ("post-start", "yes"),
+                               ("post-start", None)):
+            with self.subTest(phase=phase, enabled=enabled):
+                self.setUp()
+                with self.assertRaises(m.RuntimeBudgetError):
+                    m._inspect_runtime_budget(self.api, self.volume, phase=phase,
+                                              include_bootstrap_secret=enabled)
+                self.assertEqual([], self.api.calls)
+                self.assertEqual([], self.volume.calls)
+
+    def test_exact_secret_root_and_leaf_required(self):
+        for mutation in ("no-directory", "no-file", "extra-root", "extra-file",
+                         "nested", "wrong-case", "directory-as-file"):
+            with self.subTest(mutation=mutation):
+                self.setUp()
+                if mutation == "no-directory": del self.api.nodes[self.DIR]
+                elif mutation == "no-file": del self.api.nodes[self.FILE]
+                elif mutation == "extra-root": self.api.add(ROOT + r"\other", True)
+                elif mutation == "extra-file": self.api.add(self.DIR + r"\other", False)
+                elif mutation == "nested": self.api.add(self.DIR + r"\nested", True)
+                elif mutation == "wrong-case":
+                    del self.api.nodes[self.FILE]
+                    self.api.add(self.DIR + r"\LOCAL-GUEST-BOOTSTRAP-V1.DPAPI.JSON", False, size=626)
+                else: self.api.add(self.FILE, True)
+                with self.assertRaises(m.RuntimeBudgetError): self.inspect()
+
+    def test_secret_logical_and_allocation_bounds(self):
+        for size, file_charge, dir_charge, passes in (
+                (1, 4096, 4096, True), (4096, 4096, 4096, True),
+                (0, 4096, 4096, False), (4097, 8192, 4096, False),
+                (626, 65536, 4096, False), (626, 61440, 4096, False),
+                (626, 4096, 65536, False)):
+            with self.subTest(size=size, file_charge=file_charge, dir_charge=dir_charge):
+                self.setUp()
+                self.api.add(self.FILE, False, size=size, allocated=file_charge)
+                self.api.add(self.DIR, True, allocated=dir_charge)
+                if passes: self.assertEqual("passed", self.inspect()["status"])
+                else:
+                    with self.assertRaises(m.RuntimeBudgetError): self.inspect()
+
+    def test_secret_reparse_hardlink_identity_and_stream_rejected(self):
+        for mutation in ("reparse-dir", "reparse-file", "hardlink", "identity", "stream"):
+            with self.subTest(mutation=mutation):
+                self.setUp()
+                if mutation == "reparse-dir": self.api.nodes[self.DIR]["attributes"] |= 0x400
+                elif mutation == "reparse-file": self.api.nodes[self.FILE]["attributes"] |= 0x400
+                elif mutation == "hardlink": self.api.nodes[self.FILE]["links"] = 2
+                elif mutation == "identity":
+                    self.api.nodes[self.FILE]["file_id"] = self.api.nodes[self.DIR]["file_id"]
+                else:
+                    original = self.api.usage
+                    def usage(handle, *, directory):
+                        if handle == self.FILE: raise m.RuntimeBudgetError("unexpected runtime data stream")
+                        return original(handle, directory=directory)
+                    self.api.usage = usage
+                with self.assertRaises(m.RuntimeBudgetError): self.inspect()
+
+    def test_secret_namespace_and_usage_rechecked_before_pass(self):
+        for mutation in ("leaf", "usage", "size"):
+            with self.subTest(mutation=mutation):
+                self.setUp()
+                def change(handle, rows):
+                    count = sum(c[0] == "entries" and c[1] == self.DIR for c in self.api.calls)
+                    if handle == self.DIR and count == 2:
+                        if mutation == "leaf": rows[0]["name"] = "other"
+                        else: self.api.nodes[self.FILE][mutation] += 1
+                self.api.entry_hook = change
+                with self.assertRaises(m.RuntimeBudgetError): self.inspect()
+
+    def test_secret_usage_cannot_hide_aggregate_stop(self):
+        self.api.nodes[ROOT]["usage"] = m.RUNTIME_STOP_BYTES - (
+            8192 + sum(n["usage"] for path, n in self.api.nodes.items()
+                       if path != ROOT and path not in (self.DIR, self.FILE)))
+        with self.assertRaisesRegex(m.RuntimeBudgetError, "aggregate"):
+            self.inspect()
+
+    def test_native_contract_only_accepts_exact_post_start_opt_in(self):
+        for path, directory, expected in ((self.DIR, True, "exact-directory"),
+                                          (self.FILE, False, "bootstrap-secret-file")):
+            self.assertEqual(expected, m._runtime_acl_contract(path, directory=directory,
+                phase="post-start", vm_id=VM_ID, include_bootstrap_secret=True))
+            for phase in ("pre-start", "post-start"):
+                with self.assertRaises(m.RuntimeBudgetError):
+                    m._runtime_acl_contract(path, directory=directory, phase=phase, vm_id=VM_ID)
+        for path, directory in ((self.DIR, False), (self.FILE, True),
+                                 (self.DIR + r"\other", False)):
+            with self.assertRaises(m.RuntimeBudgetError):
+                m._runtime_acl_contract(path, directory=directory, phase="post-start",
+                    vm_id=VM_ID, include_bootstrap_secret=True)
+
+    def test_native_secret_uses_exact_file_acl_and_metadata_only_access(self):
+        kernel, nt, security = Library(), Library(), mock.Mock()
+        api = m._RuntimeWindowsApi(phase="post-start", vm_id=VM_ID,
+            include_bootstrap_secret=True, kernel=kernel, ntdll=nt,
+            security=security, inventory=mock.Mock())
+        kernel.CreateFileW.result = 456
+        api.open_directory(self.DIR, lock_writes=False)
+        security.check_exact_runtime_directory.assert_called_once_with(456)
+        def opened(handle, access, attrs, iosb, *args):
+            C.cast(handle, C.POINTER(m.HANDLE)).contents.value = 789
+            state = C.cast(iosb, C.POINTER(staging._IoStatus)).contents
+            state.Status, state.Information = 0, 1
+            return 0
+        nt.NtCreateFile.action = opened
+        api.open_child(456, "local-guest-bootstrap-v1.dpapi.json", directory=False, lock_writes=False)
+        self.assertEqual(0x120080, nt.NtCreateFile.calls[-1][1])
+        self.assertEqual(0, nt.NtCreateFile.calls[-1][1] & 3)  # no read/write content
+        security.check_exact_runtime_file.assert_called_once_with(789)
+        security.check_private.assert_not_called()
+        security.check_hyperv_runtime.assert_not_called()
+        security.check_exact_runtime_file.side_effect = RuntimeError("acl-denied")
+        with self.assertRaisesRegex(RuntimeError, "acl-denied"):
+            api.describe(789)
+
+    def test_retained_installer_acl_requires_separate_post_install_opt_in(self):
+        path = ROOT + "\\media\\" + ISO
+        self.assertEqual("iso-retained-file", m._runtime_acl_contract(path, directory=False,
+            phase="post-start", vm_id=VM_ID, include_bootstrap_secret=True,
+            retained_install_media=True))
+        self.assertEqual("iso-file", m._runtime_acl_contract(path, directory=False,
+            phase="post-start", vm_id=VM_ID, include_bootstrap_secret=True))
+        for phase, bootstrap, retained in (("pre-start", True, True),
+                ("post-start", False, True), ("post-start", True, 1)):
+            with self.assertRaises(m.RuntimeBudgetError):
+                m._RuntimeWindowsApi(phase=phase, vm_id=VM_ID,
+                    include_bootstrap_secret=bootstrap, retained_install_media=retained)
+        argv = ["--phase", "post-start", "--vm-id", VM_ID,
+                "--include-bootstrap-secret", "--retained-install-media"]
+        with mock.patch.object(m, "validate_runtime_budget", return_value={"status": "passed"}) as check:
+            with contextlib.redirect_stdout(io.StringIO()): self.assertEqual(0, m.main(argv))
+            check.assert_called_once_with("post-start", VM_ID, include_bootstrap_secret=True,
+                                          retained_install_media=True)
+        for args in (argv[:-2] + [argv[-1]], argv + [argv[-1]],
+                     ["--phase", "pre-start"] + argv[2:]):
+            with mock.patch.object(m, "validate_runtime_budget") as check:
+                with contextlib.redirect_stdout(io.StringIO()): self.assertEqual(2, m.main(args))
+                check.assert_not_called()
+
+    def test_cli_explicit_mode_and_failure_redaction(self):
+        argv = ["--phase", "post-start", "--vm-id", VM_ID, "--include-bootstrap-secret"]
+        output = io.StringIO()
+        with mock.patch.object(m, "validate_runtime_budget", return_value={"status": "passed"}) as validate:
+            with contextlib.redirect_stdout(output): self.assertEqual(0, m.main(argv))
+            validate.assert_called_once_with("post-start", VM_ID, include_bootstrap_secret=True)
+        with mock.patch.object(m, "validate_runtime_budget", side_effect=RuntimeError("secret details")):
+            with contextlib.redirect_stdout(output): self.assertEqual(1, m.main(argv))
+        self.assertNotIn("secret details", output.getvalue())
+        for invalid in (["--phase", "pre-start", "--vm-id", VM_ID, "--include-bootstrap-secret"],
+                        ["--phase", "pre-create", "--include-bootstrap-secret"],
+                        argv + ["--include-bootstrap-secret"], argv[:-1] + ["--include-secrets"]):
+            with mock.patch.object(m, "validate_runtime_budget") as validate:
+                with contextlib.redirect_stdout(io.StringIO()): self.assertEqual(2, m.main(invalid))
+                validate.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

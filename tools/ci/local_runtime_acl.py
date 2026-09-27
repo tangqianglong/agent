@@ -159,6 +159,21 @@ def evaluate_exact_runtime_directory_descriptor(data, caller_sid):
     return result
 
 
+def evaluate_exact_runtime_file_descriptor(data, caller_sid):
+    """Require a protected caller-owned file with only the three private grants."""
+    caller_sid = _canonical_caller(caller_sid)
+    try:
+        result = evaluate_private_descriptor(data, caller_sid, require_protected=True)
+        _, _, aces = _parse_descriptor(data)
+    except SecurityPolicyError:
+        raise SecurityPolicyError("runtime_file_acl_not_exact") from None
+    expected = {(0, 0, 0x1f01ff, principal)
+                for principal in (caller_sid, SYSTEM, ADMINISTRATORS)}
+    if result.owner_role != "caller" or len(aces) != 3 or set(aces) != expected:
+        raise SecurityPolicyError("runtime_file_acl_not_exact")
+    return result
+
+
 def hyperv_vm_sid_from_guid(value):
     """Derive the one Hyper-V virtual-machine SID bound to a canonical VM GUID."""
     if (type(value) is not str
@@ -247,6 +262,14 @@ def _hyperv_contract(contract, caller_sid, vm_sid):
                 (0, 0x10, full, ADMINISTRATORS),
                 (0, 0x10, full, capability),
                 (0, 0x10, full, SYSTEM),
+                (0, 0x10, full, caller_sid),
+            )),
+        "iso-retained-file": (
+            "caller", False,
+            (
+                (0, 0x00, 0x00120089, capability),
+                (0, 0x10, full, SYSTEM),
+                (0, 0x10, full, ADMINISTRATORS),
                 (0, 0x10, full, caller_sid),
             )),
         "iso-file": (
@@ -405,6 +428,10 @@ class _WindowsSecurityApi:
     def check_exact_runtime_directory(self, handle):
         caller = self.caller_sid()
         return evaluate_exact_runtime_directory_descriptor(self.descriptor(handle), caller)
+
+    def check_exact_runtime_file(self, handle):
+        caller = self.caller_sid()
+        return evaluate_exact_runtime_file_descriptor(self.descriptor(handle), caller)
 
     def check_hyperv_runtime(self, handle, *, contract, vm_sid):
         caller = self.caller_sid()
