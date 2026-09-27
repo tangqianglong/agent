@@ -23,7 +23,9 @@ public sealed class SqlServerDatabaseRoleTokenSqlServerTests(SqlServerAgentJobSt
         await using var connection = new SqlConnection(connectionString.ConnectionString);
         await connection.OpenAsync();
         await using var bootstrap = connection.CreateCommand();
-        bootstrap.CommandText = "SELECT USER_ID();";
+        // SQL Server can expose USER_ID() as smallint. Pin the provider-facing
+        // projection to Int32 for both identity capture and cleanup verification.
+        bootstrap.CommandText = "SELECT CONVERT(int, USER_ID());";
         var bootstrapPrincipalId = Assert.IsType<int>(await bootstrap.ExecuteScalarAsync());
         await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
         var userName = "role_token_projection_" + Guid.NewGuid().ToString("N");
@@ -84,12 +86,14 @@ public sealed class SqlServerDatabaseRoleTokenSqlServerTests(SqlServerAgentJobSt
 
         context.Transaction = null;
         context.CommandText = """
-            SELECT USER_ID(), @@TRANCOUNT,
+            SELECT CONVERT(int, USER_ID()), @@TRANCOUNT,
                 (SELECT COUNT(*) FROM sys.database_principals WHERE name = @UserName);
             """;
         context.Parameters.Add(new SqlParameter("@UserName", SqlDbType.NVarChar, 128) { Value = userName });
         await using var cleanup = await context.ExecuteReaderAsync();
         Assert.True(await cleanup.ReadAsync());
+        Assert.Equal(typeof(int), cleanup.GetFieldType(0));
+        Assert.Equal("int", cleanup.GetDataTypeName(0));
         Assert.Equal(bootstrapPrincipalId, cleanup.GetInt32(0));
         Assert.Equal(0, cleanup.GetInt32(1));
         Assert.Equal(0, cleanup.GetInt32(2));
