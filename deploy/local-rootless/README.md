@@ -44,3 +44,16 @@ The bounded implementation order inside the existing Guest is:
 source profile and rejection boundaries with in-memory snapshots; it is not live
 container evidence. No template UID, successful fixture, root controller listing
 or `docker --version` result may be substituted for the real service observation.
+
+The Docker 29 bootstrap explicitly sets `features.containerd-snapshotter=false`
+to preserve the reviewed native `overlay2` backend on a fresh daemon. Neither the
+new default image store nor a fallback driver is admitted implicitly. The existing
+Docker 28.3.3 CLI pin is unchanged; actual client/server negotiation must be verified.
+
+`package-pins.json` binds the first Guest bootstrap to the official signed Noble
+repository metadata and exactly six executable members. This is a selective binary
+installation, not a claim that docker-ce/containerd.io are dpkg-managed. Do not run
+package maintainer scripts, install rootful service units, the optional setup tool,
+or replace the existing CLI. Retain package notices and the administrator-owned
+member manifest for inventory/upgrade verification; future patches require another
+authenticated, explicitly pinned update, not an unattended unpinned download.

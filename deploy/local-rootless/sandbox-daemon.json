@@ -2,6 +2,7 @@
   "data-root": "/var/lib/coding-agent/sandboxd/data",
   "exec-opts": ["native.cgroupdriver=systemd"],
   "storage-driver": "overlay2",
+  "features": {"containerd-snapshotter": false},
   "no-new-privileges": true,
   "live-restore": true,
   "log-level": "warn",

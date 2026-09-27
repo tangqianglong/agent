@@ -201,10 +201,15 @@ class LocalRootlessSourceTests(unittest.TestCase):
         config = json.loads((ASSETS / "sandbox-daemon.json").read_bytes())
         self.assertEqual({"data-root": "/var/lib/coding-agent/sandboxd/data",
                           "exec-opts": ["native.cgroupdriver=systemd"], "storage-driver": "overlay2",
+                          "features": {"containerd-snapshotter": False},
                           "no-new-privileges": True, "live-restore": True, "log-level": "warn",
                           "log-driver": "local", "log-opts": {"max-size": "10m", "max-file": "3"},
                           "max-concurrent-downloads": 2, "max-concurrent-uploads": 1,
                           "userland-proxy": False}, config)
+
+    def test_engine_29_explicitly_keeps_reviewed_overlay2_backend(self):
+        config = json.loads((ASSETS / "sandbox-daemon.json").read_bytes())
+        self.assertEqual({"containerd-snapshotter": False}, config.get("features"))
 
     def test_documentation_does_not_claim_install_or_full_acceptance(self):
         text = (ASSETS / "README.md").read_text(encoding="utf-8")

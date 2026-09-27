@@ -1,0 +1,80 @@
+{
+  "schema": "coding-agent-local-rootless-package-pins/v1",
+  "architecture": "amd64",
+  "distribution": "ubuntu-24.04-noble",
+  "keyUrl": "https://download.docker.com/linux/ubuntu/gpg",
+  "keyFingerprint": "9DC858229FC7DD38854AE2D88D81803C0EBFCD88",
+  "verifiedInReleaseSha256": "359aaaf43fc986b5234b8eea11b3c80881df8aca76b87879a61321d4a4964f15",
+  "packages": [
+    {
+      "Package": "docker-ce",
+      "Version": "5:29.8.1-1~ubuntu.24.04~noble",
+      "Architecture": "amd64",
+      "Filename": "dists/noble/pool/stable/amd64/docker-ce_29.8.1-1~ubuntu.24.04~noble_amd64.deb",
+      "SHA256": "607bcf63bf85c5a245b73229c2797fda5c5a430343c02ebf80f32f6db7513eb9",
+      "bytes": 24309816,
+      "members": [
+        {
+          "path": "/usr/bin/dockerd",
+          "bytes": 111304560,
+          "sha256": "92fd10307771344673549d2e51b7ae41d0d537bdcc8717611ab7b4ae1b9a4b65",
+          "mode": "0755"
+        }
+      ]
+    },
+    {
+      "Package": "docker-ce-rootless-extras",
+      "Version": "5:29.8.1-1~ubuntu.24.04~noble",
+      "Architecture": "amd64",
+      "Filename": "dists/noble/pool/stable/amd64/docker-ce-rootless-extras_29.8.1-1~ubuntu.24.04~noble_amd64.deb",
+      "SHA256": "02897501837b7ff4fec8248decdd5828b7d40d7f591021a91f29673e02d0f982",
+      "bytes": 10177712,
+      "members": [
+        {
+          "path": "/usr/bin/dockerd-rootless.sh",
+          "bytes": 10704,
+          "sha256": "200203633806081a401e60aefdf68a8fa73fc7dc80aa854c52a69d47710a3488",
+          "mode": "0755"
+        },
+        {
+          "path": "/usr/bin/rootlesskit",
+          "bytes": 26014296,
+          "sha256": "d3193fceef47224470db5e9b85ed5725fc046279dfc4fb504c9310350efe6b21",
+          "mode": "0755"
+        }
+      ]
+    },
+    {
+      "Package": "containerd.io",
+      "Version": "2.3.6-1~ubuntu.24.04~noble",
+      "Architecture": "amd64",
+      "Filename": "dists/noble/pool/stable/amd64/containerd.io_2.3.6-1~ubuntu.24.04~noble_amd64.deb",
+      "SHA256": "2eb8c6e244fe6886f2fa2eee9ec418c4b9bb44eb44fca748504f57c23341aed2",
+      "bytes": 23155464,
+      "members": [
+        {
+          "path": "/usr/bin/containerd",
+          "bytes": 43245384,
+          "sha256": "425016d9522ca7d7c834bcd578bee519542cbe76c15003c9d0f375a7b71ac90d",
+          "mode": "0755"
+        },
+        {
+          "path": "/usr/bin/containerd-shim-runc-v2",
+          "bytes": 8799192,
+          "sha256": "ccf61417411ae8d0f3ddc68c186aabf8ad0b7c40abe7c4ac6884e95cb7b95cbc",
+          "mode": "0755"
+        },
+        {
+          "path": "/usr/bin/runc",
+          "bytes": 10504976,
+          "sha256": "2bd8eb4735299cf288e306ab240de4e173524195ef17f83baff3ec2175ebecd1",
+          "mode": "0755"
+        }
+      ]
+    }
+  ],
+  "installationScope": "Only listed binary members, not dpkg packages, maintainer scripts, system Docker/containerd services or CLI. Keep package notices and a root-owned installed-member manifest.",
+  "existingCliVersion": "28.3.3",
+  "initialGuestIncrementalBytesMax": 805306368,
+  "initialGuestFreeFloorBytes": 16106127360
+}
