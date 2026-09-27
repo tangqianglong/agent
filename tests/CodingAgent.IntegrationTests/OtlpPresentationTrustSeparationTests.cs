@@ -1262,12 +1262,15 @@ public sealed class OtlpPresentationTrustSeparationTests
                 TlsClientKeyPath = Path.Combine(_directory, "client.key"),
                 ExportTimeoutMilliseconds = 10000
             };
-            if (OperatingSystem.IsWindows())
+            try
             {
-                Options.WindowsTlsHelperNodePath = RequireWindowsTlsHelperNodePath();
-                Options.WindowsTlsHelperScriptPath = RepositoryTestPaths.GetRepositoryFile(
-                    "src", "CodingAgent.Api", "OtlpTransport", "agent-otlp-node-worker.cjs");
-                Options.WindowsTlsHelperScratchPath = _directory;
+                WindowsOtlpTestTransport.Configure(Options, _directory);
+            }
+            catch
+            {
+                // No certificate material exists yet. Do not enter store-aware Dispose.
+                Directory.Delete(_directory); // Non-recursive: only the newly created empty scratch.
+                throw;
             }
             try
             {
@@ -1304,27 +1307,6 @@ public sealed class OtlpPresentationTrustSeparationTests
         public X509Certificate2[] Issuers { get; } = [];
         public AgentOtlpExporterOptions Options { get; }
         public Func<HttpClient> Factory() => AgentOtlpSecureHttpClientFactory.CreateFactory(Options);
-        private static string RequireWindowsTlsHelperNodePath()
-        {
-            const string variable = "CODING_AGENT_TEST_WINDOWS_OTLP_NODE_PATH";
-            var configured = Environment.GetEnvironmentVariable(variable);
-            if (string.IsNullOrWhiteSpace(configured) || !Path.IsPathFullyQualified(configured))
-            {
-                throw new InvalidOperationException(
-                    $"{variable} must identify the reviewed absolute Node executable used by the Windows OTLP tests.");
-            }
-
-            var path = Path.GetFullPath(configured);
-            var file = new FileInfo(path);
-            if (!file.Exists || (file.Attributes & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
-            {
-                throw new FileNotFoundException(
-                    $"{variable} must identify an existing regular non-reparse file.",
-                    path);
-            }
-
-            return path;
-        }
         public IReadOnlyList<string> FindGeneratedCertificatesInNativeAuthorityStores()
         {
             // Compare only this fixture's exact DER identities. Other tests can use the stores

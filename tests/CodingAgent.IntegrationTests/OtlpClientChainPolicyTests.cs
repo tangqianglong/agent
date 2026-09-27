@@ -242,6 +242,16 @@ public sealed class OtlpClientChainPolicyTests
             };
             try
             {
+                WindowsOtlpTestTransport.Configure(Options, DirectoryPath);
+            }
+            catch
+            {
+                // No certificate material exists yet. Do not enter store-aware Dispose.
+                Directory.Delete(DirectoryPath); // Non-recursive: only the newly created empty scratch.
+                throw;
+            }
+            try
+            {
                 Root = Create("client-root", true);
                 CollectorRoot = Create("collector-root", true);
                 var server = Create("server", false, CollectorRoot, server: true);

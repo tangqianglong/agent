@@ -235,6 +235,23 @@ public sealed class OtlpCertificateStrengthTests
             _strongKeySize = strongKeySize;
             DirectoryPath = Path.Combine(Path.GetTempPath(), "otlp-strength-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(DirectoryPath);
+            Options = new AgentOtlpExporterOptions
+            {
+                TlsCaCertificatePath = Path.Combine(DirectoryPath, "ca.pem"),
+                TlsClientCertificatePath = Path.Combine(DirectoryPath, "client.pem"),
+                TlsClientKeyPath = Path.Combine(DirectoryPath, "client.key"),
+                ExportTimeoutMilliseconds = 5000
+            };
+            try
+            {
+                WindowsOtlpTestTransport.Configure(Options, DirectoryPath);
+            }
+            catch
+            {
+                // No certificate material exists yet. Do not enter store-aware Dispose.
+                Directory.Delete(DirectoryPath); // Non-recursive: only the newly created empty scratch.
+                throw;
+            }
             Root = CreateCertificate("root", true);
             ClientIssuer = CreateCertificate("client-issuer", true, Root);
             Client = CreateCertificate("client", false, ClientIssuer, omitClientEku);
@@ -248,13 +265,6 @@ public sealed class OtlpCertificateStrengthTests
                 _certificates.Add(Server);
             }
             finally { CryptographicOperations.ZeroMemory(pfx); }
-            Options = new AgentOtlpExporterOptions
-            {
-                TlsCaCertificatePath = Path.Combine(DirectoryPath, "ca.pem"),
-                TlsClientCertificatePath = Path.Combine(DirectoryPath, "client.pem"),
-                TlsClientKeyPath = Path.Combine(DirectoryPath, "client.key"),
-                ExportTimeoutMilliseconds = 5000
-            };
             File.WriteAllText(Options.TlsCaCertificatePath, Root.ExportCertificatePem() + "\n", new UTF8Encoding(false));
             File.WriteAllText(Options.TlsClientCertificatePath,
                 Client.ExportCertificatePem() + "\n" + ClientIssuer.ExportCertificatePem() + "\n", new UTF8Encoding(false));

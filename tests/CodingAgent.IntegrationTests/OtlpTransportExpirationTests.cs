@@ -27,7 +27,7 @@ public sealed class OtlpTransportExpirationTests
         using var fixture = new MaterialFixture(earliest);
         var clock = new MutableClock(fixture.Now);
         using var client = fixture.CreateClient(clock);
-        var inner = ReplaceSocketTransport(client, new RecordingHandler());
+        var inner = ReplaceUnstartedTransport(client, new RecordingHandler());
         // A readiness warning is not expiry. Even the final tick remains admissible.
         foreach (var now in new[] { fixture.Expires - TimeSpan.FromMinutes(15), fixture.Expires.AddTicks(-1) })
         {
@@ -98,7 +98,7 @@ public sealed class OtlpTransportExpirationTests
         using var fixture = new MaterialFixture("collector");
         var clock = new MutableClock(fixture.Now);
         using var client = fixture.CreateClient(clock, monitoringEnabled: false);
-        var inner = ReplaceSocketTransport(client, new RecordingHandler());
+        var inner = ReplaceUnstartedTransport(client, new RecordingHandler());
         clock.UtcNow = fixture.Expires;
         await AssertRejectedAsync(client, synchronous);
         Assert.Equal(0, inner.DispatchCalls);
@@ -112,7 +112,7 @@ public sealed class OtlpTransportExpirationTests
         using var fixture = new MaterialFixture("additional-collector");
         var clock = new MutableClock(fixture.Now);
         using var client = fixture.CreateClient(clock);
-        var inner = ReplaceSocketTransport(client, new RecordingHandler());
+        var inner = ReplaceUnstartedTransport(client, new RecordingHandler());
         foreach (var now in new[] { fixture.Expires, fixture.Now })
         {
             clock.UtcNow = now;
@@ -128,7 +128,7 @@ public sealed class OtlpTransportExpirationTests
         using var fixture = new MaterialFixture("client");
         var clock = new MutableClock(fixture.Now);
         using var client = fixture.CreateClient(clock);
-        var inner = ReplaceSocketTransport(client, new HeldHandler());
+        var inner = ReplaceUnstartedTransport(client, new HeldHandler());
         clock.UtcNow = fixture.Expires.AddTicks(-1);
         using var request = Request();
         var pending = client.SendAsync(request);
@@ -157,7 +157,7 @@ public sealed class OtlpTransportExpirationTests
         var clock = new MutableClock(fixture.Now);
         var state = fixture.CreateState();
         using var client = fixture.CreateClient(clock, state);
-        var inner = ReplaceSocketTransport(client, new RecordingHandler());
+        var inner = ReplaceUnstartedTransport(client, new RecordingHandler());
         await AssertHealthAsync(state, clock, HealthStatus.Healthy);
         clock.UtcNow = fixture.Expires;
         await AssertRejectedAsync(client, synchronous);
@@ -181,7 +181,7 @@ public sealed class OtlpTransportExpirationTests
         var clock = new MutableClock(fixture.Now);
         var state = fixture.CreateState(monitoringEnabled: false);
         using var client = fixture.CreateClient(clock, state);
-        var inner = ReplaceSocketTransport(client, new RecordingHandler());
+        var inner = ReplaceUnstartedTransport(client, new RecordingHandler());
         clock.UtcNow = fixture.Expires;
         await AssertRejectedAsync(client, synchronous);
         foreach (var now in new[] { fixture.Expires, fixture.Now })
@@ -202,8 +202,8 @@ public sealed class OtlpTransportExpirationTests
         var independent = fixture.CreateState();
         using var retiredClient = fixture.CreateClient(clock, retired);
         using var independentClient = fixture.CreateClient(clock, independent);
-        var retiredInner = ReplaceSocketTransport(retiredClient, new RecordingHandler());
-        var independentInner = ReplaceSocketTransport(independentClient, new RecordingHandler());
+        var retiredInner = ReplaceUnstartedTransport(retiredClient, new RecordingHandler());
+        var independentInner = ReplaceUnstartedTransport(independentClient, new RecordingHandler());
         clock.UtcNow = fixture.Expires;
         await AssertRejectedAsync(retiredClient, synchronous: false);
         clock.UtcNow = fixture.Now;
@@ -225,7 +225,7 @@ public sealed class OtlpTransportExpirationTests
         var clock = new MutableClock(fixture.Now);
         var state = fixture.CreateState();
         using var client = fixture.CreateClient(clock, state);
-        var inner = ReplaceSocketTransport(client, new RecordingHandler());
+        var inner = ReplaceUnstartedTransport(client, new RecordingHandler());
         clock.UtcNow = fixture.Expires;
         await Task.WhenAll(Enumerable.Range(0, 32)
             .Select(_ => Task.Run(() => AssertRejectedAsync(client, synchronous))));
@@ -244,7 +244,7 @@ public sealed class OtlpTransportExpirationTests
         var clock = new MutableClock(fixture.Now);
         var state = fixture.CreateState();
         using var client = fixture.CreateClient(clock, state);
-        var inner = ReplaceSocketTransport(client, new RecordingHandler());
+        var inner = ReplaceUnstartedTransport(client, new RecordingHandler());
         clock.UtcNow = fixture.Expires;
         await AssertHealthAsync(state, clock, HealthStatus.Unhealthy, expired: true);
         // Probes report current material but do not mutate transport admission state.
@@ -301,14 +301,16 @@ public sealed class OtlpTransportExpirationTests
         Assert.Empty(rejected.Data);
     }
 
-    private static T ReplaceSocketTransport<T>(HttpClient client, T replacement) where T : HttpMessageHandler
+    internal static T ReplaceUnstartedTransport<T>(HttpClient client, T replacement) where T : HttpMessageHandler
     {
-        // Keep the exact production lease; replace only the unstarted sockets transport.
+        // Keep the exact production lease; replace only the unstarted platform transport.
         // These dispatch probes do not claim TLS wire acceptance or add production hooks.
         var field = typeof(HttpMessageInvoker).GetField("_handler", BindingFlags.Instance | BindingFlags.NonPublic);
         Assert.NotNull(field);
         var lease = Assert.IsAssignableFrom<DelegatingHandler>(field.GetValue(client));
-        var original = Assert.IsType<SocketsHttpHandler>(lease.InnerHandler);
+        HttpMessageHandler original = OperatingSystem.IsWindows()
+            ? Assert.IsType<AgentOtlpNodeHttpHandler>(lease.InnerHandler)
+            : Assert.IsType<SocketsHttpHandler>(lease.InnerHandler);
         lease.InnerHandler = replacement;
         original.Dispose();
         return replacement;
@@ -389,6 +391,24 @@ public sealed class OtlpTransportExpirationTests
         {
             _directory = Path.Combine(Path.GetTempPath(), "otlp-expiration-" + Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(_directory);
+            Options = new AgentOtlpExporterOptions
+            {
+                Enabled = true,
+                TlsCaCertificatePath = Path.Combine(_directory, "collector.pem"),
+                TlsClientCertificatePath = Path.Combine(_directory, "client.pem"),
+                TlsClientKeyPath = Path.Combine(_directory, "client.key"),
+                ExportTimeoutMilliseconds = 5000
+            };
+            try
+            {
+                WindowsOtlpTestTransport.Configure(Options, _directory);
+            }
+            catch
+            {
+                // No certificate material exists yet. Do not enter store-aware Dispose.
+                Directory.Delete(_directory); // Non-recursive: only the newly created empty scratch.
+                throw;
+            }
             // All keys stay ephemeral. No PFX/native certificate context or store mutations.
             using var issuerKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
             using var collectorKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
@@ -408,14 +428,6 @@ public sealed class OtlpTransportExpirationTests
                 earliest == "client" ? Now.AddHours(1) : Now.AddDays(2), RandomNumberGenerator.GetBytes(16));
             Expires = new[] { client, collector, extra, issuer }
                 .Select(c => new DateTimeOffset(c.NotAfter.ToUniversalTime())).Min();
-            Options = new AgentOtlpExporterOptions
-            {
-                Enabled = true,
-                TlsCaCertificatePath = Path.Combine(_directory, "collector.pem"),
-                TlsClientCertificatePath = Path.Combine(_directory, "client.pem"),
-                TlsClientKeyPath = Path.Combine(_directory, "client.key"),
-                ExportTimeoutMilliseconds = 5000
-            };
             File.WriteAllText(Options.TlsCaCertificatePath, collector.ExportCertificatePem() + "\n" + extra.ExportCertificatePem(), new UTF8Encoding(false));
             File.WriteAllText(Options.TlsClientCertificatePath, client.ExportCertificatePem() + "\n" + issuer.ExportCertificatePem(), new UTF8Encoding(false));
             File.WriteAllText(Options.TlsClientKeyPath, clientKey.ExportPkcs8PrivateKeyPem(), new UTF8Encoding(false));
