@@ -30,6 +30,7 @@ public sealed class JobRunCompletionTelemetryTests
             workerExecutionAdmissionGate: TestAdmissionGates.OpenWorker,
             submissionAdmissionGate: TestAdmissionGates.OpenSubmission);
         var state = CreateManagedLeasedState(manager, snapshot);
+        using var deadlineCleanup = new ManagedLeaseDeadlineCleanup(state);
         var admission = GetAdmissionSlots(manager);
         Assert.True(admission.Wait(0));
         SetIntField(state, "SlotHeld", 1);
@@ -100,6 +101,7 @@ public sealed class JobRunCompletionTelemetryTests
             workerExecutionAdmissionGate: TestAdmissionGates.OpenWorker,
             submissionAdmissionGate: TestAdmissionGates.OpenSubmission);
         var state = CreateManagedLeasedState(manager, snapshot);
+        using var deadlineCleanup = new ManagedLeaseDeadlineCleanup(state);
         var admission = GetAdmissionSlots(manager);
         Assert.True(admission.Wait(0));
         SetIntField(state, "SlotHeld", 1);
@@ -176,6 +178,48 @@ public sealed class JobRunCompletionTelemetryTests
         Assert.Equal(0, Volatile.Read(ref observations));
     }
 
+    [Fact]
+    public void ManagedLeaseFixture_UsesMonotonicStartAndDisposesItsUncachedDeadline()
+    {
+        var snapshot = new AgentJobSnapshot(new AgentRunJob
+        {
+            Status = AgentJobStatus.Running,
+            RunStatus = AgentRunStatus.Developing
+        }, []);
+        using var services = new ServiceCollection().BuildServiceProvider();
+        using var manager = new AgentJobManager(
+            services.GetRequiredService<IServiceScopeFactory>(),
+            new TelemetryStore(),
+            NullLogger<AgentJobManager>.Instance,
+            new AgentJobOptions(),
+            workerExecutionAdmissionGate: TestAdmissionGates.OpenWorker,
+            submissionAdmissionGate: TestAdmissionGates.OpenSubmission);
+        var before = TimeProvider.System.GetTimestamp();
+        var state = CreateManagedLeasedState(manager, snapshot);
+        using var deadlineCleanup = new ManagedLeaseDeadlineCleanup(state);
+        var after = TimeProvider.System.GetTimestamp();
+        var lease = state.GetType().GetProperty("Lease")!.GetValue(state);
+        Assert.NotNull(lease);
+        Assert.Same(lease, state.GetType().GetProperty("LeaseDeadline")!.GetValue(state));
+        Assert.True(Assert.IsType<bool>(state.GetType().GetField("RequiresFencedPersistence")!.GetValue(state)));
+        Assert.Equal(0, GetIntField(state, "LeaseLost"));
+        var started = Assert.IsType<long>(lease.GetType()
+            .GetField("_deadlineStarted", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .GetValue(lease));
+        Assert.InRange(started, before, after);
+        var timer = lease.GetType().GetField("_timer", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        Assert.NotNull(timer.GetValue(lease));
+
+        // These isolated states are not cached in the manager; the fixture must own its timer.
+        // Verify cleanup even though AgentJobManager.Dispose cannot discover the uncached state.
+        deadlineCleanup.Dispose();
+        Assert.Null(timer.GetValue(lease));
+        Assert.True(Assert.IsType<bool>(lease.GetType()
+            .GetField("_disposed", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(lease)));
+        deadlineCleanup.Dispose();
+        Assert.Null(timer.GetValue(lease));
+    }
+
     private static MeterListener CreateQueueWaitCountingListener(Action observed)
     {
         var listener = new MeterListener();
@@ -212,6 +256,8 @@ public sealed class JobRunCompletionTelemetryTests
 
     private static object CreateManagedLeasedState(AgentJobManager manager, AgentJobSnapshot snapshot)
     {
+        // These managers use TimeProvider.System; lease age must use that same monotonic clock.
+        var leaseStarted = TimeProvider.System.GetTimestamp();
         var lease = new AgentJobLease(
             snapshot,
             "telemetry-test-worker",
@@ -220,7 +266,7 @@ public sealed class JobRunCompletionTelemetryTests
             CancellationRequested: false);
         return typeof(AgentJobManager)
             .GetMethod("CreateManagedJob", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(manager, [lease])!;
+            .Invoke(manager, [lease, leaseStarted])!;
     }
 
     private static async Task InvokeManagedExecutionAsync(AgentJobManager manager, object state)
@@ -248,6 +294,13 @@ public sealed class JobRunCompletionTelemetryTests
 
     private static void SetIntField(object state, string name, int value) =>
         state.GetType().GetField(name, BindingFlags.Instance | BindingFlags.Public)!.SetValue(state, value);
+
+    private sealed class ManagedLeaseDeadlineCleanup(object state) : IDisposable
+    {
+        public void Dispose() => state.GetType()
+            .GetMethod("DisposeLeaseDeadline", BindingFlags.Instance | BindingFlags.Public)!
+            .Invoke(state, [true]);
+    }
 
     private sealed class TelemetryStore : IAgentJobStore
     {

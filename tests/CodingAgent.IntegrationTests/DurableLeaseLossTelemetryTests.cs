@@ -90,6 +90,8 @@ public sealed class DurableLeaseLossTelemetryTests
 
     private static object CreateManagedLeasedState(AgentJobManager manager, AgentJobSnapshot snapshot)
     {
+        // These managers use TimeProvider.System; lease age must use that same monotonic clock.
+        var leaseStarted = TimeProvider.System.GetTimestamp();
         var lease = new AgentJobLease(
             snapshot,
             "test-worker",
@@ -98,7 +100,7 @@ public sealed class DurableLeaseLossTelemetryTests
             CancellationRequested: false);
         return typeof(AgentJobManager)
             .GetMethod("CreateManagedJob", BindingFlags.Instance | BindingFlags.NonPublic)!
-            .Invoke(manager, [lease])!;
+            .Invoke(manager, [lease, leaseStarted])!;
     }
 
     private static void AddManagedState(AgentJobManager manager, Guid jobId, object state)

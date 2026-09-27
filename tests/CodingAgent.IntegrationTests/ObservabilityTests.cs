@@ -1265,6 +1265,7 @@ public sealed class ObservabilityTests
                 TlsClientCertificatePath = material.ClientCertificatePath,
                 TlsClientKeyPath = material.ClientKeyPath
             };
+            WindowsOtlpTestTransport.Configure(configured, material.DirectoryPath);
             using var client = AgentOtlpSecureHttpClientFactory.CreateFactory(configured)();
         }
         finally
@@ -1482,6 +1483,7 @@ public sealed class ObservabilityTests
             TlsClientCertificatePath = material.ClientCertificatePath,
             TlsClientKeyPath = material.ClientKeyPath
         };
+        WindowsOtlpTestTransport.Configure(exporter, material.DirectoryPath);
         var observability = new AgentObservabilityOptions
         {
             Enabled = true,
@@ -2052,14 +2054,19 @@ public sealed class ObservabilityTests
             Assert.DoesNotContain(forbiddenValue, description, StringComparison.Ordinal);
     }
 
-    private static AgentOtlpExporterOptions CreateExporterOptions(TemporaryOtlpTlsMaterial material) => new()
+    private static AgentOtlpExporterOptions CreateExporterOptions(TemporaryOtlpTlsMaterial material)
     {
-        Enabled = true,
-        Endpoint = "https://collector:4317",
-        TlsCaCertificatePath = material.CaCertificatePath,
-        TlsClientCertificatePath = material.ClientCertificatePath,
-        TlsClientKeyPath = material.ClientKeyPath
-    };
+        var options = new AgentOtlpExporterOptions
+        {
+            Enabled = true,
+            Endpoint = "https://collector:4317",
+            TlsCaCertificatePath = material.CaCertificatePath,
+            TlsClientCertificatePath = material.ClientCertificatePath,
+            TlsClientKeyPath = material.ClientKeyPath
+        };
+        WindowsOtlpTestTransport.Configure(options, material.DirectoryPath);
+        return options;
+    }
 
     private static AgentObservabilityOptions CreateObservabilityOptions(AgentOtlpExporterOptions exporter) => new()
     {
@@ -2144,6 +2151,7 @@ public sealed class ObservabilityTests
             TlsClientCertificatePath = material.ClientCertificatePath,
             TlsClientKeyPath = material.ClientKeyPath
         };
+        WindowsOtlpTestTransport.Configure(configured, material.DirectoryPath);
 
         var exception = Assert.Throws<InvalidOperationException>(
             () => AgentOtlpSecureHttpClientFactory.CreateFactory(configured)());
@@ -2169,14 +2177,19 @@ public sealed class ObservabilityTests
     [Fact]
     public void OtlpMutualTls_RejectsDuplicateCertificatesAndMultiplePrivateKeys()
     {
-        static AgentOtlpExporterOptions Configure(TemporaryOtlpTlsMaterial material) => new()
+        static AgentOtlpExporterOptions Configure(TemporaryOtlpTlsMaterial material)
         {
-            Enabled = true,
-            Endpoint = "https://collector:4317",
-            TlsCaCertificatePath = material.CaCertificatePath,
-            TlsClientCertificatePath = material.ClientCertificatePath,
-            TlsClientKeyPath = material.ClientKeyPath
-        };
+            var options = new AgentOtlpExporterOptions
+            {
+                Enabled = true,
+                Endpoint = "https://collector:4317",
+                TlsCaCertificatePath = material.CaCertificatePath,
+                TlsClientCertificatePath = material.ClientCertificatePath,
+                TlsClientKeyPath = material.ClientKeyPath
+            };
+            WindowsOtlpTestTransport.Configure(options, material.DirectoryPath);
+            return options;
+        }
 
         using (var duplicateMaterial = TemporaryOtlpTlsMaterial.Create())
         {
@@ -3072,6 +3085,7 @@ public sealed class ObservabilityTests
             settings["OpenTelemetry:Otlp:TlsCaCertificatePath"] = tlsMaterial.CaCertificatePath;
             settings["OpenTelemetry:Otlp:TlsClientCertificatePath"] = tlsMaterial.ClientCertificatePath;
             settings["OpenTelemetry:Otlp:TlsClientKeyPath"] = tlsMaterial.ClientKeyPath;
+            WindowsOtlpTestTransport.Configure(settings, tlsMaterial.DirectoryPath);
         }
 
         var configuration = new ConfigurationBuilder()

@@ -15,23 +15,85 @@ public sealed class SqlServerDatabaseRoleTokenSqlServerTests(SqlServerAgentJobSt
     public async Task Projection_MatchesNativeDocumentedRoleRowsWithoutClaimingStartupAcceptance(string validator)
     {
         database.RequireAvailable();
-        await using var connection = new SqlConnection(database.ConnectionString!);
+        // The fixture bootstrap connection owns the database; dbo can have no role
+        // rows in sys.user_token. Probe a real loginless role member instead of
+        // assuming the bootstrap token is a least-privilege application token.
+        // Never pool this impersonating session, including if REVERT fails.
+        var connectionString = new SqlConnectionStringBuilder(database.ConnectionString!) { Pooling = false };
+        await using var connection = new SqlConnection(connectionString.ConnectionString);
         await connection.OpenAsync();
-        await using var command = SqlServerPermissionFunctionContractTests.CreateCommand(validator, connection);
-        var projection = SqlServerDatabaseRoleTokenContractTests.GetProjection(command);
-        command.CommandText = """
-            SELECT CONVERT(int, principal_id), CONVERT(nvarchar(128), name), CONVERT(nvarchar(60), [usage])
-            FROM sys.user_token
-            WHERE [type] IN (N'ROLE', N'DATABASE ROLE')
-            ORDER BY principal_id, name, [usage];
+        await using var bootstrap = connection.CreateCommand();
+        bootstrap.CommandText = "SELECT USER_ID();";
+        var bootstrapPrincipalId = Assert.IsType<int>(await bootstrap.ExecuteScalarAsync());
+        await using var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+        var userName = "role_token_projection_" + Guid.NewGuid().ToString("N");
+        var roleName = SqlServerDatabaseRoleTokenContractTests.RoleName(validator);
+        await using var context = connection.CreateCommand();
+        context.Transaction = transaction;
+        // Both identifiers are generated here or come from the fixed validator map.
+        // The user and membership exist only inside this fixture-owned transaction.
+        context.CommandText = $"""
+            CREATE USER [{userName}] WITHOUT LOGIN;
+            ALTER ROLE [{roleName}] ADD MEMBER [{userName}];
             """;
-        List<RoleRow> expected;
-        await using (var native = await command.ExecuteReaderAsync())
-            expected = await ReadRowsAsync(native);
-        Assert.Contains(expected, row => row.RoleName == "public");
-        command.CommandText = projection;
-        await using var actual = await command.ExecuteReaderAsync();
-        Assert.Equal(expected, await ReadRowsAsync(actual));
+        await context.ExecuteNonQueryAsync();
+        var impersonating = false;
+        try
+        {
+            context.CommandText = $"EXECUTE AS USER = N'{userName}';";
+            await context.ExecuteNonQueryAsync();
+            impersonating = true;
+            await using var command = SqlServerPermissionFunctionContractTests.CreateCommand(validator, connection);
+            command.Transaction = transaction;
+            var projection = SqlServerDatabaseRoleTokenContractTests.GetProjection(command);
+            command.CommandText = """
+                SELECT CONVERT(int, principal_id), CONVERT(nvarchar(128), name), CONVERT(nvarchar(60), [usage])
+                FROM sys.user_token
+                WHERE [type] IN (N'ROLE', N'DATABASE ROLE')
+                ORDER BY principal_id, name, [usage];
+                """;
+            List<RoleRow> expected;
+            await using (var native = await command.ExecuteReaderAsync())
+                expected = await ReadRowsAsync(native);
+            Assert.Contains(expected, row => row.RoleName == "public");
+            Assert.Contains(expected, row => row.RoleName == roleName);
+            Assert.Empty(SqlServerDatabaseRoleTokenContractTests.Evaluate(validator, expected));
+            command.CommandText = projection;
+            await using var actual = await command.ExecuteReaderAsync();
+            var projected = await ReadRowsAsync(actual);
+            Assert.Equal(expected, projected);
+            Assert.Empty(SqlServerDatabaseRoleTokenContractTests.Evaluate(validator, projected));
+        }
+        finally
+        {
+            try
+            {
+                if (impersonating)
+                {
+                    context.CommandText = "REVERT;";
+                    await context.ExecuteNonQueryAsync();
+                }
+            }
+            finally
+            {
+                // Roll back even when assertions or REVERT fail; connection disposal
+                // is a final non-pooled session boundary if the server is unavailable.
+                await transaction.RollbackAsync();
+            }
+        }
+
+        context.Transaction = null;
+        context.CommandText = """
+            SELECT USER_ID(), @@TRANCOUNT,
+                (SELECT COUNT(*) FROM sys.database_principals WHERE name = @UserName);
+            """;
+        context.Parameters.Add(new SqlParameter("@UserName", SqlDbType.NVarChar, 128) { Value = userName });
+        await using var cleanup = await context.ExecuteReaderAsync();
+        Assert.True(await cleanup.ReadAsync());
+        Assert.Equal(bootstrapPrincipalId, cleanup.GetInt32(0));
+        Assert.Equal(0, cleanup.GetInt32(1));
+        Assert.Equal(0, cleanup.GetInt32(2));
+        Assert.False(await cleanup.ReadAsync());
     }
 
     [SqlServerConfiguredTheory]

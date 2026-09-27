@@ -71,6 +71,20 @@ public sealed class SqlServerDatabaseRoleTokenContractTests
             Assert.NotEmpty(Evaluate(validator, [allowed[0], allowed[1] with { Usage = usage }]));
     }
 
+    [Theory]
+    [InlineData("Runtime")]
+    [InlineData("CommandApproval")]
+    [InlineData("CommitRecovery")]
+    [InlineData("TokenRecovery")]
+    public void RolePolicy_EmptyOrMissingRequiredRoleRowsRemainRejected(string validator)
+    {
+        // An empty dbo/bootstrap token must never be made acceptable to repair a
+        // projection fixture. Both public and the exact application role are required.
+        Assert.NotEmpty(Evaluate(validator, []));
+        Assert.NotEmpty(Evaluate(validator, [new(0, "public", "GRANT OR DENY")]));
+        Assert.NotEmpty(Evaluate(validator, [new(101, RoleName(validator), "GRANT OR DENY")]));
+    }
+
     internal static string GetProjection(SqlCommand command)
     {
         var match = Regex.Match(command.CommandText,
