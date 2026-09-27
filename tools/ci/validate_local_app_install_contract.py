@@ -18,7 +18,7 @@ INSTALLER_RELATIVE = Path("tools/ci/install_local_app_bundle.py")
 RELEASE_VALIDATOR_RELATIVE = Path("tools/ci/validate_local_native_release.py")
 RELEASE_SCHEMA_RELATIVE = Path("tools/ci/local-native-release-v1.schema.json")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
-EXPECTED_INSTALLER_SHA256 = "435ff9597679225371040399b13301128c739a42d38b803db5c1a438322b5d40"
+EXPECTED_INSTALLER_SHA256 = "f9a63defff51f44c3ed68435d562abb701538a60cca8ad7eeb9b09e0298c2b97"
 MAX_SOURCE_BYTES = 64 * 1024
 MAX_README_BYTES = 128 * 1024
 
@@ -138,8 +138,23 @@ def validate_install_contract(
         "CodingAgent.Api.deps.json",
         "CodingAgent.Api.dll",
         "CodingAgent.Api.runtimeconfig.json",
+        "CodingAgent.DeveloperSessionCleanupPreflight.deps.json",
+        "CodingAgent.DeveloperSessionCleanupPreflight.dll",
+        "CodingAgent.DeveloperSessionCleanupPreflight.runtimeconfig.json",
+        "CodingAgent.DeveloperSessionResultPreflight.deps.json",
+        "CodingAgent.DeveloperSessionResultPreflight.dll",
+        "CodingAgent.DeveloperSessionResultPreflight.runtimeconfig.json",
+        "CodingAgent.ReplayContractPreflight.deps.json",
+        "CodingAgent.ReplayContractPreflight.dll",
+        "CodingAgent.ReplayContractPreflight.runtimeconfig.json",
+        "CodingAgent.SourceIdentityPreflight.deps.json",
+        "CodingAgent.SourceIdentityPreflight.dll",
+        "CodingAgent.SourceIdentityPreflight.runtimeconfig.json",
         "appsettings.Production.json",
         "appsettings.json",
+        "migrations/sql-server-schema.sql",
+        "operator-tools/materialize-operator-tls.sh",
+        "replay-contract-manifests/coding-agent-worker-v1.json",
         "wwwroot/app.js",
         "wwwroot/index.html",
         "wwwroot/sse-event-contract.js",
@@ -301,7 +316,8 @@ def validate_install_contract(
         "sudo /usr/bin/python3 -I -B tools/ci/install_local_app_bundle.py \\\n",
         "Linux `renameat2(RENAME_NOREPLACE)`",
         "The application bundle installer has not been executed on the Guest.",
-        "The existing\nlocal DLL predates the current production source",
+        "candidate source identities, complete member inventories, storage measurements and\nremaining admission requirements are recorded in `F:/kakou/docs/DELIVERY_PLAN.md`.",
+        "A successful local build or tool `--help` does not admit a release.",
         "It does not create the\nparent directory, users, groups, namespaces or external role configuration, read\nsecrets, alter systemd",
         "failed invocation automatically rolls back only the private staging or admitted tree\ncreated by that invocation",
         "Any parent/root/member identity drift, rollback-tree mode drift, unsafe mode, linked or\nspecial entry, unexpected path, removal failure or ambiguous rename result fails closed,\nemits no success receipt",

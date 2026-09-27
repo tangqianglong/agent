@@ -16,8 +16,9 @@ preflight tools, pinned Replay manifest and SQL schema listed in `Dockerfile`.
 The units are not a package builder or a substitute for release/signature checks.
 
 Target: a system manager with **systemd 255 or later**, Linux namespaces and cgroup
-v2; the proposed Ubuntu 24.04 VM has not been created or verified. The matching
-ASP.NET runtime, Git and Docker CLI must already be approved and installed. No
+v2. Current observations of the fixed Ubuntu 24.04 VM are recorded separately in
+`F:/kakou/docs/DELIVERY_PLAN.md`; source validation never implies Guest readiness.
+The matching ASP.NET runtime, Git and Docker CLI must already be approved and installed. No
 unit downloads software, restores packages, installs schema, or creates a VM.
 The source-only check on Windows does not prove any of those prerequisites.
 
@@ -230,8 +231,24 @@ The application publish has a separate first-install-only admission entrypoint. 
 accepts only a canonical `coding-agent-local-release/v1` manifest and artifact tree
 that the independently pinned native release validator accepts. The package must
 contain the API assembly, dependency/runtime descriptors, immutable base and
-Production settings, and all four reviewed public console assets. Inputs must be
-root-owned, private, regular/non-linked files under a real root-owned artifact root.
+Production settings, all four reviewed public console assets, and the complete
+operator payload. The local-native tree places the four preflight assemblies
+(`CodingAgent.SourceIdentityPreflight`, `CodingAgent.DeveloperSessionResultPreflight`,
+`CodingAgent.DeveloperSessionCleanupPreflight`, and `CodingAgent.ReplayContractPreflight`)
+and their individual `.deps.json`/`.runtimeconfig.json` descriptors in the application
+root. Invoke them with `/usr/bin/dotnet /opt/coding-agent/app/<assembly>.dll`.
+Unlike the container's separate tool directories, this local layout shares only
+published dependency paths whose bytes are exactly identical across all five
+projects; conflicting files must reject assembly, never overwrite a dependency.
+It must also contain `migrations/sql-server-schema.sql`,
+`replay-contract-manifests/coding-agent-worker-v1.json`, and
+`operator-tools/materialize-operator-tls.sh`. These are immutable operator inputs,
+not permission to run migrations, read keys, or materialize certificates. The
+installer rejects every missing or empty mandatory member before creating staging;
+a console/API-only publish is not a complete local installation candidate. Presence
+checks do not replace dependency resolution, signature verification, the pinned
+release validator, or runtime acceptance. Inputs must be root-owned, private,
+regular/non-linked files under a real root-owned artifact root.
 The installer copies only manifest members into a private same-filesystem directory,
 seals files/directories read-only, and requires identical release receipts for the
 source, staged tree and fixed `/opt/coding-agent/app` target. Final admission uses
@@ -256,10 +273,11 @@ sudo /usr/bin/python3 -I -B tools/ci/install_local_app_bundle.py \
   --validation-time 2026-09-23T00:00:00Z
 ```
 
-The application bundle installer has not been executed on the Guest. The existing
-local DLL predates the current production source, and the canonical build root is
-above its approved stop line, so it is not an admissible package. Do not substitute
-that stale binary, enlarge the budget automatically, use another output root, or
+The application bundle installer has not been executed on the Guest. Current
+candidate source identities, complete member inventories, storage measurements and
+remaining admission requirements are recorded in `F:/kakou/docs/DELIVERY_PLAN.md`.
+A successful local build or tool `--help` does not admit a release. Do not substitute
+a stale binary, enlarge the budget automatically, use another output root, or
 interpret this source contract as application installation/readiness evidence. A
 failed invocation automatically rolls back only the private staging or admitted tree
 created by that invocation, after two complete no-follow scans bind every member and the

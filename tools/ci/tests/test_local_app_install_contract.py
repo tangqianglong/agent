@@ -371,6 +371,60 @@ class LocalAppInstallContractTests(unittest.TestCase):
         self.assertNotIn("target_parent", destinations)
         self.assertEqual(Path("/opt/coding-agent/app"), self.installer_module.TARGET_PATH)
 
+    # The local bundle shares only byte-identical published dependencies with the
+    # API. Each operator entrypoint still needs its own deps/runtime descriptors.
+    OPERATOR_PAYLOAD_MEMBERS = (
+        "CodingAgent.DeveloperSessionCleanupPreflight.deps.json",
+        "CodingAgent.DeveloperSessionCleanupPreflight.dll",
+        "CodingAgent.DeveloperSessionCleanupPreflight.runtimeconfig.json",
+        "CodingAgent.DeveloperSessionResultPreflight.deps.json",
+        "CodingAgent.DeveloperSessionResultPreflight.dll",
+        "CodingAgent.DeveloperSessionResultPreflight.runtimeconfig.json",
+        "CodingAgent.ReplayContractPreflight.deps.json",
+        "CodingAgent.ReplayContractPreflight.dll",
+        "CodingAgent.ReplayContractPreflight.runtimeconfig.json",
+        "CodingAgent.SourceIdentityPreflight.deps.json",
+        "CodingAgent.SourceIdentityPreflight.dll",
+        "CodingAgent.SourceIdentityPreflight.runtimeconfig.json",
+        "migrations/sql-server-schema.sql",
+        "operator-tools/materialize-operator-tls.sh",
+        "replay-contract-manifests/coding-agent-worker-v1.json",
+    )
+
+    def operator_payload_inventory(self) -> list[dict[str, object]]:
+        return [
+            {"path": path, "size": 1, "sha256": "1" * 64}
+            for path in sorted(set(self.installer_module.REQUIRED_MEMBERS)
+                               | set(self.OPERATOR_PAYLOAD_MEMBERS))
+        ]
+
+    def test_required_inventory_includes_operator_payload(self) -> None:
+        self.assertTrue(set(self.OPERATOR_PAYLOAD_MEMBERS).issubset(
+            self.installer_module.REQUIRED_MEMBERS))
+
+    def test_missing_operator_payload_is_rejected(self) -> None:
+        for path in self.OPERATOR_PAYLOAD_MEMBERS:
+            with self.subTest(path=path):
+                members = [item for item in self.operator_payload_inventory() if item["path"] != path]
+                raw = json.dumps({"members": members}, separators=(",", ":")).encode("utf-8")
+                with self.assertRaisesRegex(self.installer_module.InstallError,
+                                            "missing required runtime members"):
+                    self.installer_module._manifest_members(raw)
+
+    def test_empty_operator_payload_is_rejected(self) -> None:
+        for path in self.OPERATOR_PAYLOAD_MEMBERS:
+            with self.subTest(path=path):
+                members = self.operator_payload_inventory()
+                next(item for item in members if item["path"] == path)["size"] = 0
+                raw = json.dumps({"members": members}, separators=(",", ":")).encode("utf-8")
+                with self.assertRaisesRegex(self.installer_module.InstallError, "must not be empty"):
+                    self.installer_module._manifest_members(raw)
+
+    def test_complete_operator_payload_inventory_is_accepted(self) -> None:
+        members = self.operator_payload_inventory()
+        raw = json.dumps({"members": members}, separators=(",", ":")).encode("utf-8")
+        self.assertEqual(members, self.installer_module._manifest_members(raw))
+
     def test_manifest_member_policy_requires_runtime_and_console_assets(self) -> None:
         members = [
             {"path": path, "size": 1, "sha256": "1" * 64}
