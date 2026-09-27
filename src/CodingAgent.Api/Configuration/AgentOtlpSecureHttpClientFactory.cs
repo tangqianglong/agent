@@ -284,30 +284,9 @@ internal static class AgentOtlpSecureHttpClientFactory
         string certificatePem,
         ReadOnlySpan<char> keyPem)
     {
-        var certificate = X509Certificate2.CreateFromPem(certificatePem.AsSpan(), keyPem);
-        if (!OperatingSystem.IsWindows())
-            return certificate;
-
-        try
-        {
-            var pkcs12 = certificate.Export(X509ContentType.Pkcs12);
-            try
-            {
-                return X509CertificateLoader.LoadPkcs12(
-                    pkcs12,
-                    string.Empty,
-                    X509KeyStorageFlags.DefaultKeySet,
-                    loaderLimits: null);
-            }
-            finally
-            {
-                CryptographicOperations.ZeroMemory(pkcs12);
-            }
-        }
-        finally
-        {
-            certificate.Dispose();
-        }
+        // Windows sends the original PEM through the isolated Node transport, not Schannel.
+        // Keep the PEM key-match check without a PKCS#12 round trip/default-key-set import.
+        return X509Certificate2.CreateFromPem(certificatePem.AsSpan(), keyPem);
     }
 
     internal static X509Certificate2Collection LoadCertificateBundle(
