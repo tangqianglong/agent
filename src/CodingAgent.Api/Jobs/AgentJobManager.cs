@@ -472,8 +472,14 @@ public sealed class AgentJobManager : BackgroundService
         }
 
         CompleteDrainingMetric();
-        foreach (var state in _jobs.Values)
-            state.DisposeLeaseDeadline(force: true);
+        // A still-admitted execution owns its lease timer until fenced settlement or expiry.
+        // Disposing it here would manufacture lease loss and prevent the shutdown requeue.
+        // Execution finally blocks retire settled timers; expiry retires uncooperative ones.
+        if (_executionDrainCompletion.Task.IsCompleted)
+        {
+            foreach (var state in _jobs.Values)
+                state.DisposeLeaseDeadline(force: true);
+        }
         _drainDeadlineRegistration.Dispose();
         _finalizationDeadlineRegistration.Dispose();
         base.Dispose();
@@ -6355,7 +6361,12 @@ public sealed class AgentJobManager : BackgroundService
     private void OnLeaseDeadlineTimer(ManagedJob state, LeaseState lease)
     {
         if (lease.TryExpireDeadlineFromTimer())
+        {
             ExpireLeaseOwnership(state, lease);
+            // Retire an expired one-shot timer even if the orchestrator never returns,
+            // but retain it until both physical renewal and cancellation callbacks settle.
+            lease.RequestDispose(force: false);
+        }
     }
 
     private bool EnsureLeaseDeadlineActive(ManagedJob state, LeaseState lease)
@@ -6429,68 +6440,79 @@ public sealed class AgentJobManager : BackgroundService
         while (!cancellationToken.IsCancellationRequested)
         {
             await Task.Delay(_leaseHeartbeat, cancellationToken);
-            var renewalStarted = _timeProvider.GetTimestamp();
-            AgentJobLeaseRenewalStatus renewal;
-            Exception? renewalFailure = null;
-            AggregateException? cancellationFailure = null;
-            try
-            {
-                renewal = await _store.RenewLeaseAsync(
-                    state.Job.JobId,
-                    lease.LeaseOwner,
-                    lease.FencingToken,
-                    _leaseDuration,
-                    cancellationToken);
-            }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
+            // Reserve lifetime before invoking the store: even synchronous providers can block.
+            // This retains resources only; expiry still revokes ownership immediately.
+            if (!lease.TryBeginRenewalSettlement())
                 return;
-            }
-            catch (Exception exception)
-            {
-                renewalFailure = exception;
-                renewal = AgentJobLeaseRenewalStatus.Lost;
-            }
-
             try
             {
-                var currentLease = state.Lease;
-                if (!ReferenceEquals(currentLease, lease))
+                var renewalStarted = _timeProvider.GetTimestamp();
+                AgentJobLeaseRenewalStatus renewal;
+                Exception? renewalFailure = null;
+                AggregateException? cancellationFailure = null;
+                try
+                {
+                    renewal = await _store.RenewLeaseAsync(
+                        state.Job.JobId,
+                        lease.LeaseOwner,
+                        lease.FencingToken,
+                        _leaseDuration,
+                        cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
                     return;
-
-                if (renewal is AgentJobLeaseRenewalStatus.Renewed or AgentJobLeaseRenewalStatus.CancellationRequested)
+                }
+                catch (Exception exception)
                 {
-                    if (!lease.TryRenewDeadline(renewalStarted, out var deadlineExpired))
-                    {
-                        if (deadlineExpired)
-                            ExpireLeaseOwnership(state, lease);
+                    renewalFailure = exception;
+                    renewal = AgentJobLeaseRenewalStatus.Lost;
+                }
+
+                try
+                {
+                    var currentLease = state.Lease;
+                    if (!ReferenceEquals(currentLease, lease))
                         return;
+
+                    if (renewal is AgentJobLeaseRenewalStatus.Renewed or AgentJobLeaseRenewalStatus.CancellationRequested)
+                    {
+                        if (!lease.TryRenewDeadline(renewalStarted, out var deadlineExpired))
+                        {
+                            if (deadlineExpired)
+                                ExpireLeaseOwnership(state, lease);
+                            return;
+                        }
+
+                        if (renewal == AgentJobLeaseRenewalStatus.Renewed)
+                            continue;
+
+                        lock (state.SyncRoot) state.Job.CancellationRequested = true;
+                        cancellationFailure = TryCancelManagedExecution(state);
+                        if (deferCancellationUntilSourceIntegration)
+                            continue;
                     }
-
-                    if (renewal == AgentJobLeaseRenewalStatus.Renewed)
-                        continue;
-
-                    lock (state.SyncRoot) state.Job.CancellationRequested = true;
-                    cancellationFailure = TryCancelManagedExecution(state);
-                    if (deferCancellationUntilSourceIntegration)
-                        continue;
+                    else
+                    {
+                        Interlocked.Exchange(ref state.LeaseLost, 1);
+                        state.TryClearLease(lease);
+                        cancellationFailure = TryCancelManagedExecution(state, leaseRevoked: true);
+                    }
+                    return;
                 }
-                else
+                finally
                 {
-                    Interlocked.Exchange(ref state.LeaseLost, 1);
-                    state.TryClearLease(lease);
-                    cancellationFailure = TryCancelManagedExecution(state, leaseRevoked: true);
+                    // Fencing and cancellation are authoritative. Diagnostic providers must neither
+                    // suppress lease loss nor participate in heartbeat/worker settlement.
+                    if (renewalFailure is not null)
+                        QueueLeaseHeartbeatFailure(state.Job.JobId, renewalFailure);
+                    else if (cancellationFailure is not null)
+                        QueueLeaseHeartbeatFailure(state.Job.JobId, cancellationFailure, LeaseFailureKind.HeartbeatCancellation);
                 }
-                return;
             }
             finally
             {
-                // Fencing and cancellation are authoritative. Diagnostic providers must neither
-                // suppress lease loss nor participate in heartbeat/worker settlement.
-                if (renewalFailure is not null)
-                    QueueLeaseHeartbeatFailure(state.Job.JobId, renewalFailure);
-                else if (cancellationFailure is not null)
-                    QueueLeaseHeartbeatFailure(state.Job.JobId, cancellationFailure, LeaseFailureKind.HeartbeatCancellation);
+                lease.CompleteRenewalSettlement();
             }
         }
     }
@@ -7278,6 +7300,7 @@ public sealed class AgentJobManager : BackgroundService
         private bool _expired;
         private bool _disposed;
         private bool _cancellationPending;
+        private bool _renewalPending;
         private bool _disposeRequested;
         private readonly TaskCompletionSource _disposeCompletion =
             new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -7371,6 +7394,34 @@ public sealed class AgentJobManager : BackgroundService
             }
         }
 
+        public bool TryBeginRenewalSettlement()
+        {
+            lock (_syncRoot)
+            {
+                if (_disposed || _expired || _disposeRequested)
+                    return false;
+                _renewalPending = true;
+                return true;
+            }
+        }
+
+        public void CompleteRenewalSettlement()
+        {
+            ITimer? timer = null;
+            var detached = false;
+            lock (_syncRoot)
+            {
+                _renewalPending = false;
+                if (_disposeRequested && !_disposed && !_cancellationPending)
+                {
+                    timer = DetachTimerUnsafe();
+                    detached = true;
+                }
+            }
+            if (detached)
+                DisposeDetachedTimer(timer);
+        }
+
         public void BeginCancellationSettlement()
         {
             lock (_syncRoot)
@@ -7387,7 +7438,7 @@ public sealed class AgentJobManager : BackgroundService
             lock (_syncRoot)
             {
                 _cancellationPending = false;
-                if (_disposeRequested && !_disposed)
+                if (_disposeRequested && !_disposed && !_renewalPending)
                 {
                     timer = DetachTimerUnsafe();
                     detached = true;
@@ -7415,7 +7466,7 @@ public sealed class AgentJobManager : BackgroundService
                     return;
 
                 _disposeRequested = true;
-                if (force || !_cancellationPending)
+                if (force || (!_cancellationPending && !_renewalPending))
                 {
                     timer = DetachTimerUnsafe();
                     detached = true;
