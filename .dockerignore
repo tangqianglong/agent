@@ -32,6 +32,9 @@ deploy
 README.md
 docs/*
 !docs/sql-server-schema.sql
+!tools/container/
+tools/container/*
+!tools/container/install-ubuntu-snapshot-packages.sh
 .tmp-*
 .coding-agent-nuget-*
 

@@ -916,6 +916,7 @@ class ReleaseProductionGateContractTests(unittest.TestCase):
 class UbuntuSnapshotContractTests(unittest.TestCase):
     required_paths = (
         ".gitattributes",
+        ".dockerignore",
         "Dockerfile",
         "Dockerfile.sandbox",
         "tools/ci/lint_github_actions.sh",
@@ -938,6 +939,96 @@ class UbuntuSnapshotContractTests(unittest.TestCase):
 
     def test_repository_snapshot_contract_passes(self) -> None:
         ubuntu_snapshot.validate(REPOSITORY_ROOT)
+
+    def test_rejects_missing_snapshot_installer_context_exception(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_directory:
+            root = Path(raw_directory)
+            self.copy_contract(root)
+            path = root / ".dockerignore"
+            path.write_text(
+                path.read_text(encoding="utf-8").replace(
+                    "!tools/container/install-ubuntu-snapshot-packages.sh\n", ""
+                ),
+                encoding="utf-8",
+                newline="\n",
+            )
+            with self.assertRaisesRegex(ValueError, "snapshot installer context"):
+                ubuntu_snapshot.validate(root)
+
+    def test_rejects_snapshot_context_tail_mutations(self) -> None:
+        canonical = (
+            "!tools/container/\n"
+            "tools/container/*\n"
+            "!tools/container/install-ubuntu-snapshot-packages.sh\n"
+            ".tmp-*\n.coding-agent-nuget-*\n"
+            "**/App_Data\n**/App_Data/**\n"
+        )
+        mutations = (
+            canonical.replace("!tools/container/\n", ""),
+            canonical.replace("tools/container/*\n", ""),
+            canonical.replace("!tools/container/install-ubuntu-snapshot-packages.sh", "!tools/container/**"),
+            canonical.replace("tools/container/*", "tools/container/**"),
+            canonical.replace("!tools/container/\ntools/container/*", "tools/container/*\n!tools/container/"),
+            canonical + "tools/container/install-ubuntu-snapshot-packages.sh\n",
+            canonical + "**/*.sh\n",
+            canonical + "!**\n",
+            canonical + "!tools/container/other-script.sh\n",
+            canonical.replace(".tmp-*\n", ""),
+            canonical.replace(".coding-agent-nuget-*\n", ""),
+            canonical.replace("**/App_Data/**\n", ""),
+        )
+        for index, mutated in enumerate(mutations):
+            with self.subTest(index=index), tempfile.TemporaryDirectory() as raw_directory:
+                root = Path(raw_directory)
+                self.copy_contract(root)
+                (root / ".dockerignore").write_text(
+                    "tools/*\n" + mutated, encoding="utf-8", newline="\n"
+                )
+                with self.assertRaisesRegex(ValueError, "snapshot installer context"):
+                    ubuntu_snapshot.validate(root)
+
+    def test_rejects_duplicate_snapshot_context_exception(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_directory:
+            root = Path(raw_directory)
+            self.copy_contract(root)
+            path = root / ".dockerignore"
+            path.write_text(
+                "!tools/container/install-ubuntu-snapshot-packages.sh\n"
+                + path.read_text(encoding="utf-8"),
+                encoding="utf-8",
+                newline="\n",
+            )
+            with self.assertRaisesRegex(ValueError, "snapshot installer context"):
+                ubuntu_snapshot.validate(root)
+
+    def test_rejects_snapshot_dockerfile_specific_context_override(self) -> None:
+        for name in ("Dockerfile.dockerignore", "Dockerfile.sandbox.dockerignore"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as raw_directory:
+                root = Path(raw_directory)
+                self.copy_contract(root)
+                (root / name).write_text("**\n", encoding="utf-8", newline="\n")
+                with self.assertRaisesRegex(ValueError, "snapshot installer context"):
+                    ubuntu_snapshot.validate(root)
+
+    def test_rejects_missing_snapshot_context_file(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_directory:
+            root = Path(raw_directory)
+            self.copy_contract(root)
+            (root / ".dockerignore").unlink()
+            with self.assertRaisesRegex(ValueError, "snapshot installer context"):
+                ubuntu_snapshot.validate(root)
+
+    def test_accepts_snapshot_context_comments_and_blank_lines(self) -> None:
+        with tempfile.TemporaryDirectory() as raw_directory:
+            root = Path(raw_directory)
+            self.copy_contract(root)
+            path = root / ".dockerignore"
+            path.write_text(
+                path.read_text(encoding="utf-8") + "\n# inert trailing comment\n\n",
+                encoding="utf-8",
+                newline="\n",
+            )
+            ubuntu_snapshot.validate(root)
 
     def test_rejects_snapshot_timestamp_drift(self) -> None:
         with tempfile.TemporaryDirectory() as raw_directory:

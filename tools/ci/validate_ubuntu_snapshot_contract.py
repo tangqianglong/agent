@@ -70,7 +70,38 @@ def read_argument(source: str, name: str, context: str) -> str:
     return matches[0]
 
 
+def validate_snapshot_installer_context(root: Path) -> None:
+    """Require the reviewed narrow allowlist, not a partial Docker glob interpreter.
+
+    Parent re-inclusion enables traversal, the next rule excludes every sibling,
+    and only the pinned installer is re-included. The exact remaining suffix keeps
+    later rules from hiding the installer or reopening transient/cache/App_Data.
+    A different suffix requires an explicit contract review rather than guessing
+    that an arbitrary Docker ignore expression is harmless.
+    """
+    context = "snapshot installer context"
+    path = root / ".dockerignore"
+    if path.is_symlink() or not path.is_file():
+        fail(f"{context} requires a regular non-symlink .dockerignore.")
+    for dockerfile in ("Dockerfile", "Dockerfile.sandbox"):
+        override = root / f"{dockerfile}.dockerignore"
+        if override.exists() or override.is_symlink():
+            fail(f"{context} forbids Dockerfile-specific ignore overrides.")
+    rules = [
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    exception = ["!tools/container/", "tools/container/*", f"!{INSTALLER}"]
+    suffix = exception + [
+        ".tmp-*", ".coding-agent-nuget-*", "**/App_Data", "**/App_Data/**"
+    ]
+    if any(rules.count(rule) != 1 for rule in exception) or rules[-len(suffix):] != suffix:
+        fail(f"{context} must end with the unique narrow installer allowlist and protected exclusions.")
+
+
 def validate(root: Path) -> None:
+    validate_snapshot_installer_context(root)
     app_path = root / "Dockerfile"
     sandbox_path = root / "Dockerfile.sandbox"
     installer_path = root / INSTALLER
