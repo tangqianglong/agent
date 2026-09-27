@@ -10,7 +10,9 @@ using Microsoft.Data.SqlClient;
 namespace CodingAgent.IntegrationTests;
 
 [Collection(SqlServerAgentJobStoreCollection.Name)]
-public sealed class SqlServerDurableOperationStoreTests(SqlServerAgentJobStoreDatabase database)
+public sealed partial class SqlServerDurableOperationStoreTests(
+    SqlServerAgentJobStoreDatabase database,
+    Xunit.Abstractions.ITestOutputHelper output)
 {
     [Fact]
     public void SchemaScript_DefinesImmutableObservationContractAndMinimalPermissions()
