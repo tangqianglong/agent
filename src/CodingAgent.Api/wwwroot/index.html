@@ -129,9 +129,23 @@
     <section class="results hidden" id="results">
       <div class="result-banner" id="resultBanner">
         <div class="result-symbol">✓</div>
-        <div><span class="eyebrow">RUN COMPLETED</span><h2 id="resultTitle">自动开发完成</h2><p id="resultSubtitle"></p></div>
+        <div><span class="eyebrow" id="resultEyebrow">RUN RESULT</span><h2 id="resultTitle">自动开发完成</h2><p id="resultSubtitle"></p></div>
         <div class="result-actions"><button id="retryButton" type="button">重试任务</button><button id="copyRunButton" type="button">复制 Run ID</button><button id="copyConversationButton" type="button">复制会话 ID</button><button id="downloadButton" type="button">下载 JSON</button></div>
       </div>
+
+      <section class="approval-panel hidden" id="approvalPanel" aria-live="polite" aria-labelledby="approvalHeading">
+        <h3 id="approvalHeading">最后一步：由你确认成果</h3>
+        <p>请先审阅下方代码修改、审核意见和真实构建／测试输出。页面不会替你批准。</p>
+        <p id="approvalMessage"></p>
+        <p id="approvalRisk"></p>
+        <pre id="approvalFiles"></pre>
+        <details><summary>候选提交 Diff（服务端摘要，可能截断；批准前请核对完整提交）</summary><pre class="command-output" id="approvalDiff"></pre></details>
+        <div class="approval-actions">
+          <button id="approveButton" type="button" disabled>批准成果</button>
+          <button id="rejectButton" type="button" disabled>拒绝成果</button>
+          <button id="refreshApprovalButton" type="button">刷新状态</button>
+        </div>
+      </section>
 
       <div class="metric-grid" id="metricGrid"></div>
 

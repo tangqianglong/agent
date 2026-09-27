@@ -33,6 +33,14 @@ const elements = {
   toast: $('#toast'),
   cancelButton: $('#cancelButton'),
   retryButton: $('#retryButton'),
+  approvalPanel: $('#approvalPanel'),
+  approvalMessage: $('#approvalMessage'),
+  approvalDiff: $('#approvalDiff'),
+  approvalRisk: $('#approvalRisk'),
+  approvalFiles: $('#approvalFiles'),
+  approveButton: $('#approveButton'),
+  rejectButton: $('#rejectButton'),
+  refreshApprovalButton: $('#refreshApprovalButton'),
   apiKey: $('#apiKeyInput'),
   connectApiKeyButton: $('#connectApiKeyButton'),
   clearApiKeyButton: $('#clearApiKeyButton'),
@@ -47,6 +55,10 @@ let currentJobId = null;
 let jobAssignmentPending = false;
 let jobSubmission = null;
 let jobCancellation = null;
+let approvalSnapshot = null;
+let jobDecision = null;
+let approvalStatusRead = null;
+let approvalResumeJobId = null;
 let conversationRead = null;
 let currentStage = 'planning';
 let completingJob = null;
@@ -201,9 +213,10 @@ function setAuthState(state, message) {
 }
 
 function resetAuthenticatedPresentation() {
+  resetApprovalState(true);
   // Purge fetched presentation, not operator input or fail-closed recovery journals.
   currentResult = null;
-  for (const selector of ['#resultTitle', '#resultSubtitle', '#metricGrid', '#planSummary', '#planSteps',
+  for (const selector of ['#resultTitle', '#resultSubtitle', '#resultEyebrow', '#metricGrid', '#planSummary', '#planSteps',
     '#assumptions', '#risks', '#selectionSummary', '#selectionCards', '#changeSets', '#reviewSummary',
     '#reviewCards', '#validationCards']) $(selector).replaceChildren();
   elements.results.classList.add('hidden');
@@ -390,6 +403,7 @@ async function connectApiCredential() {
 
   if (running && currentJobId) {
     connectJobEvents(currentJobId, lastEventSequence);
+    if (approvalResumeJobId === currentJobId) await refreshApprovalJob();
   } else {
     await restoreTabState();
   }
@@ -402,7 +416,10 @@ function clearApiCredential() {
   setAuthState('required', '凭据已从页面内存清除；刷新页面也不会恢复。');
   if (running) elements.logText.textContent = 'API 凭据已清除，后台 Job 未取消；重新连接后可恢复实时进度。';
   void loadModelCatalog().then(available => {
-    if (available && running && currentJobId) connectJobEvents(currentJobId, lastEventSequence);
+    if (available && running && currentJobId) {
+      connectJobEvents(currentJobId, lastEventSequence);
+      if (approvalResumeJobId === currentJobId) void refreshApprovalJob();
+    }
   });
 }
 function formatElapsed(ms) {
@@ -435,6 +452,7 @@ function setStage(stage, finalState) {
 }
 
 function startRunUi() {
+  resetApprovalState();
   resetConversationView();
   jobSubmission = null;
   // Retain the historical Job for explicit retries, but revoke its active ownership.
@@ -463,6 +481,7 @@ function startRunUi() {
 }
 
 function stopRunUi(succeeded) {
+  resetApprovalState();
   resetConversationView();
   jobSubmission = null;
   jobCancellation = null;
@@ -526,6 +545,7 @@ async function runAgent(event) {
 }
 
 function beginJob(job) {
+  resetApprovalState();
   resetConversationView();
   jobSubmission = null;
   jobCancellation = null;
@@ -652,6 +672,11 @@ async function consumeJobEvents(jobId, generation) {
           const progress = envelope.payload.progress;
           applyProgress(progress);
           if (/^job\.(completed|failed|cancelled)$/.test(progress?.eventType || '')) void completeJob(jobId, null, generation);
+          if (progress?.eventType === 'job.awaiting-approval'
+            || /^approval\.(approved|rejected|integration\.started|rejection\.started)$/.test(progress?.eventType || '')) {
+            approvalResumeJobId = jobId;
+            void refreshApprovalJob(jobId, generation);
+          }
         },
         malformedEvent => {
           if (!isCurrentJobEventStream(jobId, generation)) return;
@@ -923,7 +948,191 @@ async function inspectJob(jobId, generation = eventStreamGeneration) {
     await completeJob(jobId, job, generation);
     return true;
   }
+  updateApprovalPresentation(job);
   return false;
+}
+
+// Only an authenticated, resource-bound GET may expose the final human decision.
+// SSE notifications merely trigger a read; neither events nor HTTP 202 approve a Job.
+function resetApprovalState(preserveResumeJob = false) {
+  // Retain only an already-known approval Job identity across credential changes.
+  // Never retain private presentation or refresh unrelated running/cancelling Jobs.
+  if (!preserveResumeJob) approvalResumeJobId = null;
+  approvalSnapshot = null;
+  jobDecision = null;
+  approvalStatusRead = null;
+  elements.approvalPanel.classList.add('hidden');
+  elements.approveButton.disabled = true;
+  elements.rejectButton.disabled = true;
+  elements.approvalMessage.textContent = '';
+  elements.approvalDiff.textContent = '';
+  elements.approvalRisk.textContent = '';
+  elements.approvalFiles.textContent = '';
+}
+
+function approvalJournalError() {
+  return new Error('审批恢复记录无法确认；已禁止新的决定，请保留记录并核对后台 Job 状态。');
+}
+
+function readApprovalJournal(snapshot) {
+  let raw;
+  try { raw = window.sessionStorage.getItem(`coding-agent:approval:${snapshot.jobId}`); }
+  catch { throw approvalJournalError(); }
+  if (raw === null) return null;
+  let value;
+  try { value = JSON.parse(raw); } catch { throw approvalJournalError(); }
+  const keys = ['version', 'jobId', 'runId', 'commitSha', 'integrationMode', 'operation', 'idempotencyKey'];
+  if (!value || Array.isArray(value) || typeof value !== 'object'
+    || raw !== JSON.stringify(value) || Object.keys(value).length !== keys.length
+    || !keys.every(key => Object.hasOwn(value, key)) || value.version !== 1
+    || value.jobId !== snapshot.jobId || value.runId !== snapshot.runId
+    || value.commitSha !== snapshot.commitSha || value.integrationMode !== snapshot.integrationMode
+    || !['approve', 'reject'].includes(value.operation) || !isConversationGuid(value.idempotencyKey)) {
+    throw approvalJournalError();
+  }
+  return value;
+}
+
+function renderApprovalControls() {
+  elements.approveButton.disabled = true;
+  elements.rejectButton.disabled = true;
+  const snapshot = approvalSnapshot;
+  if (!snapshot || jobDecision || !running || jobAssignmentPending
+    || snapshot.jobId !== currentJobId || snapshot.credentialGeneration !== apiCredentialGeneration) return;
+  try {
+    const journal = readApprovalJournal(snapshot);
+    elements.approveButton.disabled = !snapshot.canApprove || (journal !== null && journal.operation !== 'approve');
+    elements.rejectButton.disabled = journal !== null && journal.operation !== 'reject';
+    elements.approveButton.textContent = journal?.operation === 'approve' ? '重试同一批准请求' : '批准成果';
+    elements.rejectButton.textContent = journal?.operation === 'reject' ? '重试同一拒绝请求' : '拒绝成果';
+  } catch (error) {
+    elements.approvalMessage.textContent = error.message;
+  }
+}
+
+function updateApprovalPresentation(job) {
+  approvalResumeJobId = ['AwaitingApproval', 'ApprovalIntegrating', 'Rejecting'].includes(job.status)
+    ? currentJobId : null;
+  approvalSnapshot = null;
+  elements.approvalPanel.classList.add('hidden');
+  elements.approveButton.disabled = true;
+  elements.rejectButton.disabled = true;
+  elements.approvalDiff.textContent = '';
+  elements.approvalRisk.textContent = '';
+  elements.approvalFiles.textContent = '';
+  if (job.status !== 'AwaitingApproval' || job.result?.status !== 'AwaitingApproval') return;
+  currentResult = job.result;
+  renderResult(job.result);
+  elements.approvalPanel.classList.remove('hidden');
+  elements.sideStatus.textContent = '等待确认';
+  elements.sideStatusText.textContent = '请审阅修改、审核意见和构建／测试结果，再选择批准或拒绝。';
+  const checkpoint = job.result.approval;
+  if (!checkpoint || !['CommitOnly', 'CherryPick'].includes(checkpoint.integrationMode)
+    || typeof checkpoint.commitSha !== 'string' || ![40, 64].includes(checkpoint.commitSha.length)
+    || /[^0-9a-f]/i.test(checkpoint.commitSha) || checkpoint.decision != null || checkpoint.decidedAt != null
+    || (checkpoint.diff !== undefined && typeof checkpoint.diff !== 'string')
+    || (checkpoint.riskSummary !== undefined && typeof checkpoint.riskSummary !== 'string')
+    || (checkpoint.changedFiles !== undefined && (!Array.isArray(checkpoint.changedFiles)
+      || !checkpoint.changedFiles.every(value => typeof value === 'string')))) {
+    elements.approvalMessage.textContent = '待审批提交的身份或决定状态不完整；只能刷新状态，不会提交审批。';
+    return;
+  }
+  elements.approvalDiff.textContent = checkpoint.diff || '服务端未提供 Diff 摘要；请核对完整候选提交。';
+  elements.approvalRisk.textContent = checkpoint.riskSummary || '服务端未提供风险摘要。';
+  elements.approvalFiles.textContent = (checkpoint.changedFiles || []).join('\n');
+  approvalSnapshot = { jobId: currentJobId, runId: job.result.runId.toLowerCase(), commitSha: checkpoint.commitSha.toLowerCase(),
+    integrationMode: checkpoint.integrationMode, credentialGeneration: apiCredentialGeneration,
+    canApprove: job.result.validation?.isSuccessful === true && validationEvidenceSucceeded(job.result.validation) };
+  const effect = checkpoint.integrationMode === 'CherryPick'
+    ? '批准后将候选提交集成到原仓库' : '批准后只保留候选提交，不集成到原仓库';
+  elements.approvalMessage.textContent = `候选提交 ${checkpoint.commitSha} · ${checkpoint.integrationMode}：${effect}。拒绝不会集成候选修改。`;
+  renderApprovalControls();
+}
+
+async function refreshApprovalJob(jobId = currentJobId, generation = eventStreamGeneration) {
+  if (!isCurrentJobEventStream(jobId, generation)) return;
+  if (approvalStatusRead?.jobId === jobId && approvalStatusRead.generation === generation) return;
+  const read = { jobId, generation };
+  approvalStatusRead = read;
+  try {
+    await inspectJob(jobId, generation);
+  } catch (error) {
+    if (!isCurrentJobEventStream(jobId, generation) || approvalStatusRead !== read) return;
+    if (error?.status === 401) invalidateCredentialForError(error, '审批状态读取未获认证，请重新连接。');
+    else {
+      approvalSnapshot = null;
+      renderApprovalControls();
+      notify(error.message || '审批状态读取失败；未提交新的决定。', true);
+    }
+  } finally {
+    if (approvalStatusRead === read) approvalStatusRead = null;
+  }
+}
+
+async function decideCurrentJob(operation) {
+  const snapshot = approvalSnapshot;
+  if (!['approve', 'reject'].includes(operation) || !snapshot || jobDecision || jobCancellation
+    || !running || jobAssignmentPending || currentJobId !== snapshot.jobId
+    || snapshot.credentialGeneration !== apiCredentialGeneration
+    || (operation === 'approve' && !snapshot.canApprove)) return;
+  let journal;
+  try {
+    journal = readApprovalJournal(snapshot);
+    if (journal && journal.operation !== operation) return;
+    if (!journal) {
+      journal = { version: 1, jobId: snapshot.jobId, runId: snapshot.runId,
+        commitSha: snapshot.commitSha, integrationMode: snapshot.integrationMode,
+        operation, idempotencyKey: crypto.randomUUID() };
+      const raw = JSON.stringify(journal);
+      const key = `coding-agent:approval:${snapshot.jobId}`;
+      window.sessionStorage.setItem(key, raw);
+      if (window.sessionStorage.getItem(key) !== raw) throw approvalJournalError();
+    }
+  } catch {
+    elements.approveButton.disabled = true;
+    elements.rejectButton.disabled = true;
+    notify(approvalJournalError().message, true);
+    return;
+  }
+  const decision = { snapshot, journal };
+  jobDecision = decision;
+  renderApprovalControls();
+  const ownsDecision = () => jobDecision === decision && running && !jobAssignmentPending
+    && currentJobId === snapshot.jobId && snapshot.credentialGeneration === apiCredentialGeneration;
+  try {
+    const { body: job, response } = await fetchJson(`/api/jobs/${snapshot.jobId}/${operation}`, {
+      method: 'POST', deferUnauthorized: true, includeResponse: true,
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': journal.idempotencyKey },
+      ...(operation === 'approve' ? { body: JSON.stringify({ integrationMode: journal.integrationMode }) } : {})
+    });
+    if (!ownsDecision()) return;
+    try {
+      validateJobSnapshot(job, snapshot.jobId);
+      const statuses = operation === 'approve'
+        ? ['AwaitingApproval', 'ApprovalIntegrating', 'Succeeded', 'Failed', 'Cancelled']
+        : ['AwaitingApproval', 'Rejecting', 'Failed', 'Cancelled'];
+      if (response.status !== (job.isTerminal ? 200 : 202) || !statuses.includes(job.status)
+        || !['true', 'false'].includes(response.headers.get('Idempotency-Replayed'))
+        || (job.result !== null && job.result.runId.toLowerCase() !== snapshot.runId)) throw new Error();
+    } catch {
+      throw new Error('审批回执的身份、状态或幂等信息无效；请刷新后台状态，不会自动重发决定。');
+    }
+    elements.logText.textContent = '审批请求已受理；正在读取后台状态，尚不能认定集成或清理完成。';
+    // A mutation receipt cannot finalize presentation; obtain a new authoritative snapshot.
+    await refreshApprovalJob(snapshot.jobId, eventStreamGeneration);
+  } catch (error) {
+    if (!ownsDecision()) return;
+    if (error?.status === 401) invalidateCredentialForError(error, '审批请求未获认证，请重新连接。');
+    else {
+      elements.logText.textContent = '审批回执未确认；已保留原请求标识。请刷新状态，或显式重试同一决定；不会自动提交。';
+      notify(error.message || '审批回执未确认。', true);
+    }
+  } finally {
+    if (ownsDecision()) {
+      jobDecision = null;
+      renderApprovalControls();
+    }
+  }
 }
 
 async function completeJob(jobId, knownJob = null, generation = eventStreamGeneration) {
@@ -937,6 +1146,7 @@ async function completeJob(jobId, knownJob = null, generation = eventStreamGener
     validateJobSnapshot(job, jobId);
     if (!job.isTerminal) return;
     removeTabState('coding-agent:active-job');
+    removeTabState(`coding-agent:approval:${jobId}`);
     const result = job.result;
     const succeeded = job.status === 'Succeeded' && resultSucceeded(result);
     stopRunUi(Boolean(succeeded));
@@ -990,7 +1200,7 @@ function validateCancellationReceipt(receipt, expectedJobId) {
 }
 
 async function cancelCurrentJob() {
-  if (jobAssignmentPending || !currentJobId || !running || jobCancellation) return;
+  if (jobAssignmentPending || !currentJobId || !running || jobCancellation || jobDecision) return;
   // Cancellation belongs to this run/credential lifecycle, not its reconnecting SSE stream.
   const cancellation = { jobId: currentJobId };
   jobCancellation = cancellation;
@@ -1211,12 +1421,15 @@ async function fetchJson(url, { deferUnauthorized = false, includeResponse = fal
 function renderResult(result) {
   validateResultPresentation(result);
   const succeeded = resultSucceeded(result);
+  const awaitingApproval = result.status === 'AwaitingApproval';
+  elements.retryButton.disabled = running;
   elements.empty.classList.add('hidden');
   elements.results.classList.remove('hidden');
   const banner = $('#resultBanner');
-  banner.classList.toggle('failed', !succeeded);
-  $('.result-symbol', banner).textContent = succeeded ? '✓' : '!';
-  $('#resultTitle').textContent = succeeded ? '自动开发完成' : '工作流未完全通过';
+  banner.classList.toggle('failed', !succeeded && !awaitingApproval);
+  $('.result-symbol', banner).textContent = awaitingApproval ? '?' : succeeded ? '✓' : '!';
+  $('#resultTitle').textContent = awaitingApproval ? '等待你确认成果' : succeeded ? '自动开发完成' : '工作流未完全通过';
+  $('#resultEyebrow').textContent = awaitingApproval ? 'REVIEW REQUIRED' : 'RUN RESULT';
   $('#resultSubtitle').textContent = `RUN ${result.runId || 'N/A'} · ${statusText(result.status).toUpperCase()}`;
   renderMetrics(result);
   renderConversation(result.conversationId);
@@ -1496,6 +1709,7 @@ async function restoreTabState() {
       }
       startRunUi();
       beginJob(job);
+      updateApprovalPresentation(job); // The restore above was an authenticated, validated GET.
       elements.logText.textContent = job.currentMessage || '已恢复后台任务连接。';
       return true;
     } catch (error) {
@@ -1541,6 +1755,9 @@ async function initializeControlPlane() {
   if (await loadModelCatalog()) await restoreTabState();
 }
 
+elements.approveButton.addEventListener('click', () => { void decideCurrentJob('approve'); });
+elements.rejectButton.addEventListener('click', () => { void decideCurrentJob('reject'); });
+elements.refreshApprovalButton.addEventListener('click', () => { void refreshApprovalJob(); });
 elements.form.addEventListener('submit', runAgent);
 $('#downloadButton').addEventListener('click', downloadResult);
 $('#copyRunButton').addEventListener('click', copyRunId);

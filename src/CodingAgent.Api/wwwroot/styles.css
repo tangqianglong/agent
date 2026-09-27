@@ -175,3 +175,12 @@ body.compact .data-section { padding: 24px; } body.compact .hero { min-height: 5
 }
 .cancel-button:hover { background: rgba(150, 28, 38, .28); }
 .cancel-button:disabled { opacity: .55; cursor: wait; }
+
+/* A pending human decision is neither success nor failure. */
+.approval-panel { padding: 22px; margin-top: 16px; border: 1px solid var(--acid); border-radius: var(--radius); }
+.approval-panel h3 { margin: 0 0 12px; }
+.approval-panel p { color: var(--muted); font-size: 12px; line-height: 1.7; overflow-wrap: anywhere; }
+.approval-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.approval-actions button { padding: 10px 16px; border: 1px solid var(--line-strong); border-radius: 8px; background: var(--panel); color: var(--text); cursor: pointer; }
+.approval-actions button:disabled { opacity: .5; cursor: not-allowed; }
+.approval-actions button:focus-visible { outline: 2px solid var(--acid); outline-offset: 3px; }

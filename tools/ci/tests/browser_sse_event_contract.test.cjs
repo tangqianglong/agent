@@ -329,3 +329,5 @@ require('./browser_conversation_read.test.cjs');
 require('./browser_credential_presentation.test.cjs');
 require('./browser_result_presentation.test.cjs');
 require('./browser_http_response_budget.test.cjs');
+require('./browser_job_approval.test.cjs');
+require('./browser_job_approval_lifecycle.test.cjs');
