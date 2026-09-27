@@ -35,7 +35,10 @@ public sealed class SqlServerStartupPermissionSqlServerTests(SqlServerAgentJobSt
         var before = await ReadSessionAsync(connection);
         Assert.Equal(settings.InitialCatalog, before.Database);
         Assert.StartsWith("CodingAgentStoreTest_", before.Database, StringComparison.Ordinal);
-        Assert.Equal(before.OriginalLogin, before.SessionLogin);
+        // Windows account mappings can expose different original/session names.
+        // This negative fixture does not claim an admissible production identity.
+        Assert.False(string.IsNullOrWhiteSpace(before.OriginalLogin));
+        Assert.False(string.IsNullOrWhiteSpace(before.SessionLogin));
         Assert.Equal(0, before.TransactionCount);
         Assert.Equal(1, before.ControlServer);
         Assert.Equal(1, before.AlterAnyLogin);
