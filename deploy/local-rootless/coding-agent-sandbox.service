@@ -1,0 +1,38 @@
+# Source-only: install as a USER unit, never as a system service with User=.
+# ExecStartPre fails on wrong identity, missing delegation or unbounded user slice.
+[Unit]
+Description=Coding Agent dedicated rootless sandbox daemon (Unix-only bootstrap)
+StartLimitIntervalSec=300s
+StartLimitBurst=3
+
+[Service]
+Type=notify
+NotifyAccess=all
+Environment=HOME=/var/lib/coding-agent/sandboxd XDG_RUNTIME_DIR=%t
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+WorkingDirectory=/var/lib/coding-agent/sandboxd
+ExecStartPre=/usr/bin/python3 -I -B /opt/coding-agent/check-local-rootless-cgroup.py
+ExecStart=/usr/bin/dockerd-rootless.sh --config-file=/etc/coding-agent/sandbox-daemon.json --host=unix://%t/coding-agent-sandbox/docker.sock --exec-root=%t/coding-agent-sandbox/exec --pidfile=%t/coding-agent-sandbox/dockerd.pid
+RuntimeDirectory=coding-agent-sandbox
+RuntimeDirectoryMode=0700
+Delegate=cpu memory pids
+Restart=on-failure
+RestartSec=10s
+TimeoutStartSec=120s
+TimeoutStopSec=60s
+KillMode=mixed
+SendSIGKILL=yes
+LimitCORE=0
+UMask=0077
+# Account-wide CPU/memory/pids limits belong to user-<UID>.slice, not this service:
+# the systemd cgroup driver can create sibling container scopes.
+# Do not set NoNewPrivileges=yes here: newuidmap/newgidmap need their setuid helper.
+# Container no-new-privileges remains enabled in the reviewed daemon configuration.
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=coding-agent-sandbox
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=1000
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,13 @@
+{
+  "data-root": "/var/lib/coding-agent/sandboxd/data",
+  "exec-opts": ["native.cgroupdriver=systemd"],
+  "storage-driver": "overlay2",
+  "no-new-privileges": true,
+  "live-restore": true,
+  "log-level": "warn",
+  "log-driver": "local",
+  "log-opts": {"max-size": "10m", "max-file": "3"},
+  "max-concurrent-downloads": 2,
+  "max-concurrent-uploads": 1,
+  "userland-proxy": false
+}
