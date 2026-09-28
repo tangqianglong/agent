@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from pathlib import Path
 from types import ModuleType
@@ -53,6 +54,57 @@ def load_validator() -> ModuleType:
 
 
 policy = load_validator()
+
+
+class LocalNativeCompilerPathContractTests(unittest.TestCase):
+    """Guard the opt-in recipe; actual two-lane builds verify emitted bytes."""
+
+    def setUp(self) -> None:
+        self.document = ET.parse(ROOT / "tools/ci/local-native-reproducible.targets").getroot()
+        self.target = self.document.find("Target")
+
+    def test_runs_after_sdk_mapping_without_replacing_sdk_targets(self) -> None:
+        self.assertEqual(self.document.tag, "Project")
+        self.assertEqual(len(self.document.findall("Target")), 1)
+        self.assertEqual(self.target.get("Name"), "NormalizeLocalNativeCompilerPaths")
+        self.assertEqual(self.target.get("AfterTargets"), "_SetPathMapFromSourceRoots")
+        self.assertEqual(self.target.get("BeforeTargets"), "CoreCompile")
+        self.assertIsNone(self.document.find("Import"))
+
+    def test_requires_deterministic_ci_and_separate_artifacts_output(self) -> None:
+        conditions = [node.get("Condition") for node in self.target.findall("Error")]
+        for name in ("ContinuousIntegrationBuild", "Deterministic", "DeterministicSourcePaths", "UseArtifactsOutput"):
+            with self.subTest(name=name):
+                self.assertIn(f"'$({name})' != 'true'", conditions)
+        self.assertIn("'$(ArtifactsPath)' == ''", conditions)
+        self.assertIn("'$(PathMap)' == ''", conditions)
+
+    def test_allows_only_the_two_existing_local_native_lanes(self) -> None:
+        properties = {node.tag: node.text for group in self.target.findall("PropertyGroup") for node in group}
+        for name, lane in (("_LocalNativePrimaryRoot", "committed-primary"), ("_LocalNativeReproRoot", "committed-repro")):
+            with self.subTest(lane=lane):
+                self.assertEqual(properties[name], f"$([MSBuild]::NormalizeDirectory('$(_LocalNativeRepoRoot)', 'artifacts', 'current', 'build', 'local-native', '{lane}'))")
+        self.assertEqual(properties["_LocalNativeLaneRoot"], "$([MSBuild]::NormalizeDirectory('$(ArtifactsPath)'))")
+        self.assertEqual(properties["_LocalNativeRepoRoot"], "$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..'))")
+        self.assertIn(
+            "'$(_LocalNativeLaneRoot)' != '$(_LocalNativePrimaryRoot)' and '$(_LocalNativeLaneRoot)' != '$(_LocalNativeReproRoot)'",
+            [node.get("Condition") for node in self.target.findall("Error")],
+        )
+
+    def test_prepends_only_generated_paths_and_preserves_existing_source_map(self) -> None:
+        mappings = self.target.findall("PropertyGroup/PathMap")
+        self.assertEqual(len(mappings), 1)
+        self.assertEqual(mappings[0].text, "$(_LocalNativeEscapedLaneRoot)=/_/artifacts/current/build/local-native/canonical/,$(PathMap)")
+        escaped = self.target.find("PropertyGroup/_LocalNativeEscapedLaneRoot")
+        self.assertEqual(escaped.text, "$([MSBuild]::ValueOrDefault('$(_LocalNativeLaneRoot)', '').Replace(',', ',,').Replace('=', '=='))")
+
+    def test_does_not_execute_processes_delete_files_or_change_outputs(self) -> None:
+        self.assertTrue(all(node.tag in ("Error", "PropertyGroup") for node in self.target))
+        for group in self.target.findall("PropertyGroup"):
+            for node in group:
+                with self.subTest(property=node.tag):
+                    self.assertTrue(node.tag.startswith("_LocalNative") or node.tag == "PathMap")
+        self.assertTrue(all(node.tag == "Target" for node in self.document))
 
 
 class LocalNativeReleaseTests(unittest.TestCase):

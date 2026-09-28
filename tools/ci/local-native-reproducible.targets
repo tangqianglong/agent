@@ -1,0 +1,29 @@
+<Project>
+  <!-- Opt in only for the two existing local-native build lanes with
+       -p:CustomAfterMicrosoftCommonTargets=&lt;absolute path to this file&gt;.
+       SDK source-root mappings must run first: their repository-wide prefix
+       would otherwise hide a more-specific generated-file PathMap entry.
+       Normalize compiler paths, not output locations or artifact membership.
+       Same-host matching builds are not cross-host reproducibility proof. -->
+  <Target Name="NormalizeLocalNativeCompilerPaths"
+          AfterTargets="_SetPathMapFromSourceRoots"
+          BeforeTargets="CoreCompile">
+    <Error Condition="'$(ContinuousIntegrationBuild)' != 'true'" Text="Local native reproducibility requires ContinuousIntegrationBuild=true." />
+    <Error Condition="'$(Deterministic)' != 'true'" Text="Local native reproducibility requires Deterministic=true." />
+    <Error Condition="'$(DeterministicSourcePaths)' != 'true'" Text="Local native reproducibility requires DeterministicSourcePaths=true." />
+    <Error Condition="'$(UseArtifactsOutput)' != 'true'" Text="Local native reproducibility requires isolated artifacts output." />
+    <Error Condition="'$(ArtifactsPath)' == ''" Text="Local native reproducibility requires an explicit artifacts lane." />
+    <Error Condition="'$(PathMap)' == ''" Text="Local native reproducibility requires the SDK source-root mapping." />
+    <PropertyGroup>
+      <_LocalNativeRepoRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildThisFileDirectory)', '..', '..'))</_LocalNativeRepoRoot>
+      <_LocalNativeLaneRoot>$([MSBuild]::NormalizeDirectory('$(ArtifactsPath)'))</_LocalNativeLaneRoot>
+      <_LocalNativePrimaryRoot>$([MSBuild]::NormalizeDirectory('$(_LocalNativeRepoRoot)', 'artifacts', 'current', 'build', 'local-native', 'committed-primary'))</_LocalNativePrimaryRoot>
+      <_LocalNativeReproRoot>$([MSBuild]::NormalizeDirectory('$(_LocalNativeRepoRoot)', 'artifacts', 'current', 'build', 'local-native', 'committed-repro'))</_LocalNativeReproRoot>
+    </PropertyGroup>
+    <Error Condition="'$(_LocalNativeLaneRoot)' != '$(_LocalNativePrimaryRoot)' and '$(_LocalNativeLaneRoot)' != '$(_LocalNativeReproRoot)'" Text="Local native reproducibility accepts only the two existing delivery lanes." />
+    <PropertyGroup>
+      <_LocalNativeEscapedLaneRoot>$([MSBuild]::ValueOrDefault('$(_LocalNativeLaneRoot)', '').Replace(',', ',,').Replace('=', '=='))</_LocalNativeEscapedLaneRoot>
+      <PathMap>$(_LocalNativeEscapedLaneRoot)=/_/artifacts/current/build/local-native/canonical/,$(PathMap)</PathMap>
+    </PropertyGroup>
+  </Target>
+</Project>
