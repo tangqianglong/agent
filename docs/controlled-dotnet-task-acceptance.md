@@ -14,6 +14,7 @@
 - `approvalMode=CherryPick`，因此批准后候选提交已受控集成，而不是仅保留一个待人工再集成的 commit；
 - 至少一个真实变更、一次 build-fix 迭代、两轮审核；
 - 生命周期顺序至少为 Planning → Development → Review → Validation → repair Development → repair Review → Validation → approval-side Integration → final approved；
+- 不得用历史上已通过的一段生命周期为最终版本放行：最后一次批准侧集成之前的 Validation 必须晚于所有后续 Planning/Development/Review。之后再修改或复审，必须重新验证并重新经过批准侧集成；只有重验而没有新的集成也拒绝；该 Validation 前最近一条 Review 必须明确 approved=true，不能复用后来已被未完成/拒绝审核取代的旧批准。已审补丁在验证前应用到工作区、以及批准侧集成期间再次验证源码属于合法路径，仍允许；此检查只绑定脱敏事件顺序，不宣称能从这些元数据证明逐文件补丁身份或真实执行。
 - Build 与非空 Test 均成功，测试计数自洽，所有 Quality Gate 成功；
 - 最终事件是 `Succeeded` 且 `approved=true` 的 Approval；
 - 原始 prompt、源码、patch、路径、命令与输出继续由 trajectory 脱敏合同排除；

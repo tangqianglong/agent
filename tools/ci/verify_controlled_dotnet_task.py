@@ -366,6 +366,30 @@ def _lifecycle(events: list[dict[str, Any]]) -> None:
     if approval != len(events) - 1:
         _fail("final successful human approval must be the terminal event")
 
+    # An ordered historical subsequence is not authority for the final revision.
+    # Later planning/development/review requires validation followed by fresh
+    # approval-side integration. A reviewed patch may be applied before validation,
+    # and integration may itself emit source validation; both remain legitimate.
+    latest_integration = max(
+        index for index, event in enumerate(events[:approval])
+        if event["category"] == "Approval" and event["status"] == "Integrating"
+        and event["approved"] is True
+    )
+    latest_validation = max(
+        index for index, event in enumerate(events[:latest_integration])
+        if event["category"] == "Validation" and event["status"] == "Validating"
+    )
+    latest_review = max(
+        index for index, event in enumerate(events[:latest_validation])
+        if event["category"] == "Review" and event["status"] == "Reviewing"
+    )
+    if events[latest_review]["approved"] is not True:
+        _fail("final validation must have a current completed approved review")
+    work_stages = {("Planning", "Planning"), ("Development", "Developing"), ("Review", "Reviewing")}
+    if any((event["category"], event["status"]) in work_stages
+           for event in events[latest_validation + 1:approval]):
+        _fail("final validation must follow the latest work or review before approval-side integration")
+
 
 def verify_trajectory_file(path_value: str) -> VerificationSummary:
     payload = _read_stable_file(path_value)

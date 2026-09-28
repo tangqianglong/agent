@@ -658,5 +658,117 @@ class ControlledDotnetTaskVerifierTests(unittest.TestCase):
             MODULE.verify_trajectory_file(str(link))
 
 
+class ControlledDotnetFinalValidationTests(unittest.TestCase):
+    """Metadata-only regression cases; no temporary files or live-service substitutes."""
+
+    def verify_events(self, events: list[dict[str, object]]):
+        document = valid_document()
+        document["events"] = events
+        for sequence, item in enumerate(events, start=1):
+            item["sequence"] = sequence
+            item["elapsedMilliseconds"] = sequence * 100
+        document["job"]["durationMilliseconds"] = len(events) * 100
+        document["integrity"].update(
+            expectedLastSequence=len(events), observedLastSequence=len(events),
+            eventsExported=len(events),
+        )
+        payload = json.dumps(document, separators=(",", ":")).encode("utf-8")
+        with mock.patch.object(MODULE, "_read_stable_file", return_value=payload):
+            return MODULE.verify_trajectory_file("in-memory-trajectory")
+
+    @staticmethod
+    def work_events():
+        return (
+            event(0, "Planning", "Planning"),
+            event(0, "Developing", "Development"),
+            event(0, "Reviewing", "Review"),
+            event(0, "Reviewing", "Review", False),
+            event(0, "Reviewing", "Review", True),
+        )
+
+    def test_rejects_work_after_last_validation(self) -> None:
+        for work in self.work_events():
+            with self.subTest(category=work["category"], approved=work["approved"]):
+                events = valid_document()["events"]
+                events.insert(8, work)
+                with self.assertRaisesRegex(MODULE.VerificationError, "final validation"):
+                    self.verify_events(events)
+
+    def test_rejects_work_after_last_integration(self) -> None:
+        for work in self.work_events():
+            with self.subTest(category=work["category"], approved=work["approved"]):
+                events = valid_document()["events"]
+                events.insert(9, work)
+                with self.assertRaisesRegex(MODULE.VerificationError, "final validation"):
+                    self.verify_events(events)
+
+    def test_rejects_revalidation_after_an_unfinished_or_rejected_review(self) -> None:
+        for approved in (None, False):
+            with self.subTest(approved=approved):
+                events = valid_document()["events"]
+                events[8:8] = [event(0, "Reviewing", "Review", approved),
+                               event(0, "Validating", "Validation")]
+                with self.assertRaisesRegex(MODULE.VerificationError, "final validation"):
+                    self.verify_events(events)
+
+    def test_accepts_another_repair_review_and_validation_before_integration(self) -> None:
+        events = valid_document()["events"]
+        events[8:8] = [event(0, "Developing", "Development"),
+                       event(0, "Reviewing", "Review", True),
+                       event(0, "Validating", "Validation")]
+        self.assertEqual(13, self.verify_events(events).events_verified)
+
+    def test_accepts_reviewed_patch_application_before_validation(self) -> None:
+        # The exporter classifies patch.applied.to.workspace as Development.
+        # Do not mistake application of an already-reviewed patch for a new review.
+        events = valid_document()["events"]
+        events.insert(7, event(0, "Developing", "Development"))
+        events.insert(4, event(0, "Developing", "Development"))
+        self.assertEqual(12, self.verify_events(events).events_verified)
+
+    def test_accepts_source_validation_during_approval_integration(self) -> None:
+        events = valid_document()["events"]
+        events.insert(9, event(0, "Validating", "Validation"))
+        self.assertEqual(11, self.verify_events(events).events_verified)
+
+    def test_rejects_late_repair_and_revalidation_without_fresh_integration(self) -> None:
+        events = valid_document()["events"]
+        events[9:9] = [event(0, "Developing", "Development"),
+                       event(0, "Reviewing", "Review", True),
+                       event(0, "Validating", "Validation")]
+        with self.assertRaisesRegex(MODULE.VerificationError, "final validation"):
+            self.verify_events(events)
+
+    def test_accepts_fresh_integration_after_late_repair_and_revalidation(self) -> None:
+        events = valid_document()["events"]
+        events[9:9] = [event(0, "Developing", "Development"),
+                       event(0, "Reviewing", "Review", True),
+                       event(0, "Validating", "Validation"),
+                       event(0, "Integrating", "Approval", True)]
+        self.assertEqual(14, self.verify_events(events).events_verified)
+
+    def test_accepts_non_work_diagnostic_events_after_validation(self) -> None:
+        events = valid_document()["events"]
+        events.insert(8, event(0, "AwaitingApproval", "Job"))
+        self.assertEqual(11, self.verify_events(events).events_verified)
+
+    def test_cli_does_not_report_passed_for_stale_validation(self) -> None:
+        document = valid_document()
+        document["events"][8]["category"] = "Development"
+        document["events"][8]["status"] = "Developing"
+        document["events"][8]["approved"] = None
+        document["events"].insert(9, event(10, "Integrating", "Approval", True))
+        document["events"][10]["sequence"] = 11
+        document["events"][10]["elapsedMilliseconds"] = 1100
+        document["job"]["durationMilliseconds"] = 1100
+        document["integrity"].update(expectedLastSequence=11, observedLastSequence=11, eventsExported=11)
+        payload = json.dumps(document).encode("utf-8")
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(MODULE, "_read_stable_file", return_value=payload), redirect_stdout(stdout), redirect_stderr(stderr):
+            code = MODULE.main(["--trajectory", "in-memory-trajectory"])
+        self.assertEqual(MODULE.VERIFICATION_FAILURE_EXIT_CODE, code)
+        self.assertEqual("", stdout.getvalue())
+        self.assertIn("final validation", stderr.getvalue())
+
 if __name__ == "__main__":
     unittest.main()
