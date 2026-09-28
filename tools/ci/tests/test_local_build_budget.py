@@ -78,11 +78,11 @@ class LocalBuildBudgetTests(unittest.TestCase):
         return self.policy.inspect_budget(self.root)
 
     def test_fixed_budget_and_role_caps_preserve_approved_total(self):
-        self.assertEqual(3_221_225_472, self.policy.TOTAL_BUDGET_BYTES)
-        self.assertEqual(2_684_354_560, self.policy.STOP_AT_BYTES)
-        self.assertEqual({'build': 2432, 'tmp': 256, 'home': 64,
-                          'nuget-http': 128, 'evidence': 192},
-                         {k: v // 1_048_576 for k, v in self.policy.ROLE_LIMITS.items()})
+        self.assertEqual(10_000_000_000, self.policy.TOTAL_BUDGET_BYTES)
+        self.assertEqual(9_463_129_088, self.policy.STOP_AT_BYTES)
+        self.assertEqual({'build': 9_328_911_360, 'tmp': 256 * 1_048_576,
+                          'home': 64 * 1_048_576, 'nuget-http': 128 * 1_048_576,
+                          'evidence': 192 * 1_048_576}, self.policy.ROLE_LIMITS)
         self.assertEqual({
             'build': 'build', 'tmp': 'tmp', 'runtime': 'tmp', 'home': 'home',
             'nuget-http': 'nuget-http', 'evidence': 'evidence',
@@ -97,17 +97,20 @@ class LocalBuildBudgetTests(unittest.TestCase):
         self.assertEqual(5.0, self.policy.MAX_SCAN_SECONDS)
 
     def test_expansion_admits_previous_total_stop_line_but_counts_every_byte(self):
-        self.tree.add('build/current.dll', 1536 * self.policy.MIB)
-        report = self.inspect()
-        self.assertEqual('continue', report['status'])
-        self.assertTrue(report['measurementComplete'])
-        self.assertEqual(1536 * self.policy.MIB, report['observedBytes'])
-        self.assertEqual(report['observedBytes'],
-                         report['roles']['build']['observedBytes'])
-        self.assertEqual(0, report['requiredReclaimBytes'])
+        for old_stop_mib in (1536, 2560):
+            with self.subTest(old_stop_mib=old_stop_mib):
+                size = old_stop_mib * self.policy.MIB
+                self.tree.add('build/current.dll', size)
+                report = self.inspect()
+                self.assertEqual('continue', report['status'])
+                self.assertTrue(report['measurementComplete'])
+                self.assertEqual(size, report['observedBytes'])
+                self.assertEqual(report['observedBytes'],
+                                 report['roles']['build']['observedBytes'])
+                self.assertEqual(0, report['requiredReclaimBytes'])
 
     def test_expanded_build_cap_stops_independently_of_total_threshold(self):
-        cap = 2432 * self.policy.MIB
+        cap = 9_328_911_360
         for size, status in ((cap - 1, 'continue'), (cap, 'stop'), (cap + 1, 'stop')):
             with self.subTest(size=size):
                 self.tree.add('build/current.dll', size)
@@ -131,12 +134,12 @@ class LocalBuildBudgetTests(unittest.TestCase):
                 self.assertEqual(1, report['requiredReclaimBytes'])
 
     def test_expanded_total_threshold_still_stops_with_each_role_below_cap(self):
-        self.tree.add('build/current.dll', 2400 * self.policy.MIB)
+        self.tree.add('build/current.dll', 9_295_356_928)
         self.tree.add('tmp/current', 160 * self.policy.MIB)
         report = self.inspect()
         self.assertEqual('stop', report['status'])
         self.assertEqual('total-stop-threshold', report['reason'])
-        self.assertEqual(2560 * self.policy.MIB, report['observedBytes'])
+        self.assertEqual(9_463_129_088, report['observedBytes'])
         self.assertEqual(1, report['requiredReclaimBytes'])
         self.assertTrue(all(role['requiredReclaimBytes'] == 0
                             for role in report['roles'].values()))

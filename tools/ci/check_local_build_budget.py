@@ -18,12 +18,13 @@ import stat
 import time
 
 MIB = 1_048_576
-# Bounded output-policy expansion requested by the user on 2026-09-28:
-# add 1 GiB only to build capacity, retaining the 512 MiB stop reserve and
-# all non-build role caps. This neither resizes disks nor changes scan safety.
-TOTAL_BUDGET_BYTES = 3072 * MIB
-STOP_AT_BYTES = 2560 * MIB
-ROLE_LIMITS = {"build": 2432 * MIB, "tmp": 256 * MIB, "home": 64 * MIB,
+# User-requested 10 GB output-policy ceiling (2026-09-28), in decimal bytes,
+# not 10 GiB. Assign the expansion only to build capacity; retain the 512 MiB
+# stop reserve, every non-build cap and all scan-safety bounds. No disk resize.
+TOTAL_BUDGET_BYTES = 10_000_000_000
+STOP_AT_BYTES = TOTAL_BUDGET_BYTES - 512 * MIB
+ROLE_LIMITS = {"build": TOTAL_BUDGET_BYTES - 640 * MIB,
+               "tmp": 256 * MIB, "home": 64 * MIB,
                "nuget-http": 128 * MIB, "evidence": 192 * MIB}
 ROOT_DIRECTORY_ROLES = {
     "build": "build",
