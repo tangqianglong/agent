@@ -18,6 +18,7 @@ internal static partial class SandboxRuntimeProbeCommand
     private const string CaptureArtifactDirectory = "/run/codingagent-result/artifact";
     private const string ResultMountRoot = "/run/codingagent-result";
     private const int MaximumProcFileBytes = 1_048_576;
+    private const int MaximumOverlayLowerDirectoryOptionChars = 65_536;
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly Regex CapabilityValue = CapabilityRegex();
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
@@ -206,7 +207,8 @@ internal static partial class SandboxRuntimeProbeCommand
                 throw new IOException("Sandbox mount table entry is invalid.");
             var mountPoint = DecodeMountInfoValue(left[4]);
             var mountOptions = ParseOptions(left[5]);
-            var superOptions = ParseOptions(right[2]);
+            var superOptions = ParseOptions(
+                right[2], allowOverlayLowerDirectory: right[0] == "overlay");
             mounts.Add(new MountEntry(
                 mountPoint,
                 right[0],
@@ -237,10 +239,15 @@ internal static partial class SandboxRuntimeProbeCommand
         return result;
     }
 
-    private static HashSet<string> ParseOptions(string value)
+    private static HashSet<string> ParseOptions(string value, bool allowOverlayLowerDirectory = false)
     {
         var options = value.Split(',', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
-        if (options.Count == 0 || options.Any(option => option.Length > 128))
+        // Overlay layer lists are bounded kernel metadata, not security flags. Keep the
+        // original bound everywhere else, including per-mount options and tmpfs size.
+        if (options.Count == 0 || options.Any(option => option.Length >
+                (allowOverlayLowerDirectory && option.StartsWith("lowerdir=", StringComparison.Ordinal)
+                    ? MaximumOverlayLowerDirectoryOptionChars
+                    : 128)))
             throw new IOException("Sandbox mount options are invalid.");
         return options;
     }
