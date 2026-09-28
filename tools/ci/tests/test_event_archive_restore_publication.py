@@ -296,6 +296,24 @@ class EventArchiveRestorePublicationTests(unittest.TestCase):
             ), self.assertRaisesRegex(publication.PublicationError, "changed while it was read"):
                 publication.read_bytes(path, "Stable fixture", 64)
 
+    def test_symlink_metadata_is_rejected_before_bundle_open(self) -> None:
+        symlink = SimpleNamespace(
+            st_mode=stat.S_IFLNK | 0o777,
+            st_size=7,
+            st_nlink=1,
+            st_file_attributes=0,
+        )
+        with (
+            mock.patch.object(Path, "lstat", return_value=symlink),
+            mock.patch.object(publication.os, "open") as open_bundle,
+            self.assertRaisesRegex(
+                publication.PublicationError,
+                r"\AGenerated attestation bundle must be a regular physical non-reparse file\.\Z",
+            ),
+        ):
+            publication.read_bytes(Path("bundle-link.json"), "Generated attestation bundle", 64)
+        open_bundle.assert_not_called()
+
     def test_require_file_rejects_reparse_points_and_hardlinks(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "payload.txt"
@@ -581,7 +599,15 @@ class EventArchiveRestorePublicationTests(unittest.TestCase):
                 bundle_path.symlink_to(target)
             except OSError as error:
                 self.skipTest(f"symlink creation unavailable: {error}")
-            with self.assertRaisesRegex(publication.PublicationError, "regular non-symlink"):
+            target_bytes = target.read_bytes()
+            members_before = {
+                path.relative_to(root).as_posix(): path.read_bytes()
+                for path in root.rglob("*") if path.is_file()
+            }
+            with self.assertRaisesRegex(
+                publication.PublicationError,
+                r"\AGenerated attestation bundle must be a regular physical non-reparse file\.\Z",
+            ):
                 publication.finalize(
                     SimpleNamespace(
                         publication_root=root,
@@ -592,6 +618,17 @@ class EventArchiveRestorePublicationTests(unittest.TestCase):
                         ),
                     )
                 )
+            self.assertFalse(os.path.lexists(root / publication.BUNDLE_FILE))
+            self.assertTrue(bundle_path.is_symlink())
+            self.assertEqual(target_bytes, target.read_bytes())
+            self.assertEqual(
+                members_before,
+                {
+                    path.relative_to(root).as_posix(): path.read_bytes()
+                    for path in root.rglob("*") if path.is_file()
+                },
+            )
+
     def test_finalize_rejects_bundle_predicate_drift(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "publication"

@@ -264,6 +264,26 @@ class EventArchiveRestoreArtifactValidatorTests(unittest.TestCase):
             with self.assertRaisesRegex(validator.ValidationError, "must not be hard-linked"):
                 validator.validate_artifact(artifact, artifact / "validation-report.json")
 
+    def test_symlink_metadata_is_rejected_before_payload_open(self) -> None:
+        symlink = SimpleNamespace(
+            st_mode=stat.S_IFLNK | 0o777,
+            st_size=7,
+            st_nlink=1,
+            st_file_attributes=0,
+        )
+        with (
+            mock.patch.object(validator, "lstat", return_value=symlink),
+            mock.patch.object(validator.os, "open") as open_payload,
+            self.assertRaisesRegex(
+                validator.ValidationError,
+                r"\AArtifact file linked\.txt must not be a symlink or Windows reparse point\.\Z",
+            ),
+        ):
+            validator.read_stable_bytes(
+                Path("linked.txt"), label="Artifact file linked.txt", maximum_bytes=64
+            )
+        open_payload.assert_not_called()
+
     def test_require_regular_file_rejects_reparse_metadata(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "payload.txt"
@@ -485,8 +505,16 @@ class EventArchiveRestoreArtifactValidatorTests(unittest.TestCase):
             except OSError as error:
                 self.skipTest(f"symlink creation unavailable: {error}")
 
-            with self.assertRaisesRegex(validator.ValidationError, "symlinked file"):
-                validator.validate_artifact(artifact, artifact / "validation-report.json")
+            report = artifact / "validation-report.json"
+            target_bytes = target.read_bytes()
+            with self.assertRaisesRegex(
+                validator.ValidationError,
+                r"\AArtifact file linked\.txt must not be a symlink or Windows reparse point\.\Z",
+            ):
+                validator.validate_artifact(artifact, report)
+            self.assertFalse(os.path.lexists(report))
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(target_bytes, target.read_bytes())
 
 
 if __name__ == "__main__":
