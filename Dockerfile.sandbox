@@ -59,6 +59,25 @@ RUN --network=none install -d -m 0755 -o 1654 -g 1654 /workspace /home/app \
     && find /opt/coding-agent -type d -exec chmod 0555 {} + \
     && find /opt/coding-agent -type f -exec chmod 0444 {} +
 
+# The command backend permits dotnet only. Remove the unused SDK-bundled
+# PowerShell tool offline through its package owner; retain and verify the SDK.
+RUN --network=none test "$(dotnet --version)" = "10.0.400" \
+    && test -d /usr/share/powershell \
+    && test ! -L /usr/share/powershell \
+    && test -d /usr/share/powershell/.store \
+    && test ! -L /usr/share/powershell/.store \
+    && test -d /usr/share/powershell/.store/powershell.linux.x64 \
+    && test ! -L /usr/share/powershell/.store/powershell.linux.x64 \
+    && test -d /usr/share/powershell/.store/powershell.linux.x64/7.6.4 \
+    && test ! -L /usr/share/powershell/.store/powershell.linux.x64/7.6.4 \
+    && test -L /usr/bin/pwsh \
+    && test "$(readlink /usr/bin/pwsh)" = "/usr/share/powershell/pwsh" \
+    && dotnet tool uninstall PowerShell.Linux.x64 --tool-path /usr/share/powershell \
+    && test -z "$(find /usr/share/powershell -mindepth 1 ! -type d -print -quit)" \
+    && unlink /usr/bin/pwsh \
+    && test ! -L /usr/bin/pwsh \
+    && test "$(dotnet --version)" = "10.0.400"
+
 LABEL io.coding-agent.build.ubuntu-snapshot="${UBUNTU_SNAPSHOT}" \
       io.coding-agent.build.ubuntu-packages="util-linux=${UTIL_LINUX_VERSION}"
 

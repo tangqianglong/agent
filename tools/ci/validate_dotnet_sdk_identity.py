@@ -61,6 +61,7 @@ EXPECTED_OFFLINE_RUN_MARKERS = {
     Path("Dockerfile.sandbox"): (
         "dotnet publish tools/CodingAgent.CommandCapture/CodingAgent.CommandCapture.csproj",
         "install -d -m 0755 -o 1654 -g 1654 /workspace /home/app",
+        "dotnet tool uninstall PowerShell.Linux.x64 --tool-path /usr/share/powershell",
     ),
     Path("Dockerfile.csi-probe"): (
         "dotnet publish tools/CodingAgent.CsiProbe/CodingAgent.CsiProbe.csproj",
@@ -70,6 +71,28 @@ EXPECTED_OFFLINE_RUN_MARKERS = {
         "python3 -I -B -c 'import re,sys; value=sys.argv[1]",
     ),
 }
+# Keep the pinned SDK while removing its unused PowerShell tool, not individual DLLs.
+# The complete offline command chain is reviewed: a token-only check could accept
+# comments, short-circuit bypasses, changed paths, or an uninstall in the build stage.
+EXPECTED_SANDBOX_TOOL_REMOVAL_RUN = (
+    'RUN --network=none test "$(dotnet --version)" = "10.0.400"'
+    ' && test -d /usr/share/powershell'
+    ' && test ! -L /usr/share/powershell'
+    ' && test -d /usr/share/powershell/.store'
+    ' && test ! -L /usr/share/powershell/.store'
+    ' && test -d /usr/share/powershell/.store/powershell.linux.x64'
+    ' && test ! -L /usr/share/powershell/.store/powershell.linux.x64'
+    ' && test -d /usr/share/powershell/.store/powershell.linux.x64/7.6.4'
+    ' && test ! -L /usr/share/powershell/.store/powershell.linux.x64/7.6.4'
+    ' && test -L /usr/bin/pwsh'
+    ' && test "$(readlink /usr/bin/pwsh)" = "/usr/share/powershell/pwsh"'
+    ' && dotnet tool uninstall PowerShell.Linux.x64 --tool-path /usr/share/powershell'
+    ' && test -z "$(find /usr/share/powershell -mindepth 1 ! -type d -print -quit)"'
+    ' && unlink /usr/bin/pwsh'
+    ' && test ! -L /usr/bin/pwsh'
+    ' && test "$(dotnet --version)" = "10.0.400"'
+)
+
 FORBIDDEN_IMAGE_ARGUMENTS = (
     "DOTNET_SDK_IMAGE",
     "DOTNET_ASPNET_IMAGE",
@@ -252,6 +275,23 @@ def _validate_run_network_contract(relative: Path, text: str) -> int:
     return isolated
 
 
+def _validate_dotnet_only_sandbox(relative: Path, text: str) -> None:
+    instructions = _dockerfile_instructions(text, relative)
+    if instructions.count(EXPECTED_SANDBOX_TOOL_REMOVAL_RUN) != 1:
+        raise ValueError("Dockerfile.sandbox must retain the exact offline PowerShell removal contract")
+    removal = instructions.index(EXPECTED_SANDBOX_TOOL_REMOVAL_RUN)
+    preceding = instructions[:removal]
+    stages = [line for line in preceding if line.startswith("FROM ")]
+    users = [line for line in preceding if line.startswith("USER ")]
+    if stages[-1:] != [f"FROM {EXPECTED_SDK_IMAGE} AS sandbox"] or users[-1:] != ["USER 0"]:
+        raise ValueError("PowerShell removal must run as root in the final sandbox stage")
+    if any(re.match(r"(?i)^SHELL(?:\s|$)", line) for line in instructions):
+        raise ValueError("PowerShell removal requires the reviewed default shell semantics")
+    allowed_tail = {"LABEL", "ENV", "WORKDIR", "USER", "CMD"}
+    if any(line.split()[0] not in allowed_tail for line in instructions[removal + 1:]):
+        raise ValueError("No filesystem mutation or stage may follow final sandbox PowerShell removal")
+
+
 def _validate_dockerfiles(root: Path) -> tuple[int, int]:
     base_image_count = 0
     isolated_run_count = 0
@@ -274,6 +314,8 @@ def _validate_dockerfiles(root: Path) -> tuple[int, int]:
                 f"directive {EXPECTED_DOCKERFILE_SYNTAX!r}; got {syntax_lines!r}"
             )
         isolated_run_count += _validate_run_network_contract(relative, text)
+        if relative == Path("Dockerfile.sandbox"):
+            _validate_dotnet_only_sandbox(relative, text)
         active = _active_dockerfile_lines(text)
         image_arguments = [line for line in active if forbidden_arg.match(line)]
         if image_arguments:

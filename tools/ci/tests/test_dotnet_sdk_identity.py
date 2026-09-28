@@ -55,8 +55,83 @@ class DotnetSdkIdentityTests(unittest.TestCase):
         self.assertEqual(4, result["dockerfiles"])
         self.assertEqual(4, result["dockerfileFrontends"])
         self.assertEqual(8, result["baseImages"])
-        self.assertEqual(7, result["offlineBuildRuns"])
+        self.assertEqual(8, result["offlineBuildRuns"])
         self.assertEqual(6, result["setupDotnetSteps"])
+
+    def sandbox_removal_block(self) -> str:
+        text = (self.root / "Dockerfile.sandbox").read_text(encoding="utf-8")
+        blocks = text.split("\n\n")
+        matches = [block for block in blocks if "dotnet tool uninstall " in block]
+        self.assertEqual(1, len(matches), "one real final-stage tool removal block is required")
+        return matches[0]
+
+    def test_rejects_missing_sandbox_powershell_removal(self) -> None:
+        self.replace("Dockerfile.sandbox", self.sandbox_removal_block(), "")
+        self.assert_rejected()
+
+    def test_rejects_online_sandbox_powershell_removal(self) -> None:
+        block = self.sandbox_removal_block()
+        self.replace("Dockerfile.sandbox", block, block.replace("RUN --network=none ", "RUN "))
+        self.assert_rejected()
+
+    def test_rejects_sandbox_powershell_removal_bypass(self) -> None:
+        block = self.sandbox_removal_block()
+        for suffix in (" || true", " ; true", " # skipped"):
+            with self.subTest(suffix=suffix):
+                self.replace("Dockerfile.sandbox", block, block + suffix)
+                self.assert_rejected()
+                self.replace("Dockerfile.sandbox", block + suffix, block)
+
+    def test_rejects_sandbox_powershell_removal_guard_drift(self) -> None:
+        block = self.sandbox_removal_block()
+        mutations = (
+            ('test ! -L /usr/share/powershell', 'true'),
+            ('7.6.4', '7.6.3'),
+            ('readlink /usr/bin/pwsh', 'echo /usr/share/powershell/pwsh'),
+            ('--tool-path /usr/share/powershell', '--tool-path /tmp/powershell'),
+            ('-mindepth 1 ! -type d -print -quit', '-mindepth 99 ! -type d -print -quit'),
+            ('! -type d', '-type d'),
+            ('unlink /usr/bin/pwsh', 'true'),
+            ('test ! -L /usr/bin/pwsh', 'true'),
+            ('10.0.400', '10.0.401'),
+        )
+        for before, after in mutations:
+            with self.subTest(before=before):
+                self.assertIn(before, block)
+                changed = block.replace(before, after)
+                self.replace("Dockerfile.sandbox", block, changed)
+                self.assert_rejected()
+                self.replace("Dockerfile.sandbox", changed, block)
+
+    def test_rejects_sandbox_powershell_removal_in_build_stage(self) -> None:
+        block = self.sandbox_removal_block()
+        self.replace("Dockerfile.sandbox", block, "")
+        stage = f"FROM {validator.EXPECTED_SDK_IMAGE} AS sandbox"
+        self.replace("Dockerfile.sandbox", stage, block + "\n\n" + stage)
+        self.assert_rejected()
+
+    def test_rejects_duplicate_sandbox_powershell_removal(self) -> None:
+        block = self.sandbox_removal_block()
+        self.replace("Dockerfile.sandbox", block, block + "\n\n" + block)
+        self.assert_rejected()
+
+    def test_rejects_mutation_after_sandbox_powershell_removal(self) -> None:
+        block = self.sandbox_removal_block()
+        for instruction in ("RUN true", "COPY tools/ /usr/share/powershell/", "ADD tools/ /opt/tools/"):
+            with self.subTest(instruction=instruction):
+                changed = block + "\n\n" + instruction
+                self.replace("Dockerfile.sandbox", block, changed)
+                self.assert_rejected()
+                self.replace("Dockerfile.sandbox", changed, block)
+
+    def test_rejects_sandbox_powershell_removal_shell_override(self) -> None:
+        block = self.sandbox_removal_block()
+        self.replace("Dockerfile.sandbox", block, 'SHELL ["/bin/sh", "-c", "true"]\n\n' + block)
+        self.assert_rejected()
+
+    def test_rejects_sandbox_powershell_removal_user_drift(self) -> None:
+        self.replace("Dockerfile.sandbox", "USER 0", "USER 1654:1654")
+        self.assert_rejected()
 
     def test_windows_child_environment_preserves_valid_process_architecture(self) -> None:
         environment, source, architecture = validator._prepare_windows_dotnet_environment(
