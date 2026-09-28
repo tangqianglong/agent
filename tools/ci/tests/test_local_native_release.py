@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -363,6 +364,97 @@ class LocalNativeReleaseTests(unittest.TestCase):
             value = copy.deepcopy(self.manifest)
             value["sandbox"][key] = replacement
             self.assert_contract_error(pattern, value)
+
+    def registry_port_cases(self) -> tuple[list[str], list[str]]:
+        digest = "@sha256:" + "3" * 64
+        valid = [
+            name + digest for name in (
+                "localhost:5000/coding-agent-sandbox", "127.0.0.1:5000/team/sandbox",
+                "registry.example:443/team/sandbox", "r-1.example:65535/sandbox",
+                "r--1.example:1/sandbox", "localhost:9/sandbox", "localhost:10/sandbox",
+                "localhost:9999/sandbox", "localhost:10000/sandbox",
+                "localhost:59999/sandbox", "localhost:60000/sandbox",
+                "localhost:64999/sandbox", "localhost:65000/sandbox",
+                "localhost:65499/sandbox", "localhost:65500/sandbox",
+                "localhost:65529/sandbox", "localhost:65530/sandbox",
+            )
+        ]
+        invalid = [
+            name + digest for name in (
+                "localhost:0/sandbox", "localhost:05000/sandbox", "localhost:+5000/sandbox",
+                "localhost:-1/sandbox", "localhost:65536/sandbox", "localhost:65599/sandbox",
+                "localhost:65999/sandbox", "localhost:66000/sandbox", "localhost:99999/sandbox",
+                "localhost:100000/sandbox", "localhost:/sandbox", "localhost:5_000/sandbox",
+                "localhost:5000", "localhost:5000/", "team/sandbox:5000/child",
+                "localhost:5000/sandbox:release", "user@localhost:5000/sandbox",
+                "http://localhost:5000/sandbox", "https://localhost:5000/sandbox",
+                "LOCALHOST:5000/sandbox", "registry_.example:5000/sandbox",
+                "-registry:5000/sandbox", "registry-:5000/sandbox",
+                "registry..example:5000/sandbox", "[::1]:5000/sandbox",
+                "localhost:5000/../sandbox", "localhost:5000//sandbox",
+            )
+        ]
+        invalid.extend((valid[0] + "\n", valid[0] + " ", " " + valid[0]))
+        return valid, invalid
+
+    def test_registry_port_images_pass_contract_without_claiming_runtime_acceptance(self) -> None:
+        valid, _ = self.registry_port_cases()
+        for image in valid:
+            with self.subTest(image=image):
+                value = copy.deepcopy(self.manifest)
+                value["sandbox"]["image"] = image
+                self.write_manifest(value)
+                receipt = policy.run(self.args())
+                self.assertEqual("contract-preflight-passed", receipt["status"])
+                self.assertEqual("pending", receipt["cryptographicAcceptance"])
+                self.assertEqual("pending", receipt["liveProductionAcceptance"])
+
+    def test_registry_port_schema_accepts_only_canonical_digest_bound_images(self) -> None:
+        schema = json.loads(SCHEMA.read_bytes())
+        pattern = schema["properties"]["sandbox"]["properties"]["image"]["pattern"]
+        valid, invalid = self.registry_port_cases()
+        for image, expected in [(v, True) for v in valid] + [(v, False) for v in invalid]:
+            with self.subTest(image=image):
+                # JSON Schema pattern is a search, not Python fullmatch.
+                self.assertEqual(expected, re.search(pattern, image) is not None)
+
+    def test_registry_port_rejects_ambiguous_authorities_ports_and_tags(self) -> None:
+        _, invalid = self.registry_port_cases()
+        for image in invalid:
+            with self.subTest(image=image):
+                value = copy.deepcopy(self.manifest)
+                value["sandbox"]["image"] = image
+                self.assert_contract_error("canonical name@sha256", value)
+
+    def test_registry_port_does_not_relax_digest_binding_or_never_pull(self) -> None:
+        for change, pattern in (
+            ({"ociDigest": "sha256:" + "4" * 64}, "match ociDigest"),
+            ({"pullPolicy": "IfNotPresent"}, "must be 'Never'"),
+            ({"image": "localhost:5000/sandbox:latest"}, "canonical name@sha256"),
+            ({"image": "localhost:5000/sandbox@sha256:" + "A" * 64}, "canonical name@sha256"),
+        ):
+            with self.subTest(change=change):
+                value = copy.deepcopy(self.manifest)
+                value["sandbox"]["image"] = "localhost:5000/sandbox@sha256:" + "3" * 64
+                value["sandbox"].update(change)
+                self.assert_contract_error(pattern, value)
+
+    def test_registry_port_cli_preserves_pending_acceptance_boundary(self) -> None:
+        value = copy.deepcopy(self.manifest)
+        value["sandbox"]["image"] = "localhost:5000/sandbox@sha256:" + "3" * 64
+        digest = self.write_manifest(value)
+        result = subprocess.run([
+            sys.executable, "-B", str(VALIDATOR), "--manifest", str(self.manifest_path),
+            "--artifact-root", str(self.artifact), "--expected-manifest-sha256", digest,
+            "--expected-source-sha", self.SOURCE, "--expected-change-id", self.CHANGE,
+            "--approved-sequence", "1", "--approved-rollback", "clean-stop:0",
+            "--validation-time", "2026-09-23T02:00:00Z",
+        ], capture_output=True, text=True, check=False, timeout=15)
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual("", result.stderr)
+        receipt = json.loads(result.stdout)
+        self.assertEqual("pending", receipt["cryptographicAcceptance"])
+        self.assertEqual("pending", receipt["liveProductionAcceptance"])
 
     def test_rejects_missing_failed_duplicate_and_stale_gates(self) -> None:
         value = copy.deepcopy(self.manifest); value["gates"].pop(); self.assert_contract_error("mandatory set", value)

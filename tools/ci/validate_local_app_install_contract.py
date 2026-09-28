@@ -18,7 +18,7 @@ INSTALLER_RELATIVE = Path("tools/ci/install_local_app_bundle.py")
 RELEASE_VALIDATOR_RELATIVE = Path("tools/ci/validate_local_native_release.py")
 RELEASE_SCHEMA_RELATIVE = Path("tools/ci/local-native-release-v1.schema.json")
 README_RELATIVE = Path("deploy/local-systemd/README.md")
-EXPECTED_INSTALLER_SHA256 = "f9a63defff51f44c3ed68435d562abb701538a60cca8ad7eeb9b09e0298c2b97"
+EXPECTED_INSTALLER_SHA256 = "8899a75866b653ccfdf8c5c73f214becec6d4da939c1cd6d08707b0dda0976f3"
 MAX_SOURCE_BYTES = 64 * 1024
 MAX_README_BYTES = 128 * 1024
 

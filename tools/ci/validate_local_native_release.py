@@ -36,9 +36,20 @@ CHANGE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$", re.ASCII)
 NAME = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}$", re.ASCII)
 VERSION = re.compile(r"^[A-Za-z0-9][A-Za-z0-9+_.:~-]{0,127}$", re.ASCII)
 TIMESTAMP = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$", re.ASCII)
+# An explicit registry port belongs to the authority before the first slash,
+# never to a mutable image tag. Keep canonical decimal TCP ports and the
+# existing tagless, lower-case repository and SHA-256 restrictions.
+REGISTRY_HOST = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*"
+REGISTRY_PORT = (
+    r"(?:[1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|"
+    r"655[0-2][0-9]|6553[0-5])"
+)
+IMAGE_NAME = (
+    rf"(?:{REGISTRY_HOST}:{REGISTRY_PORT}/)?"
+    r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*"
+)
 IMAGE_REF = re.compile(
-    r"^(?P<name>[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*)"
-    r"@(?P<digest>sha256:[0-9a-f]{64})$", re.ASCII)
+    rf"^(?P<name>{IMAGE_NAME})@(?P<digest>sha256:[0-9a-f]{{64}})$", re.ASCII)
 MANDATORY_TOOLS = (
     "aspnetcore-runtime", "cosign", "docker-cli", "dotnet-sdk", "git", "python",
     "shellcheck", "sqlcmd", "trivy",
