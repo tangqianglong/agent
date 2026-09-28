@@ -61,7 +61,7 @@ class DotnetSdkIdentityTests(unittest.TestCase):
     def sandbox_removal_block(self) -> str:
         text = (self.root / "Dockerfile.sandbox").read_text(encoding="utf-8")
         blocks = text.split("\n\n")
-        matches = [block for block in blocks if "dotnet tool uninstall " in block]
+        matches = [block for block in blocks if "-xdev -depth -delete" in block]
         self.assertEqual(1, len(matches), "one real final-stage tool removal block is required")
         return matches[0]
 
@@ -88,9 +88,11 @@ class DotnetSdkIdentityTests(unittest.TestCase):
             ('test ! -L /usr/share/powershell', 'true'),
             ('7.6.4', '7.6.3'),
             ('readlink /usr/bin/pwsh', 'echo /usr/share/powershell/pwsh'),
-            ('--tool-path /usr/share/powershell', '--tool-path /tmp/powershell'),
-            ('-mindepth 1 ! -type d -print -quit', '-mindepth 99 ! -type d -print -quit'),
-            ('! -type d', '-type d'),
+            ('find /usr/share/powershell -xdev -depth -delete', 'find /usr/share -xdev -depth -delete'),
+            ('-xdev -depth -delete', '-depth -delete'),
+            ('-xdev -depth -delete', '-xdev -delete'),
+            ('find /usr/share/powershell', 'find -L /usr/share/powershell'),
+            ('test ! -d /usr/share/powershell', 'true'),
             ('unlink /usr/bin/pwsh', 'true'),
             ('test ! -L /usr/bin/pwsh', 'true'),
             ('10.0.400', '10.0.401'),

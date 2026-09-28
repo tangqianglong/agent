@@ -61,7 +61,7 @@ EXPECTED_OFFLINE_RUN_MARKERS = {
     Path("Dockerfile.sandbox"): (
         "dotnet publish tools/CodingAgent.CommandCapture/CodingAgent.CommandCapture.csproj",
         "install -d -m 0755 -o 1654 -g 1654 /workspace /home/app",
-        "dotnet tool uninstall PowerShell.Linux.x64 --tool-path /usr/share/powershell",
+        "find /usr/share/powershell -xdev -depth -delete",
     ),
     Path("Dockerfile.csi-probe"): (
         "dotnet publish tools/CodingAgent.CsiProbe/CodingAgent.CsiProbe.csproj",
@@ -73,7 +73,7 @@ EXPECTED_OFFLINE_RUN_MARKERS = {
 }
 # Keep the pinned SDK while removing its unused PowerShell tool, not individual DLLs.
 # The complete offline command chain is reviewed: a token-only check could accept
-# comments, short-circuit bypasses, changed paths, or an uninstall in the build stage.
+# comments, short-circuit bypasses, changed paths, or removal in the build stage.
 EXPECTED_SANDBOX_TOOL_REMOVAL_RUN = (
     'RUN --network=none test "$(dotnet --version)" = "10.0.400"'
     ' && test -d /usr/share/powershell'
@@ -86,8 +86,9 @@ EXPECTED_SANDBOX_TOOL_REMOVAL_RUN = (
     ' && test ! -L /usr/share/powershell/.store/powershell.linux.x64/7.6.4'
     ' && test -L /usr/bin/pwsh'
     ' && test "$(readlink /usr/bin/pwsh)" = "/usr/share/powershell/pwsh"'
-    ' && dotnet tool uninstall PowerShell.Linux.x64 --tool-path /usr/share/powershell'
-    ' && test -z "$(find /usr/share/powershell -mindepth 1 ! -type d -print -quit)"'
+    ' && find /usr/share/powershell -xdev -depth -delete'
+    ' && test ! -d /usr/share/powershell'
+    ' && test ! -L /usr/share/powershell'
     ' && unlink /usr/bin/pwsh'
     ' && test ! -L /usr/bin/pwsh'
     ' && test "$(dotnet --version)" = "10.0.400"'

@@ -60,7 +60,9 @@ RUN --network=none install -d -m 0755 -o 1654 -g 1654 /workspace /home/app \
     && find /opt/coding-agent -type f -exec chmod 0444 {} +
 
 # The command backend permits dotnet only. Remove the unused SDK-bundled
-# PowerShell tool offline through its package owner; retain and verify the SDK.
+# PowerShell tool offline; retain and verify the SDK. Native tool uninstall
+# renames lower-layer directories, which fails with EXDEV on rootless overlay2.
+# Remove only this reviewed tool tree without following links or mount points.
 RUN --network=none test "$(dotnet --version)" = "10.0.400" \
     && test -d /usr/share/powershell \
     && test ! -L /usr/share/powershell \
@@ -72,8 +74,9 @@ RUN --network=none test "$(dotnet --version)" = "10.0.400" \
     && test ! -L /usr/share/powershell/.store/powershell.linux.x64/7.6.4 \
     && test -L /usr/bin/pwsh \
     && test "$(readlink /usr/bin/pwsh)" = "/usr/share/powershell/pwsh" \
-    && dotnet tool uninstall PowerShell.Linux.x64 --tool-path /usr/share/powershell \
-    && test -z "$(find /usr/share/powershell -mindepth 1 ! -type d -print -quit)" \
+    && find /usr/share/powershell -xdev -depth -delete \
+    && test ! -d /usr/share/powershell \
+    && test ! -L /usr/share/powershell \
     && unlink /usr/bin/pwsh \
     && test ! -L /usr/bin/pwsh \
     && test "$(dotnet --version)" = "10.0.400"
