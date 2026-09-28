@@ -78,9 +78,9 @@ class LocalBuildBudgetTests(unittest.TestCase):
         return self.policy.inspect_budget(self.root)
 
     def test_fixed_budget_and_role_caps_preserve_approved_total(self):
-        self.assertEqual(2_147_483_648, self.policy.TOTAL_BUDGET_BYTES)
-        self.assertEqual(1_610_612_736, self.policy.STOP_AT_BYTES)
-        self.assertEqual({'build': 1408, 'tmp': 256, 'home': 64,
+        self.assertEqual(3_221_225_472, self.policy.TOTAL_BUDGET_BYTES)
+        self.assertEqual(2_684_354_560, self.policy.STOP_AT_BYTES)
+        self.assertEqual({'build': 2432, 'tmp': 256, 'home': 64,
                           'nuget-http': 128, 'evidence': 192},
                          {k: v // 1_048_576 for k, v in self.policy.ROLE_LIMITS.items()})
         self.assertEqual({
@@ -88,6 +88,58 @@ class LocalBuildBudgetTests(unittest.TestCase):
             'nuget-http': 'nuget-http', 'evidence': 'evidence',
             'test-results': 'evidence'}, self.policy.ROOT_DIRECTORY_ROLES)
         self.assertEqual(self.policy.TOTAL_BUDGET_BYTES, sum(self.policy.ROLE_LIMITS.values()))
+
+    def test_expansion_retains_fixed_shutdown_reserve_and_scan_bounds(self):
+        self.assertEqual(512 * self.policy.MIB,
+                         self.policy.TOTAL_BUDGET_BYTES - self.policy.STOP_AT_BYTES)
+        self.assertEqual(50_000, self.policy.MAX_ENTRIES)
+        self.assertEqual(64, self.policy.MAX_DEPTH)
+        self.assertEqual(5.0, self.policy.MAX_SCAN_SECONDS)
+
+    def test_expansion_admits_previous_total_stop_line_but_counts_every_byte(self):
+        self.tree.add('build/current.dll', 1536 * self.policy.MIB)
+        report = self.inspect()
+        self.assertEqual('continue', report['status'])
+        self.assertTrue(report['measurementComplete'])
+        self.assertEqual(1536 * self.policy.MIB, report['observedBytes'])
+        self.assertEqual(report['observedBytes'],
+                         report['roles']['build']['observedBytes'])
+        self.assertEqual(0, report['requiredReclaimBytes'])
+
+    def test_expanded_build_cap_stops_independently_of_total_threshold(self):
+        cap = 2432 * self.policy.MIB
+        for size, status in ((cap - 1, 'continue'), (cap, 'stop'), (cap + 1, 'stop')):
+            with self.subTest(size=size):
+                self.tree.add('build/current.dll', size)
+                report = self.inspect()
+                self.assertEqual(status, report['status'])
+                self.assertTrue(report['measurementComplete'])
+                self.assertEqual(size, report['observedBytes'])
+                if status == 'stop':
+                    self.assertEqual('role-limit', report['reason'])
+                    self.assertEqual(size - cap + 1, report['requiredReclaimBytes'])
+
+    def test_expansion_does_not_raise_non_build_role_caps(self):
+        for role, mib in (('tmp', 256), ('home', 64),
+                          ('nuget-http', 128), ('evidence', 192)):
+            with self.subTest(role=role):
+                self.tree.nodes = {p: metadata() for p in (self.root, *self.root.parents)}
+                self.tree.add(role + '/current', mib * self.policy.MIB)
+                report = self.inspect()
+                self.assertEqual('stop', report['status'])
+                self.assertEqual('role-limit', report['reason'])
+                self.assertEqual(1, report['requiredReclaimBytes'])
+
+    def test_expanded_total_threshold_still_stops_with_each_role_below_cap(self):
+        self.tree.add('build/current.dll', 2400 * self.policy.MIB)
+        self.tree.add('tmp/current', 160 * self.policy.MIB)
+        report = self.inspect()
+        self.assertEqual('stop', report['status'])
+        self.assertEqual('total-stop-threshold', report['reason'])
+        self.assertEqual(2560 * self.policy.MIB, report['observedBytes'])
+        self.assertEqual(1, report['requiredReclaimBytes'])
+        self.assertTrue(all(role['requiredReclaimBytes'] == 0
+                            for role in report['roles'].values()))
 
     def test_empty_existing_root_is_complete_zero_not_created(self):
         with patch.object(self.policy.os, 'mkdir', side_effect=AssertionError('No writes')):

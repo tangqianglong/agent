@@ -18,9 +18,12 @@ import stat
 import time
 
 MIB = 1_048_576
-TOTAL_BUDGET_BYTES = 2048 * MIB
-STOP_AT_BYTES = 1536 * MIB
-ROLE_LIMITS = {"build": 1408 * MIB, "tmp": 256 * MIB, "home": 64 * MIB,
+# Bounded output-policy expansion requested by the user on 2026-09-28:
+# add 1 GiB only to build capacity, retaining the 512 MiB stop reserve and
+# all non-build role caps. This neither resizes disks nor changes scan safety.
+TOTAL_BUDGET_BYTES = 3072 * MIB
+STOP_AT_BYTES = 2560 * MIB
+ROLE_LIMITS = {"build": 2432 * MIB, "tmp": 256 * MIB, "home": 64 * MIB,
                "nuget-http": 128 * MIB, "evidence": 192 * MIB}
 ROOT_DIRECTORY_ROLES = {
     "build": "build",
