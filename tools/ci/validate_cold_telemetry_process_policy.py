@@ -13,8 +13,9 @@ from validate_telemetry_pipeline_health_policy import _shutdown_tokens
 # Reviewed test-only entry dispatch and native identity observation: executable drift fails closed.
 # Include the Windows test helper dependency and its validation/no-partial-write regressions.
 # Pinning only its caller would leave helper/fixture mutations outside this fail-closed review.
+# Reviewed f721f3e: exact SQL test-probe switch dispatch only; cold/startup paths unchanged.
 REVIEWED = {
-    "tests/CodingAgent.IntegrationTests/ColdTelemetryProbe.cs": "b444620a527ef10f32eb766899cb6e14ef34580f9b22fd5ab5072f2534b84b34",
+    "tests/CodingAgent.IntegrationTests/ColdTelemetryProbe.cs": "3339c8ef823bbf947facc0de7d71c5a6571313421bf051942c8ffbfedfa5f765",
     "tests/CodingAgent.IntegrationTests/ColdTelemetryProcessTests.cs": "094fa3587913b98dd914947741af21ea23292af7922ed746692e9fac4e410659",
     "tests/CodingAgent.IntegrationTests/OtlpClientIdentityProbe.cs": "279d5758bd459dc863f72ea5f2d771950bd1403cdaa9536d3a032b88bc23f12c",
     "tests/CodingAgent.IntegrationTests/OtlpClientIdentityProcessTests.cs": "e909248d106f172ed5774b2a6967a514e85b71eee300ac36bff969dd32c80e3a",

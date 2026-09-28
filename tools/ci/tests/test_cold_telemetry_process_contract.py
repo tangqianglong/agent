@@ -40,6 +40,16 @@ class ColdTelemetryProcessContractTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "cold telemetry"):
                 contract.validate(root)
 
+    def test_sql_process_dispatch_remains_reviewed(self):
+        mutations = (
+            ("args.Length > 0 && args[0] == SqlServerDurableOperationProcessProbe.Switch",
+             "args.Length > 0 || args[0] == SqlServerDurableOperationProcessProbe.Switch"),
+            ("return await SqlServerDurableOperationProcessProbe.RunAsync(args);", "return 0;"),
+        )
+        for before, after in mutations:
+            with self.subTest(before=before):
+                self.mutate(PROBE, before, after)
+
     def test_repository_policy(self):
         contract.validate(ROOT)
 
