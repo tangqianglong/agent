@@ -2,7 +2,7 @@
 
 # Minimal checkout-independent verifier image. Release and runtime workflows must use the
 # resulting image by immutable digest and verify its keyless signature/attestations.
-FROM python:3.12.11-slim-bookworm@sha256:519591d6871b7bc437060736b9f7456b8731f1499a57e22e6c285135ae657bf7 AS verifier
+FROM python:3.14.8-slim-bookworm@sha256:48b13b003dda20b16f9442b8475aa05fe21bf6579a8c881db92ffb4d8fd20f83 AS verifier
 ARG SOURCE_COMMIT
 ARG SOURCE_CREATED_AT
 ARG VERSION
