@@ -6,7 +6,7 @@ ARG UBUNTU_SNAPSHOT=20260819T000000Z
 ARG UBUNTU_BASE_SOURCES_SHA256=9a4af756e974a7a6b0a447705d1d12366cfa4d860d8722b652d69d8e1b44e34f
 ARG UTIL_LINUX_VERSION=2.39.3-9ubuntu6.5
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0.400-noble@sha256:e1ffd2a92ae84c1291bc1b6887501f8af98e6331e7af6d4c8d37168c5e87a64c AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.403-noble@sha256:de4fe90a98845d75910b9769662465c84de1a934665c431279d1382b2bddc02b AS build
 ENV DOTNET_NUGET_SIGNATURE_VERIFICATION=true \
     NUGET_CERT_REVOCATION_MODE=online \
     NUGET_PACKAGES=/tmp/coding-agent-nuget/packages \
@@ -36,7 +36,7 @@ RUN --network=none dotnet publish tools/CodingAgent.CommandCapture/CodingAgent.C
     /p:UseAppHost=false \
     /p:PublishReadyToRun=false
 
-FROM mcr.microsoft.com/dotnet/sdk:10.0.400-noble@sha256:e1ffd2a92ae84c1291bc1b6887501f8af98e6331e7af6d4c8d37168c5e87a64c AS sandbox
+FROM mcr.microsoft.com/dotnet/sdk:10.0.403-noble@sha256:de4fe90a98845d75910b9769662465c84de1a934665c431279d1382b2bddc02b AS sandbox
 ARG UBUNTU_SNAPSHOT
 ARG UBUNTU_BASE_SOURCES_SHA256
 ARG UTIL_LINUX_VERSION
