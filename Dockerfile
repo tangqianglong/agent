@@ -78,7 +78,7 @@ RUN --network=none dotnet publish src/CodingAgent.Api/CodingAgent.Api.csproj \
        /p:UseAppHost=false \
        /p:PublishReadyToRun=false
 
-FROM docker:28.3.3-cli@sha256:0135662b510037ea581d99c2e5929c5e01185139c0b86986a418bd4da0b98a44 AS docker-cli
+FROM docker:29.10.0-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d AS docker-cli
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0.11-noble@sha256:a4556ed033fa96f984bb7a8d348851cb2d36b1281dd2420070045f664fbb5f94 AS runtime
 ARG VCS_REF=unknown
